@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.8.8-00C2A8.svg" alt="Version 2.8.8" />
+  <img src="https://img.shields.io/badge/version-2.8.9-00C2A8.svg" alt="Version 2.8.9" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,20 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.8.9
+
+- Titles and posters arrive together on every provider,
+  including Netflix, Prime Video, Hotstar, Disney, Marvel,
+  Star Wars and Pixar sub-providers — no more missing names.
+- Faster, more stable playback with quicker recovery when a
+  server fails.
+- Download quality can now be changed for movies, episodes
+  and whole seasons, with every real resolution listed.
+- Provider Test is faster and more honest, with clear
+  pass/partial/fail results.
+- New Automatic DNS option in Settings, plus instant
+  loading and stability improvements throughout.
+
 ## What's new in v2.8.8
 
 - Much faster, instant loading everywhere: Home content,
@@ -129,8 +143,3 @@ official website, and check the hash matches the release notes.
 - Performance, stability and security improvements.
 - Bug fixes.
 
-## What's new in v2.8.6
-
-- Scheduled maintenance, bug fixes and improvements.
-
-Full release history is on the [Releases](https://github.com/TheSMandal/zayn-play/releases) page.
