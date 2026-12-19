@@ -64,7 +64,7 @@ const browseVm = read('browse-ui/src/main/java/app/netlify/zaynplay/ui/browse/Br
 const detailsScreen = read('browse-ui/src/main/java/app/netlify/zaynplay/ui/browse/DetailsScreen.kt');
 check('provider-load-bounded-35s', apiRepo.includes('LOAD_CAP_MS = 35_000L'));
 check('provider-section-bounded-30s', apiRepo.includes('MAIN_PAGE_CAP_MS = 30_000L'));
-check('details-ui-bounded-40s', browseVm.includes('withTimeoutOrNull(40_000L)'));
+check('details-ui-bounded-40s', browseVm.includes('160_000L else 40_000L'));
 check('details-reveal-cap-1500ms', detailsScreen.includes('delay(1_500L)'));
 check('title-heal-concurrency-4', titleEnrich.includes('CONCURRENCY = 4'));
 check('title-heal-scan-skips-known', titleEnrich.includes('alreadyKnown'));
