@@ -1814,13 +1814,23 @@ class EngineStore(context: Context) : HomeSettings {
         prefs.getWrapper(KEY_DATA_OWNER)?.let { JSONObject(it) }
     } catch (e: Exception) { null }
 
-    fun setDataOwner(id: String, email: String) {
+    fun setDataOwner(id: String, email: String, replace: Boolean = false) {
         if (id.isBlank() && email.isBlank()) return
         // (v2.9.0 F7) Merge, never blank out a known half: cold
         // start / sign-out callers pass id="" and used to erase
         // the stored user id, weakening every later owner check
         // to email-only.
-        val cur = dataOwner()
+        // (login-restore fix) [replace] is for the transitions
+        // where the previous marker must NOT contribute a half:
+        // after an isolation wipe the local data is the NEW
+        // account's, so merging kept the previous account's id
+        // next to the new email. That mixed marker then made
+        // backupExport refuse every upload and backupImport
+        // refuse the account snapshot as account_mismatch —
+        // content never restored or stayed after login, and no
+        // later push could heal it. Replace writes exactly the
+        // given halves (a blank half stays blank).
+        val cur = if (replace) null else dataOwner()
         val mergedId = id.ifBlank { cur?.str("id", "") ?: "" }
         val mergedEmail = email.lowercase()
             .ifBlank { cur?.str("email", "") ?: "" }
