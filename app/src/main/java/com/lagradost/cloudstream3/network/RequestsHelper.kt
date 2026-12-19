@@ -138,6 +138,18 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
         // against resolve/playback traffic to the same host.
         // Total cap stays the 64 default.
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 5 })
+        // (v2.9.1 speed) 16 idle keep-alive connections for
+        // 5 min (OkHttp default pool is 5 idle): feed
+        // sections, search fan-out and resolve span many
+        // hosts, and an evicted idle connection meant a
+        // fresh TCP+TLS handshake on the next request to a
+        // host just used. Per-host request cap above is
+        // unchanged; derived clients (player/probe/download
+        // newBuilder) share this pool as before. Poster
+        // client already keeps its own 24-idle pool.
+        .connectionPool(
+            okhttp3.ConnectionPool(16, 5, java.util.concurrent.TimeUnit.MINUTES),
+        )
         .apply {
             if (ignoreSSL) {
                 ignoreAllSSLErrors()
