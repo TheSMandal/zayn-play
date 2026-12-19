@@ -49,6 +49,8 @@ import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.extractor.ts.AdtsExtractor
@@ -90,6 +92,26 @@ import org.json.JSONObject
  * Nothing here invents numbers: duration/position come from ExoPlayer,
  * quality/audio labels come from the picked link.
  */
+/**
+ * Owner log 2026-12-20 (Netflix CNC): master 200, every child
+ * variant 404 — Media3's default policy retried the dead 480p
+ * child three more times over ~5 s before surfacing the error
+ * recovery could act on. A 404/410 is a verdict, not a
+ * transient: never retry it inside the player; surface at
+ * once so engine recovery (next link / fresh resolve) runs.
+ * Every other error keeps the default bounded policy.
+ */
+@UnstableApi
+object NoRetryNotFoundPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val e = loadErrorInfo.exception
+        if (e is HttpDataSource.InvalidResponseCodeException &&
+            (e.responseCode == 404 || e.responseCode == 410)
+        ) return C.TIME_UNSET
+        return super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
+
 class ZaynPlayer(
     context: Context,
     private val onEvent: (type: String, data: JSONObject) -> Unit,
@@ -2021,7 +2043,7 @@ class ZaynPlayer(
         // DECODE_ERROR recovery path below is untouched.
         val exo = ExoPlayer.Builder(context)
             .setRenderersFactory(renderersFactoryFor(pendingSoftwareDecoding))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory, extractorsFactory()))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory, extractorsFactory()).setLoadErrorHandlingPolicy(NoRetryNotFoundPolicy))
             .setLoadControl(loadControlFor(pendingBufferLevel))
             // (v2.4.8 CloudStream engine) CS3IPlayer live speed
             // control: live streams drift back to the live edge
@@ -2667,7 +2689,7 @@ class ZaynPlayer(
      *  apply; non-DRM links keep the exact previous factory. */
     @OptIn(UnstableApi::class)
     private fun mediaSourceFor(link: PlayLink, item: MediaItem, dataFactory: DataSource.Factory) =
-        DefaultMediaSourceFactory(dataFactory, extractorsFactory()).apply {
+        DefaultMediaSourceFactory(dataFactory, extractorsFactory()).setLoadErrorHandlingPolicy(NoRetryNotFoundPolicy).apply {
             val drm = link.drm ?: return@apply
             val callback = if (!drm.key.isNullOrBlank() && !drm.kid.isNullOrBlank()) {
                 // ClearKey: upstream's exact JSON interpolation —
