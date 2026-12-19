@@ -65,6 +65,7 @@ import java.util.concurrent.ConcurrentHashMap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import app.netlify.zaynplay.ui.home.CncTitleResolver
 import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.PosterLoader
 import app.netlify.zaynplay.ui.home.TitleEnricher
@@ -2055,9 +2056,15 @@ class ZaynEngine(
             return
         }
         ap.freshReresolveSpent = true
-        // (v2.2.7) Recovery deadline enforced INSIDE the
-        // re-resolve: it used to be checked only before routing,
-        // so the resolve itself ran far past it.
+        // (v2.8.9) The one fresh re-resolve gets its own full
+        // window: the 150 s deadline runs from session start,
+        // so a cold 120 s resolve + stalls left ~nothing for
+        // the re-resolve and recovery died before minting.
+        // freshReresolveSpent (above) bounds this to once.
+        ap.recoveryDeadlineAtMs = maxOf(
+            ap.recoveryDeadlineAtMs,
+            System.currentTimeMillis() + 150_000L,
+        )
         val remainingMs = ap.recoveryDeadlineAtMs - System.currentTimeMillis()
         if (remainingMs <= 0L) {
             failPlaySession(ap, "retry recovery deadline spent before re-resolve session=${ap.session}")
@@ -5230,89 +5237,183 @@ class ZaynEngine(
             }
         }
         val apiForCheck = api
+        // (v2.8.9) Honest stage + verdict. Stage budgets are
+        // per-stage (feed 25 s, details 25 s, links 45 s per
+        // candidate, two candidates) inside a 120 s content
+        // box — the old shared 45 s box starved slow-but-real
+        // providers into false FAIL. Search is a fallback when
+        // the feed yields nothing, a second candidate is tried
+        // when the first yields no playable link, and only a
+        // plausibly-playable link counts as Video (any callback
+        // used to pass). Verdict: PASS / PARTIAL / FAIL /
+        // UNKNOWN (transport/timeout/own-solver: not proven
+        // broken, health is not stamped fail).
+        var stage = if (apiForCheck == null) "load" else "feed"
+        var verdict = "UNKNOWN"
         if (apiForCheck != null) {
             try {
-                withTimeout(45_000) {
+                withTimeout(120_000) {
                     error = null
                     detail = null
-                    // (v0.2.9) Fix C: every false outcome below now carries
-                    // a non-null error code AND a detail string. Before,
-                    // content/video could be false with error == null (a
-                    // site answering with no usable content, a page with no
-                    // links, a loadLinks exception swallowed to `false`),
-                    // which the row rendered as "unknown reason".
-                    // (v0.2.11) C-1/C-4: the feed is probed on its own
-                    // (getMainPage only, no search fallback). A provider
-                    // WITH a home page passes Content only from its feed;
-                    // search is a separate signal for providers WITHOUT a
-                    // home page. load=true only once the probe has actually
-                    // returned — a timeout no longer reports "Load ✓".
-                    val feedProbe = feedContentItem(apiForCheck)
-                    load = true
-                    feed = feedProbe.item != null
-                    val probe = if (apiForCheck.hasMainPage) feedProbe
-                        else searchContentItem(apiForCheck, feedProbe.probeWord)
-                    val firstItem = probe.item
-                    val transportFailed = probe.transportFailed
-                    val contentDetail = probe.detail
-                    content = firstItem != null
-                    if (transportFailed) {
-                        error = "network_error"
-                        detail = contentDetail
-                    } else if (firstItem == null) {
-                        error = "no_content"
-                        detail = contentDetail
+                    val feedProbe = withTimeoutOrNull(25_000) {
+                        feedContentItem(apiForCheck)
                     }
-                    if (firstItem != null) {
-                        val loaded = APIRepository(apiForCheck).load(firstItem.url)
+                    load = true
+                    feed = feedProbe?.item != null
+                    var probe = feedProbe
+                    if (probe?.item == null) {
+                        stage = "search"
+                        val searchProbe = withTimeoutOrNull(25_000) {
+                            searchContentItem(apiForCheck, feedProbe?.probeWord)
+                        }
+                        if (searchProbe?.item != null) probe = searchProbe
+                        else if (probe == null) probe = searchProbe
+                    }
+                    val candidates = listOfNotNull(probe?.item)
+                    content = candidates.isNotEmpty()
+                    if (probe?.transportFailed == true && !content) {
+                        error = "network_error"
+                        detail = probe.detail
+                    } else if (!content) {
+                        error = "no_content"
+                        detail = probe?.detail
+                    }
+                    var linksError: String? = null
+                    for (candidate in candidates) {
+                        if (video) break
+                        stage = "details"
+                        val loaded = withTimeoutOrNull(25_000) {
+                            APIRepository(apiForCheck).load(candidate.url)
+                        }
                         if (loaded is Resource.Failure) {
-                            error = if (loaded.isNetworkError) "network_error" else "load_failed"
-                            detail = loaded.errorString
-                        }
-                        // (v0.2.11) C-5: try up to the first 3 episodes'
-                        // data, not just the first — one dead episode no
-                        // longer condemns a working provider.
-                        val datas = (loaded as? Resource.Success)?.value?.let(::loadDataCandidates) ?: emptyList()
-                        if (datas.isNotEmpty()) {
-                            var gotLink = false
-                            var linksError: String? = null
-                            for (data in datas) {
-                                val links = APIRepository(apiForCheck).loadLinks(data, false, { _: SubtitleFile -> }) { _: ExtractorLink -> gotLink = true }
-                                if (links.ok && gotLink) break
-                                if (linksError == null) linksError = links.error
+                            if (error == null) {
+                                error = if (loaded.isNetworkError) {
+                                    "network_error"
+                                } else {
+                                    "load_failed"
+                                }
+                                detail = loaded.errorString
                             }
-                            video = gotLink
-                            if (!video) {
-                                if (error == null) error = "no_links"
-                                if (detail == null) detail = linksError
-                            }
-                        } else if (loaded !is Resource.Failure && error == null) {
-                            // Page loaded but carried no playable data.
-                            error = "no_links"
+                            continue
                         }
+                        val datas = (loaded as? Resource.Success)?.value
+                            ?.let(::loadDataCandidates) ?: emptyList()
+                        if (datas.isEmpty()) {
+                            if (error == null) error = "no_links"
+                            continue
+                        }
+                        stage = "links"
+                        for (data in datas.take(3)) {
+                            var gotPlayable = false
+                            val links = withTimeoutOrNull(45_000) {
+                                APIRepository(apiForCheck).loadLinks(
+                                    data, false, { _: SubtitleFile -> },
+                                ) { l: ExtractorLink ->
+                                    if (isPlausiblyPlayable(l)) {
+                                        gotPlayable = true
+                                    }
+                                }
+                            }
+                            if (gotPlayable) {
+                                video = true
+                                break
+                            }
+                            if (linksError == null) {
+                                linksError = links?.error
+                                    ?: if (links == null) "timeout" else null
+                            }
+                        }
+                    }
+                    // Second candidate via search when the feed
+                    // item produced no playable link.
+                    if (!video && content && stage == "links") {
+                        stage = "search"
+                        val alt = withTimeoutOrNull(25_000) {
+                            searchContentItem(apiForCheck, feedProbe?.probeWord)
+                        }?.item
+                        if (alt != null &&
+                            candidates.none { it.url == alt.url }
+                        ) {
+                            stage = "details"
+                            val loaded = withTimeoutOrNull(25_000) {
+                                APIRepository(apiForCheck).load(alt.url)
+                            }
+                            val datas = (loaded as? Resource.Success)?.value
+                                ?.let(::loadDataCandidates) ?: emptyList()
+                            stage = "links"
+                            for (data in datas.take(3)) {
+                                var gotPlayable = false
+                                val links = withTimeoutOrNull(45_000) {
+                                    APIRepository(apiForCheck).loadLinks(
+                                        data, false, { _: SubtitleFile -> },
+                                    ) { l: ExtractorLink ->
+                                        if (isPlausiblyPlayable(l)) {
+                                            gotPlayable = true
+                                        }
+                                    }
+                                }
+                                if (gotPlayable) {
+                                    video = true
+                                    break
+                                }
+                                if (linksError == null) {
+                                    linksError = links?.error
+                                }
+                            }
+                        }
+                    }
+                    if (video) {
+                        error = null
+                        detail = null
+                        stage = "done"
+                    } else if (content && error == null) {
+                        error = "no_links"
+                        detail = linksError
                     }
                 }
             } catch (e: TimeoutCancellationException) {
-                EngineLogger.log("bridge", "providerTest timeout $providerName")
+                EngineLogger.log("bridge", "providerTest timeout $providerName stage=$stage")
                 error = "timeout"
             } catch (e: CancellationException) {
                 restoreLoadedState()
                 throw e
             } catch (e: Exception) {
-                EngineLogger.log("bridge", "providerTest threw")
+                EngineLogger.log("bridge", "providerTest threw stage=$stage")
                 error = "network_error"
             }
+        }
+        val ownSolver = providerName in setOf("MovieLinkBD", "MLSBD")
+        verdict = when {
+            video || error == "plugin_only" -> "PASS"
+            error == "offline" || error == "timeout" ||
+                error == "network_error" -> "UNKNOWN"
+            ownSolver && load -> "UNKNOWN"
+            load && content -> "PARTIAL"
+            load -> "PARTIAL"
+            else -> "FAIL"
+        }
+        if (verdict == "UNKNOWN" && ownSolver && load && !video) {
+            error = "needs_foreground"
+            detail = "Open this provider once so its verify can complete, then test again"
+            stage = "verify"
         }
         // (v1.0.17 P15-01) Feed the Part H record: load / data-validation
         // (content) / link-resolution (links found). Stream validation and
         // playback are NOT claimed here — the Test never validates a stream
         // or plays anything. A success clears the last error.
         restoreLoadedState()
-        recordHealth(repoId, providerName, JSONObject()
-            .put("load", load)
-            .put("dataValidation", content)
-            .put("linkResolution", video)
-            .put("lastError", if (error != null) (detail ?: error) else JSONObject.NULL))
+        // (v2.8.9) Health detail only on a proven PASS/FAIL;
+        // PARTIAL/UNKNOWN (timeout, transport, own-solver)
+        // must not stamp a provider broken.
+        if (verdict == "PASS" || verdict == "FAIL") {
+            recordHealth(repoId, providerName, JSONObject()
+                .put("load", load)
+                .put("dataValidation", content)
+                .put("linkResolution", video)
+                .put("verdict", verdict)
+                .put("stage", stage)
+                .put("lastError", if (error != null) (detail ?: error) else JSONObject.NULL))
+        }
         return ok(
             JSONObject()
                 .put("repoId", repoId)
@@ -5334,6 +5435,8 @@ class ZaynEngine(
                 // ONLY place detail enters a row, so every surface gets
                 // the short form; the full trace stays in the log.
                 .put("detail", truncateReasonDetail(detail ?: loadDetail) ?: JSONObject.NULL)
+                .put("verdict", verdict)
+                .put("stage", stage)
         )
     }
 
@@ -7348,10 +7451,12 @@ class ZaynEngine(
         // every other provider keeps background OFF.
         val prefetchKey = linkPrefetchKey(params)
         if (prefetchKey != null) {
-            if (warmLinksDone.get()) {
-                EngineLogger.log("bridge", "warmLinks already warmed this process provider=$providerName — skipping")
-                return ok(JSONObject().put("warming", false))
-            }
+            // (v2.8.9) Warm is per-Details, not once per
+            // process: the first title's warm consumed the
+            // one-shot, so every later CNC title paid the
+            // cold probe on the Play tap. Single-flight +
+            // fresh-slot checks below still bound it to one
+            // warm at a time for the open title.
             val existing = linkPrefetchSlot
             if (existing != null && existing.key == prefetchKey &&
                 existing.isFresh(System.currentTimeMillis())
@@ -7739,6 +7844,13 @@ class ZaynEngine(
         var handedOff = false
         val job = if (fastPlay) {
             bridgeScope.async(kotlinx.coroutines.Dispatchers.IO) {
+                // (v2.8.9) Background collection keeps the same
+                // killer passthrough as the foreground resolve:
+                // the wrapper depth dropped when resolveLinks
+                // returned, so the handed-off mirror loadLinks
+                // suddenly ran through the base killer (cookie
+                // replay / clearance expiry) mid-collection.
+                CloudflareKiller.withLinkResolve(pluginOwnBypass = mirror) {
                 withTimeout(150_000L) {
                     APIRepository(api).loadLinks(
                         data,
@@ -7746,6 +7858,7 @@ class ZaynEngine(
                         { s -> synchronized(foundLinks) { if (!closed.get()) subtitleCallback(s) } },
                         { l -> synchronized(foundLinks) { if (!closed.get()) callback(l) } },
                     )
+                }
                 }
             }
         } else CoroutineScope(currentCoroutineContext()).async {
@@ -8131,12 +8244,19 @@ class ZaynEngine(
                     // expired token is handled by recovery's
                     // fresh-token re-resolve.
                     val mirrorSlot = isMirrorProviderName(slot.providerName)
-                    val preStale = pre != null && !mirrorSlot && (
+                    // (v2.8.9) A signed mirror slot older than
+                    // 90 s is stale (token ageing): resolve
+                    // fresh instead of playing a dead token.
+                    val mirrorSignedStale = pre != null && mirrorSlot &&
+                        preAgeMs > 90_000L && pre.links.any {
+                            ZaynHeaderManager.isSignedUrl(it.url)
+                        }
+                    val preStale = mirrorSignedStale || (pre != null && !mirrorSlot && (
                         (pre.partial && preAgeMs > 20_000L) ||
                             (preAgeMs > 60_000L && pre.links.any {
                                 ZaynHeaderManager.isSignedUrl(it.url)
                             })
-                        )
+                        ))
                     if (pre != null && pre.links.isNotEmpty() && !preStale) {
                         EngineLogger.log("bridge", "link prefetch consumed provider=${slot.providerName} links=${pre.links.size} partial=${pre.partial} ageMs=$preAgeMs")
                         return prefetched
@@ -8361,7 +8481,36 @@ class ZaynEngine(
             params.str("data", "").isNotBlank() -> "data"
             else -> "fresh"
         }
-        val playTitle = params.str("title", "")
+        var playTitle = params.str("title", "")
+        // (v2.8.9) Blank-title repair: a CNC card whose name
+        // never healed reached loadLinks with title="" and
+        // {"id"} data; normalizeLoadData rightly refuses to
+        // inject a blank, so the plugin died on
+        // MissingKotlinParameterException("title") and play
+        // returned zero links. Fetch the REAL title from the
+        // plugin's own backend (post.php, ~0.5 s) before
+        // loadLinks; non-CNC / already-titled plays skip it.
+        if (playTitle.isBlank() && mirror) {
+            val idData = params.str("episodeData", "")
+                .ifBlank { params.str("data", "") }
+                .ifBlank { params.str("url", "") }
+            val repaired = try {
+                withTimeoutOrNull(7_000L) {
+                    CncTitleResolver.titleForNames(
+                        providerName, api.name, idData,
+                        params.str("poster", ""),
+                    )
+                } ?: ""
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ""
+            }
+            if (repaired.isNotBlank()) {
+                playTitle = repaired
+                EngineLogger.log("bridge", "play title repaired from CNC backend provider=$providerName")
+            }
+        }
         val pageUrl = params.str("episodeUrl", "").ifBlank { params.str("url", "") }
         // (v1.0.13 P2-C P2) LoadData Completed. (v1.0.22 D ITEM 10 /
         // spec §5) P2 now also records the validation inputs — data
@@ -8545,7 +8694,13 @@ class ZaynEngine(
         // intermittent stuck-loading. CloudStream runs loadLinks
         // once; so does a mirror provider here. Non-mirror
         // cascades are unchanged.
-        if (!mirror && ((linksError != null && isDeserializationError(linksError) && !timedOut) || (skipDirectLoadLinks && !timedOut && !rateLimitedError && foundLinks.isEmpty()) || zeroLinkFailure)) {
+        // (v2.8.9) Mirror gets ONE fresh-load fallback on a
+        // missing-title/deserialize/zero-link outcome (the
+        // single-shot rule above still bars the pageUrl/family
+        // cascade): fresh load() returns the provider's real
+        // LoadData with title, which is exactly what the
+        // blank-card play was missing.
+        if (((linksError != null && isDeserializationError(linksError) && !timedOut) || (skipDirectLoadLinks && !timedOut && !rateLimitedError && foundLinks.isEmpty()) || zeroLinkFailure)) {
             if (pageUrl.isNotBlank()) {
                 var freshData = try {
                     // (v2.1.64) Bounded by the stream timeout: the
@@ -8583,7 +8738,13 @@ class ZaynEngine(
                 } catch (e: Exception) {
                     null
                 }
-                if (freshData != null && freshData.isNotBlank() && freshData != data) {
+                val freshNormalizedPre = freshData?.let {
+                    normalizeLoadData(it, playTitle)
+                }
+                if (freshData != null && freshData.isNotBlank() &&
+                    (freshData != data ||
+                        (freshNormalizedPre != null && freshNormalizedPre != data))
+                ) {
                     if (skipDirectLoadLinks) {
                         EngineLogger.log("bridge", "resolveLinks non-JSON data — retrying loadLinks with fresh load() data")
                     } else if (linksError != null && isDeserializationError(linksError)) {
@@ -10355,6 +10516,78 @@ class ZaynEngine(
         return ok(JSONObject().put("links", arr).put("partial", true))
     }
 
+    // (v2.8.9) Real HLS variant heights per source, cached by
+    // manifest URL hash (10 min). A CNC/NewTV server is ONE
+    // HLS master link whose quality field is a single number
+    // (or Unknown), so the download sheet showed one fixed
+    // quality that could not be changed although the master
+    // really carries 480/720/1080 variants. Expansion reads
+    // the master's own RESOLUTION list — every row offered is
+    // a real variant, nothing invented.
+    private val hlsVariantCache =
+        ConcurrentHashMap<String, Pair<List<Int>, Long>>()
+
+    private suspend fun hlsVariantHeights(link: ExtractorLink): List<Int> {
+        val key = sha256Hex16(link.url)
+        hlsVariantCache[key]?.let { (heights, at) ->
+            if (System.currentTimeMillis() - at < 10 * 60_000L) return heights
+        }
+        val heights = try {
+            val fetch = fetchManifestText(
+                link, link.url, link.getAllHeaders(), timeoutMs = 4_000L,
+            )
+            if (fetch.status !in 200..299) emptyList()
+            else Regex("RESOLUTION=\\d+x(\\d+)")
+                .findAll(fetch.body)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .filter { it in 144..4320 }
+                .distinct().sortedDescending().toList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (hlsVariantCache.size > 64) hlsVariantCache.clear()
+        hlsVariantCache[key] = heights to System.currentTimeMillis()
+        return heights
+    }
+
+    /** Append one option row per real HLS variant height for
+     * each source's first M3U8 link (bounded: 6 sources). */
+    private suspend fun appendHlsVariantOptions(
+        arr: JSONArray,
+        ranked: List<RankedLink>,
+    ) {
+        val firstHlsBySource = ranked.map { it.link }
+            .filter {
+                it.type == ExtractorLinkType.M3U8 ||
+                    it.url.substringBefore('?')
+                        .endsWith(".m3u8", ignoreCase = true)
+            }
+            .distinctBy { it.source }
+            .take(6)
+        if (firstHlsBySource.isEmpty()) return
+        val heightsBySource = coroutineScope {
+            firstHlsBySource.map { link ->
+                async { link.source to hlsVariantHeights(link) }
+            }.awaitAll()
+        }
+        for ((source, heights) in heightsBySource) {
+            for (h in heights) {
+                arr.put(
+                    JSONObject()
+                        .put("index", arr.length())
+                        .put("source", source)
+                        .put("name", source)
+                        .put("quality", h)
+                        .put("qualityLabel", qualityLabel(h))
+                        .put("type", "M3U8")
+                        .put("variant", true),
+                )
+            }
+        }
+    }
+
     private suspend fun links(params: JSONObject): JSONObject {
         // (v2.6.4 fast-play) Sources for the CURRENT play serves
         // the live session list — including servers the background
@@ -10405,6 +10638,11 @@ class ZaynEngine(
         }
         val arr = JSONArray()
         for ((i, r) in ranked.withIndex()) arr.put(linkJson(r, i))
+        // (v2.8.9) Download sheet: expand each HLS master's
+        // real variant heights as selectable qualities.
+        if (params.optBoolean("streamOptions", false)) {
+            appendHlsVariantOptions(arr, ranked)
+        }
         val subs = JSONArray()
         for (s in resolved.subtitles) {
             subs.put(JSONObject().put("lang", s.lang).put("url", s.url).put("source", "provider"))
@@ -11488,7 +11726,34 @@ class ZaynEngine(
         } else {
             ranked.first()
         }
-        val link = picked.link
+        // (v2.8.9) Honour the chosen quality inside an HLS
+        // master: the sheet now offers real variant heights,
+        // but the picked master link still carries its single
+        // quality field, and the download variant picker keys
+        // off link.quality — a 480p pick silently downloaded
+        // the 1080p variant. Clone with the chosen height
+        // (never mutate the stashed/play link).
+        val link = if (wantQ != "Auto" && qualityValue(wantQ) > 0 &&
+            (picked.link.type == ExtractorLinkType.M3U8 ||
+                picked.link.url.substringBefore('?')
+                    .endsWith(".m3u8", ignoreCase = true)) &&
+            picked.link.quality != qualityValue(wantQ)
+        ) {
+            @Suppress("DEPRECATION")
+            ExtractorLink(
+                source = picked.link.source,
+                name = picked.link.name,
+                url = picked.link.url,
+                referer = picked.link.referer,
+                quality = qualityValue(wantQ),
+                headers = picked.link.headers,
+                extractorData = picked.link.extractorData,
+                type = picked.link.type,
+                audioTracks = picked.link.audioTracks,
+            )
+        } else {
+            picked.link
+        }
         if (link is DrmExtractorLink) {
             return err("playback_error", "This stream uses DRM, which is not supported")
         }
