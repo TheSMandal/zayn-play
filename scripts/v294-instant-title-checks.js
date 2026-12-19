@@ -66,7 +66,7 @@ let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:(fail++,console.log('FAIL',n));
  check('repoProviders force bypass cache',eng.includes('getRepoPluginsResult(repo, force)'));
  check('update sweep reconciles removed',eng.includes('removedTotal += reconcileRemovedProviders'));
  check('visible Refresh button list+detail',pstr.includes('"Refresh"')&&pscr.includes('item(key = "refresh")'));
- check('manual refresh honest toast',pvm.includes('repoRefreshDone')&&pvm.includes('callData("repoRefresh"'));
+ check('manual refresh honest toast',pvm.includes('repoRefreshResult')&&pvm.includes('pluginUpdateResult'));
  check('auto refresh Providers open',pvm.includes('loadCatalog(forceManifest = force)'));
  check('auto refresh app open/resume',main.includes('scheduleAutoRepoRefresh("open")')&&main.includes('scheduleAutoRepoRefresh("resume")')&&eng.includes('fun scheduleAutoRepoRefresh'));
  const rm=read('app/src/main/java/com/lagradost/cloudstream3/plugins/RepositoryManager.kt');
