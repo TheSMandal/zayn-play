@@ -13,8 +13,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Dns
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -66,6 +70,9 @@ object CncTitleResolver {
     @Volatile private var dnsMode: Int = 9
     @Volatile private var cachedClient: Pair<Int, OkHttpClient>? = null
 
+    /** Worker batch fetcher (auth inside): items JSON -> titles JSON. */
+    @Volatile var batchFetcher: ((String) -> String)? = null
+
     fun init(context: Context) {
         appContext = context.applicationContext
         SmartDns.init(context.applicationContext)
@@ -73,70 +80,60 @@ object CncTitleResolver {
 
     fun onDnsModeChanged(mode: Int) {
         dnsMode = mode
-        cachedClient = null
+        synchronized(this) {
+            cachedClient?.second?.connectionPool?.evictAll()
+            cachedClient = null
+        }
         negativeUntil.clear()
         Log.i("CncTitle", "dns mode -> $mode, client rebuilt")
     }
 
-    private fun clientFor(dns: Dns): OkHttpClient =
+    /**
+     * (v2.9.2) ONE direct-fallback client for the whole
+     * resolver: HTTP/2 multiplexing over a retained pool,
+     * bounded to 32 in flight. The previous shape kept
+     * separate app/system/Smart clients and could walk
+     * sequential DNS legs per card, multiplying sockets and
+     * connection churn against one small host. Worker batch
+     * is primary; this client is only the direct fallback.
+     * It follows the user's app DNS mode exactly (Automatic
+     * = SmartDns); a mode change replaces the one client and
+     * evicts the old pool, never races legs.
+     */
+    private fun buildDirectClient(mode: Int): OkHttpClient =
         OkHttpClient.Builder()
-            // OkHttp default is 5 requests/host: the 8-wide
-            // cheap lane queued 3 probes inside the dispatcher
-            // before any DNS leg even started.
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .dispatcher(okhttp3.Dispatcher().apply {
-                maxRequests = 32
-                maxRequestsPerHost = 16
+                maxRequests = DIRECT_CONCURRENCY
+                maxRequestsPerHost = DIRECT_CONCURRENCY
             })
-            .dns(dns)
+            .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+            .dns(PosterLoader.dnsForMode(mode))
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .callTimeout(7, TimeUnit.SECONDS)
             .build()
 
-    // (v2.9.1 speed) System/Smart leg clients are CACHED like
-    // the app client. The old shape built a brand-new
-    // OkHttpClient (cold connection pool, cold dispatcher)
-    // for those legs on EVERY titleFor call that reached
-    // them, so a fallback leg always paid a fresh TCP+TLS
-    // handshake and its connections were thrown away.
-    private val systemClient: OkHttpClient by lazy {
-        clientFor(Dns.SYSTEM)
-    }
-    private val smartClient: OkHttpClient by lazy {
-        clientFor(SmartDns)
-    }
-
-    private fun appDnsClient(): OkHttpClient {
+    private fun directClient(): OkHttpClient {
         val mode = PosterLoader.currentDnsMode()
         cachedClient?.let { if (it.first == mode) return it.second }
-        // Synchronized build: 8 cheap probes starting together
-        // used to build up to 8 app clients, seven of them
-        // discarded with their pools.
         synchronized(this) {
             cachedClient?.let { if (it.first == mode) return it.second }
             if (mode == 9) appContext?.let { SmartDns.init(it) }
-            val built = clientFor(PosterLoader.dnsForMode(mode))
+            val old = cachedClient?.second
+            val built = buildDirectClient(mode)
             cachedClient = mode to built
+            old?.connectionPool?.evictAll()
             return built
         }
     }
 
-    /**
-     * (v2.9.1 speed) Fallback legs with duplicates removed:
-     * app DNS first, then system, then Smart — but when the
-     * app mode already IS Smart (9, the default) the Smart
-     * leg was the identical resolver run twice, and when the
-     * app mode is system (0) the system leg duplicated the
-     * app leg. A dead path was paid twice (up to 7 s each)
-     * before the title could heal or rest.
-     */
-    private fun legs(): List<Pair<String, OkHttpClient>> {
-        val mode = PosterLoader.currentDnsMode()
-        val out = mutableListOf("app" to appDnsClient())
-        if (mode != 0) out.add("system" to systemClient)
-        if (mode != 9) out.add("smart" to smartClient)
-        return out
-    }
+    private const val DIRECT_CONCURRENCY = 32
+    // Background direct probes may use 24 of the 32 slots;
+    // 8 stay reserved so a visible card never queues behind
+    // a full background wave.
+    private val directSemaphore = Semaphore(DIRECT_CONCURRENCY)
+    private val directBackgroundSemaphore = Semaphore(24)
 
     /** Cheap title-only card: blank title, poster present,
      * CNC id + ott known — post.php is the whole heal. */
@@ -205,7 +202,7 @@ object CncTitleResolver {
         ),
     )
 
-    suspend fun titleFor(item: HomeItem): String {
+    suspend fun titleFor(item: HomeItem, priority: Boolean = false): String {
         if (item.title.isNotBlank() &&
             !item.title.trim().equals("Untitled", ignoreCase = true) &&
             !item.title.trim().equals("null", ignoreCase = true)
@@ -240,7 +237,8 @@ object CncTitleResolver {
         flightScope.launch {
             try {
                 val title = withTimeoutOrNull(FLIGHT_TIMEOUT_MS) {
-                    fetchTitle(ott, id)
+                    val batched = batchTitle(ott, id, priority)
+                    if (batched.isNotBlank()) batched else fetchTitle(ott, id, priority)
                 } ?: ""
                 if (title.isNotBlank()) {
                     if (cache.size > MAX_CACHE) cache.clear()
@@ -271,48 +269,124 @@ object CncTitleResolver {
     // Whole-flight bound: deduped legs are at most 3 x 7 s
     // call timeouts; 22 s guarantees the flight always
     // settles and records its negative rest.
-    private const val FLIGHT_TIMEOUT_MS = 22_000L
+    private const val FLIGHT_TIMEOUT_MS = 35_000L // batch wait + queued direct call
 
-    /** One backend probe: DNS legs RACE, first real title
-     * wins. Sequential legs were the >90%-missing mechanism
-     * on the owner phone: a dead/slow app-DNS leg burned its
-     * full 7 s call timeout before the system/Smart leg was
-     * even tried, while the caller gave up at 4 s and fell
-     * into the 4-wide Details-load fallback — a whole feed
-     * of blank cards queued there for 25 s each. Racing the
-     * legs costs at most 3 tiny post.php requests and the
-     * first answer (live: ~0.4-1.4 s) wins. */
-    private suspend fun fetchTitle(ott: String, id: String): String =
-        try {
-            coroutineScope {
-                val jobs = legs().map { (legName, legClient) ->
-                    async(Dispatchers.IO) { fetchTitleLeg(ott, id, legName, legClient) }
-                }
-                var result = ""
-                while (result.isBlank() && jobs.any { it.isActive }) {
-                    for (job in jobs) {
-                        if (job.isCompleted) {
-                            val r = try { job.await() } catch (e: Exception) { "" }
-                            if (r.isNotBlank()) { result = r; break }
-                        }
-                    }
-                    if (result.isBlank() && jobs.any { it.isActive }) delay(25L)
-                }
-                jobs.forEach { it.cancel() }
-                result
+    /** Worker batch first, then one direct HTTP/2 fallback.
+     * No per-card DNS-leg racing or client churn. */
+
+    // Batch coalescing: concurrent titleFor calls collect for
+    // 75 ms, then Worker requests of <=40 ids run at most
+    // four chunks in parallel (server does parallel upstream
+    // + shared D1 cache). Visible waiters are selected into
+    // the next chunk before background waiters, preserving
+    // arrival order inside each class. Misses fall back to
+    // the one direct HTTP/2 client in the flight above.
+    private data class BatchWaiter(
+        val ott: String,
+        val id: String,
+        val priority: Boolean,
+        val seq: Long,
+        val done: CompletableDeferred<String>,
+    )
+    private val batchQueue = mutableListOf<BatchWaiter>()
+    private val batchSeq = java.util.concurrent.atomic.AtomicLong(0)
+    private var batchDraining = false
+
+    private suspend fun batchTitle(ott: String, id: String, priority: Boolean): String {
+        if (batchFetcher == null) return ""
+        val waiter = BatchWaiter(
+            ott, id, priority, batchSeq.incrementAndGet(), CompletableDeferred(),
+        )
+        val startDrain = synchronized(batchQueue) {
+            batchQueue.add(waiter)
+            if (batchDraining) false else {
+                batchDraining = true
+                true
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            ""
         }
+        if (startDrain) {
+            flightScope.launch {
+                delay(75L)
+                drainBatch()
+            }
+        }
+        return withTimeoutOrNull(15_000L) { waiter.done.await() } ?: ""
+    }
 
-    private fun fetchTitleLeg(
-        ott: String,
-        id: String,
-        legName: String,
-        legClient: OkHttpClient,
-    ): String = try {
+    private fun takeBatchChunk(): List<BatchWaiter> = synchronized(batchQueue) {
+        if (batchQueue.isEmpty()) return emptyList()
+        val ordered = batchQueue.sortedWith(
+            compareBy<BatchWaiter> { if (it.priority) 0 else 1 }
+                .thenBy { it.seq },
+        )
+        val chunk = ordered.take(40)
+        batchQueue.removeAll(chunk.toSet())
+        chunk
+    }
+
+    private suspend fun drainBatch() {
+        // Four Worker chunks in parallel; each finished lane
+        // immediately takes the next visible-first chunk.
+        coroutineScope {
+            val lanes = (1..4).map {
+                async {
+                    while (true) {
+                        val chunk = takeBatchChunk()
+                        if (chunk.isEmpty()) break
+                        fetchBatchChunk(chunk)
+                    }
+                }
+            }
+            lanes.forEach { it.await() }
+        }
+        // A waiter may have arrived just as the last lane saw
+        // an empty queue and cleared batchDraining; if it was
+        // added before that clear it is still queued here.
+        val restart = synchronized(batchQueue) {
+            if (batchQueue.isNotEmpty()) true else {
+                batchDraining = false
+                false
+            }
+        }
+        if (restart) drainBatch()
+    }
+
+    private suspend fun fetchBatchChunk(chunk: List<BatchWaiter>) {
+        val titles = withContext(Dispatchers.IO) {
+            try {
+                val items = org.json.JSONArray()
+                for (w in chunk) items.put(
+                    JSONObject().put("ott", w.ott).put("id", w.id))
+                val body = JSONObject().put("items", items).toString()
+                val reply = batchFetcher?.invoke(body) ?: ""
+                if (reply.isBlank()) null else JSONObject(reply)
+            } catch (e: Exception) { null }
+        }
+        for (w in chunk) {
+            val t = titles?.optString("${w.ott}|${w.id}", "")?.trim() ?: ""
+            w.done.complete(
+                if (t.equals("null", ignoreCase = true)) "" else t)
+        }
+    }
+
+    private suspend fun fetchTitle(ott: String, id: String, priority: Boolean): String {
+        // One client, no DNS-leg racing. Background probes
+        // additionally hold the 24-wide background permit so
+        // visible probes keep reserved multiplex slots.
+        return if (priority) {
+            directSemaphore.withPermit {
+                withContext(Dispatchers.IO) { fetchTitleDirect(ott, id) }
+            }
+        } else {
+            directBackgroundSemaphore.withPermit {
+                directSemaphore.withPermit {
+                    withContext(Dispatchers.IO) { fetchTitleDirect(ott, id) }
+                }
+            }
+        }
+    }
+
+    private fun fetchTitleDirect(ott: String, id: String): String = try {
         val req = Request.Builder()
             .url("$BASE?id=" + URLEncoder.encode(id, "UTF-8"))
             .header("User-Agent", UA)
@@ -320,9 +394,9 @@ object CncTitleResolver {
             .header("Referer", "https://tv.imgcdn.kim/newtv/")
             .header("Accept", "application/json")
             .build()
-        legClient.newCall(req).execute().use { resp ->
+        directClient().newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                Log.i("CncTitle", "ott=$ott leg=$legName http=${resp.code}")
+                Log.i("CncTitle", "ott=$ott direct http=${resp.code}")
                 return@use ""
             }
             val body = resp.body?.string() ?: return@use ""
@@ -335,7 +409,7 @@ object CncTitleResolver {
                 } ?: ""
         }
     } catch (e: Exception) {
-        Log.i("CncTitle", "ott=$ott leg=$legName fail=${e.javaClass.simpleName}")
+        Log.i("CncTitle", "ott=$ott direct fail=${e.javaClass.simpleName}")
         ""
     }
 
