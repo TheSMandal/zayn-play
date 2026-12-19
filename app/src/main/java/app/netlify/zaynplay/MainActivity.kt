@@ -797,6 +797,9 @@ class MainActivity : AppCompatActivity() {
             val readyEvent = JSONObject().put("ready", true)
             if (pluginLoadError != null) readyEvent.put("error", pluginLoadError)
             pushEngineEvent("pluginsChanged", readyEvent)
+            // (plugin-auto round) App-open auto plugin check,
+            // delayed/idle inside the scheduler.
+            zaynEngine.scheduleAutoPluginUpdate("open")
             EngineLogger.logPerf("boot", "[boot] plugins ready ms=${SystemClock.elapsedRealtime() - bootPluginsT0} error=${pluginLoadError != null}")
             // (v1.0.20 P20-B7) C-11 is stale: the boot plugin check was
             // restored in v1.0.4 (F5) and lives in the page's JS now
@@ -1496,6 +1499,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // (plugin-auto round) Silent automatic plugin update:
+        // eligibility (setting, signed-in, 6 h throttle, idle)
+        // is decided inside the engine scheduler; resume is
+        // only a nudge. No toast, no UI change.
+        if (::zaynEngine.isInitialized) {
+            zaynEngine.scheduleAutoPluginUpdate("resume")
+        }
         // (v2.7.1 ban popup) Ban watcher: immediate poll now, then
         // every 15 s while resumed (signed-in accounts only).
         startBanPolling()
@@ -1656,6 +1666,13 @@ class MainActivity : AppCompatActivity() {
             // (v2.6.4 fast-play) Background servers appended
             // during playback update the Sources list live —
             // same panel, same look, only more rows arrive.
+            // (plugin-auto round) Silent plugin update landed:
+            // refresh Home tabs + Providers rows from local
+            // state; never force a feed reload or show a toast.
+            if (name == "pluginsUpdated") {
+                homeViewModel?.onPluginsUpdatedSilently()
+                providersViewModel?.onPluginsUpdatedSilently()
+            }
             if (name == "sourcesUpdated") {
                 val lp = lastPlayParams
                 if (lp != null &&
@@ -1816,7 +1833,10 @@ class MainActivity : AppCompatActivity() {
         // restore the system brightness + the form orientation, hide the
         // surface + controls, and return to the screen the player came
         // from (Home when there is none).
-        if (playerViewModel?.isInPip != true) TitleEnricher.setPlaybackActive(false)
+        if (playerViewModel?.isInPip != true) {
+            TitleEnricher.setPlaybackActive(false)
+            playerViewModel?.onStageHidden()
+        }
         val wasFullscreen = isPlayerFullscreen
         // (v2.1.29) saveProgress=false on a failed/external episode
         // switch: currentPlay already names the NEW episode while
