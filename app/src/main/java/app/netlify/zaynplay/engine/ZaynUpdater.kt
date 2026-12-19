@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.engine
 
+import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -7,6 +9,9 @@ import android.content.pm.PackageManager
 import android.content.pm.SigningInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import com.lagradost.cloudstream3.app
 import java.io.File
 import java.io.FileInputStream
@@ -64,9 +69,11 @@ import org.json.JSONObject
  * - NO debug short-circuit: this build IS a release APK from CI, and
  *   the manual check always runs.
  * - No prerelease flavour: no second package, no pre-release check.
- * - Temp files are ZaynPlay.zip / ZaynPlay.apk (never CloudStream.apk);
- *   install goes through FileProvider app.netlify.zaynplay.provider +
- *   the system installer. No CloudStream name in filename/notification/dialog.
+ * - Temp files are ZaynPlay.zip / ZaynPlay.apk (never CloudStream.apk).
+ *   (Downloads flow) The verified APK is saved to the public
+ *   Download/Zayn Play folder and the user installs it by tapping
+ *   it there; this app declares no install permission and never
+ *   fires the installer. No CloudStream name in filename/dialog.
  */
 class ZaynUpdater(
     private val context: Context,
@@ -569,13 +576,18 @@ class ZaynUpdater(
             out.put("version", remoteName)
             out.put("versionCode", remoteVc)
             out.put("changelog", body)
-            out.put("url", asset.str("browser_download_url", ""))
-            out.put("size", asset.optLong("size", -1))
-            if (digest.isNotBlank()) out.put("sha256", digest.lowercase())
-            if (apkSha256 != null) out.put("apkSha256", apkSha256)
-            out.put("isZip", isZip)
-            out.put("assetName", asset.str("name", ""))
         }
+        // (Downloads flow) Asset fields are always exposed, even
+        // when already up to date, so Settings -> Update can offer
+        // "Download latest APK again" (reinstall / flow test). The
+        // updateAvailable flag above still gates every popup and
+        // banner; these fields alone never claim an update exists.
+        out.put("url", asset.str("browser_download_url", ""))
+        out.put("size", asset.optLong("size", -1))
+        if (digest.isNotBlank()) out.put("sha256", digest.lowercase())
+        if (apkSha256 != null) out.put("apkSha256", apkSha256)
+        out.put("isZip", isZip)
+        out.put("assetName", asset.str("name", ""))
         return out
     }
 
@@ -585,29 +597,140 @@ class ZaynUpdater(
     // in-app popup in MainActivity.
 
     /**
-     * (audit branch) Browser update handoff: the app declares no
-     * install permission and never fires the system installer
-     * itself. The update APK URL opens in the user's browser,
-     * which downloads it and owns the install prompt (the browser
-     * needs its own "install unknown apps" grant). Only https
-     * URLs on github.com are handed over.
+     * (Downloads flow) Publish the verified update APK to the
+     * phone's public Download/Zayn Play folder — the same
+     * MediaStore mechanism finished video downloads already use
+     * (ZaynDownloads.publishToPublicDownloads), so no storage
+     * permission is needed on Android 10+. The app declares no
+     * install permission and never fires the installer: the user
+     * taps the APK in Downloads and the Files/Downloads app owns
+     * the install prompt. Returns (contentUri, fileName), or null
+     * when publishing failed (the verified cache copy is kept and
+     * the caller reports the failure honestly).
      */
-    private fun openInBrowser(url: String): JSONObject {
-        val uri = try { Uri.parse(url) } catch (e: Exception) { null }
-        if (uri == null || uri.scheme != "https" ||
-            !(uri.host == "github.com" || uri.host?.endsWith(".github.com") == true)
-        ) {
-            return JSONObject().put("started", false).put("error", "download_failed")
+    private fun publishApkToDownloads(apkFile: File, assetName: String): Pair<String, String>? {
+        if (!apkFile.exists() || apkFile.length() <= 0) return null
+        val fileName = assetName.takeIf {
+            Regex("""ZaynPlay-[A-Za-z0-9._-]+\.apk""").matches(it)
+        } ?: "ZaynPlay-update.apk"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            // Pre-Android-10 public Downloads needs a storage
+            // permission this app does not declare; try the direct
+            // path anyway (some OEMs allow it) and fail honestly.
+            return try {
+                @Suppress("DEPRECATION")
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "Zayn Play",
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val out = File(dir, fileName)
+                apkFile.inputStream().use { input ->
+                    out.outputStream().use { input.copyTo(it, 256 * 1024) }
+                }
+                if (out.length() != apkFile.length()) {
+                    out.delete()
+                    null
+                } else {
+                    EngineLogger.log("updater", "update APK saved to Download/Zayn Play/$fileName")
+                    out.absolutePath to fileName
+                }
+            } catch (e: Exception) {
+                EngineLogger.log("updater", "publish to Downloads failed (pre-Q)")
+                null
+            }
+        }
+        val resolver = context.contentResolver
+        // Remove our own earlier copy of the same asset first, so
+        // re-downloads replace it instead of piling up " (1)" files.
+        try {
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns._ID),
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " +
+                    MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                arrayOf(fileName, "Download/Zayn Play%"),
+                null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    try {
+                        resolver.delete(
+                            Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString()),
+                            null, null,
+                        )
+                    } catch (e: Exception) {
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Zayn Play/")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = try {
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        return try {
+            val copied = resolver.openOutputStream(uri)?.use { out ->
+                apkFile.inputStream().use { it.copyTo(out, 256 * 1024) }
+            } ?: throw java.io.IOException("Could not open the Download folder file")
+            if (copied != apkFile.length()) {
+                throw java.io.IOException("Published copy size mismatch")
+            }
+            val done = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, done, null, null)
+            EngineLogger.log("updater", "update APK saved to Download/Zayn Play/$fileName")
+            uri.toString() to fileName
+        } catch (e: Exception) {
+            EngineLogger.log("updater", "publish to Downloads failed")
+            try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+            null
+        }
+    }
+
+    /**
+     * (Downloads flow) Open the phone's Downloads / Files app at
+     * the Download/Zayn Play folder so the user can tap the
+     * downloaded APK; that app — not Zayn Play — owns the install
+     * prompt. Tries the DocumentsUI folder view first, then the
+     * standard Downloads list. Never fires an APK VIEW intent
+     * from this app.
+     */
+    fun openDownloads(): JSONObject {
+        val folderIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(
+                DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:Download/Zayn Play",
+                ),
+                "vnd.android.document/directory",
+            )
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(folderIntent)
+            return JSONObject().put("started", true).put("openedDownloads", true)
+        } catch (e: Exception) {
+            EngineLogger.log("updater", "Downloads folder view unavailable, trying Downloads list")
         }
         return try {
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            JSONObject().put("started", true).put("browser", true)
+            JSONObject().put("started", true).put("openedDownloads", true)
         } catch (e: Exception) {
-            EngineLogger.log("updater", "browser update handoff failed")
-            JSONObject().put("started", false).put("error", "download_failed")
+            EngineLogger.log("updater", "open Downloads failed")
+            JSONObject().put("started", false).put("error", "downloads_unavailable")
         }
     }
 
@@ -690,9 +813,10 @@ class ZaynUpdater(
         expectedSha256: String? = null,
         expectedVersionCode: Long = -1,
         expectedApkSha256: String? = null,
+        assetName: String = "",
     ): JSONObject = downloadMutex.withLock {
         try {
-            downloadUpdateLocked(url, autoInstall, expectedSize, expectedSha256, expectedVersionCode, expectedApkSha256)
+            downloadUpdateLocked(url, autoInstall, expectedSize, expectedSha256, expectedVersionCode, expectedApkSha256, assetName)
         } finally {
             downloadActive = false
         }
@@ -705,34 +829,204 @@ class ZaynUpdater(
         expectedSha256: String? = null,
         expectedVersionCode: Long = -1,
         expectedApkSha256: String? = null,
+        assetName: String = "",
     ): JSONObject {
         if (url.isBlank()) return JSONObject().put("started", false)
-        // (audit branch) No in-app download/install and no install
-        // permission: hand the release asset URL to the browser,
-        // which downloads the APK and owns the install prompt.
-        // The verified-download/install machinery that used to
-        // live here is removed on this branch so the APK contains
-        // no self-install code path at all.
-        return openInBrowser(url)
+        // (Downloads flow) Only the official GitHub release asset
+        // is ever downloaded; autoInstall is accepted for call-site
+        // compatibility and ignored — this app never installs.
+        val uri = try { Uri.parse(url) } catch (e: Exception) { null }
+        if (uri == null || uri.scheme != "https" ||
+            !(uri.host == "github.com" || uri.host?.endsWith(".github.com") == true)
+        ) {
+            return JSONObject().put("started", false).put("error", "download_failed")
+        }
+        // Fill missing expectations from the newest release (URL match).
+        var expSize = expectedSize
+        var expSha = expectedSha256
+        var expVc = expectedVersionCode
+        var expApkSha = expectedApkSha256
+        var expAssetName = assetName
+        if (expSize < 0 || expSha == null || expVc < 0 || expApkSha == null || expAssetName.isBlank()) {
+            try {
+                val meta = checkUpdate()
+                if (meta.str("url", "") == url) {
+                    if (expSize < 0) expSize = meta.optLong("size", -1)
+                    if (expSha == null) expSha = meta.str("sha256", "").ifBlank { null }
+                    if (expVc < 0) expVc = meta.optLong("latestVersionCode", -1)
+                    if (expApkSha == null) expApkSha = meta.str("apkSha256", "").ifBlank { null }
+                    if (expAssetName.isBlank()) expAssetName = meta.str("assetName", "")
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Lookup is best-effort; the stored record is primary.
+            }
+        }
+        val isZip = url.substringBefore("?").substringBefore("#").endsWith(".zip", ignoreCase = true)
+        // (audit W9-U-B) Fail closed: a ZIP URL with no expected
+        // APK hash must never reach verifyApk with a null hash.
+        if (isZip && expApkSha == null) {
+            EngineLogger.log("updater", "ZIP download refused: no APK SHA-256 in release body")
+            return JSONObject().put("started", false).put("error", "missing_zip_hash")
+        }
+        // A fresh update must be newer; re-downloading the latest
+        // APK while already on it (reinstall / flow test) is the
+        // same versionCode and is allowed. Downgrades never pass
+        // verifyApk either way.
+        val installedCode = installedVersion().first
+        val requireNewer = expVc > installedCode || expVc < 0
+        val apkFile = File(context.cacheDir, "ZaynPlay.apk")
+        val zipFile = File(context.cacheDir, "ZaynPlay.zip")
+        // (v1.0.20 P20-B9) A verified cached APK for this update is
+        // reused, not deleted and re-downloaded on a slow link;
+        // it is (re-)published to Download/Zayn Play.
+        if (expApkSha != null && expVc > 0 && apkFile.exists()) {
+            val reuseErr = verifyApk(
+                apkFile,
+                expectedSize = -1,
+                expectedSha256 = expApkSha,
+                expectedVersionCode = expVc,
+                requireNewer = false,
+            )
+            if (reuseErr == null) {
+                EngineLogger.log("updater", "cached APK verified for v$expVc — reusing, no re-download")
+                val published = publishApkToDownloads(apkFile, expAssetName)
+                    ?: return JSONObject().put("started", false).put("downloaded", true)
+                        .put("reused", true).put("error", "downloads_unavailable")
+                return JSONObject().put("started", true).put("downloaded", true)
+                    .put("reused", true).put("savedToDownloads", true)
+                    .put("fileName", published.second)
+                    .put("relativePath", "Download/Zayn Play/")
+                    .put("uri", published.first)
+            }
+        }
+        val file = if (isZip) zipFile else apkFile
+        return try {
+            // Delete stale update files first (a verified APK was
+            // already returned above).
+            context.cacheDir.listFiles()
+                ?.filter { it.name.startsWith("ZaynPlay") && (it.extension == "apk" || it.extension == "zip") }
+                ?.forEach { it.delete() }
+            // (v2.1.28) Progress visible from the first moment.
+            downloadActive = true
+            lastDownloadedBytes = 0
+            lastTotalBytes = expSize
+            val resp = app.get(url)
+            try {
+            val body = resp.body
+            if (!resp.isSuccessful || body == null) {
+                return JSONObject().put("started", false).put("error", "download_failed")
+            }
+            // Stream in 64 KB chunks and report real progress
+            // (throttled to 500 ms) to the popup / Update screen.
+            val total = try { body.contentLength() } catch (e: Exception) { -1L }
+            var written = 0L
+            var lastReport = 0L
+            file.outputStream().use { out ->
+                body.byteStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        written += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport >= 500) {
+                            lastReport = now
+                            lastDownloadedBytes = written
+                            lastTotalBytes = total
+                            try { onProgress(written, total) } catch (e: Exception) { }
+                        }
+                    }
+                }
+            }
+            lastDownloadedBytes = written
+            lastTotalBytes = total
+            try { onProgress(written, total) } catch (e: Exception) { }
+            // A truncated download fails here, never in Downloads.
+            if (!file.exists() || file.length() <= 0) {
+                file.delete()
+                return JSONObject().put("started", false).put("error", "download_empty")
+            }
+            if (total >= 0 && written != total) {
+                file.delete()
+                return JSONObject().put("started", false).put("error", "verification_failed:truncated")
+            }
+            if (expSize > 0 && file.length() != expSize) {
+                file.delete()
+                return JSONObject().put("started", false).put("error", "verification_failed:size")
+            }
+            if (expSha != null && sha256Hex(file) != expSha.lowercase()) {
+                file.delete()
+                return JSONObject().put("started", false).put("error", "verification_failed:sha256")
+            }
+            if (isZip) {
+                val extractErr = extractSingleApk(zipFile, apkFile)
+                if (extractErr != null) {
+                    zipFile.delete()
+                    apkFile.delete()
+                    return JSONObject().put("started", false).put("error", extractErr)
+                }
+                zipFile.delete()
+                val apkErr = verifyApk(
+                    apkFile,
+                    expectedSize = -1,
+                    expectedSha256 = expApkSha,
+                    expectedVersionCode = expVc,
+                    requireNewer = requireNewer,
+                )
+                if (apkErr != null) {
+                    apkFile.delete()
+                    return JSONObject().put("started", false).put("error", apkErr)
+                }
+            } else {
+                val apkErr = verifyApk(
+                    apkFile,
+                    expectedSize = expSize,
+                    expectedSha256 = expSha,
+                    expectedVersionCode = expVc,
+                    requireNewer = requireNewer,
+                )
+                if (apkErr != null) {
+                    apkFile.delete()
+                    return JSONObject().put("started", false).put("error", apkErr)
+                }
+            }
+            // (Downloads flow) Verified bytes are saved to the
+            // public Download/Zayn Play folder; installing is the
+            // user's tap there, owned by Files/Downloads.
+            val published = publishApkToDownloads(apkFile, expAssetName)
+                ?: return JSONObject().put("started", false).put("downloaded", true)
+                    .put("error", "downloads_unavailable")
+            JSONObject().put("started", true).put("downloaded", true)
+                .put("savedToDownloads", true)
+                .put("fileName", published.second)
+                .put("relativePath", "Download/Zayn Play/")
+                .put("uri", published.first)
+            } finally {
+                try { resp.okhttpResponse.close() } catch (e: Exception) { }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            file.delete()
+            apkFile.delete()
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("updater", "download failed")
+            JSONObject().put("started", false).put("error", "download_failed")
+        }
     }
 
     /**
-     * (v1.0.4) F2: fire the system installer for the already-downloaded
-     * update (cacheDir/ZaynPlay.apk). The in-app Install pop-up calls
-     * this; "Reinstall" calls it too. (v1.0.20 P20-B10) The cached file
-     * is verified against the stored update record (APK hash +
-     * versionCode) and the installed cert before firing: a stale file
-     * is deleted and reported as `stale_apk` so the UI re-downloads
-     * instead of installing the wrong bytes.
+     * (Downloads flow) Legacy arm name kept for call-site
+     * compatibility: nothing is installed from inside the app —
+     * this opens Downloads at Download/Zayn Play, where the user
+     * taps the verified APK and Files/Downloads owns the prompt.
      */
     fun installDownloadedApk(
         expectedApkSha256: String? = null,
         expectedVersionCode: Long = -1,
-    ): JSONObject {
-        // (audit branch) Nothing is installed from inside the app:
-        // open the official releases page in the browser instead.
-        return openInBrowser(
-            "https://github.com/$GITHUB_USER/$GITHUB_REPO/releases/latest",
-        )
-    }
+    ): JSONObject = openDownloads()
+
 }
