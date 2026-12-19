@@ -115,6 +115,9 @@ internal class ZaynPlayerRuntime(
     // percent restarts at 1% instead of inheriting the previous
     // play's value (direct-90% report).
     var openingSession by mutableStateOf(0)
+    // Phase 1: true only while player stage is shown; gates the
+    // opening overlay frame loop so it cannot run hidden pre-play.
+    var stageVisible by mutableStateOf(false)
 
     // ---- Metadata (set by MainActivity from the played item) ----
     var title by mutableStateOf("")
@@ -1694,9 +1697,12 @@ internal class ZaynPlayerRuntime(
         }
     }
 
+    fun onStageHidden() { stageVisible = false }
+
     /** Called when the stage rect flips visible: a new play mounts with
      *  controls shown and the loading overlay up until the first frame. */
     fun onStageVisible() {
+        stageVisible = true
         controlsVisible = true
         // (test build 3) Only re-arm the loading overlay for a genuinely
         // new play: if a load already completed and playback is still
