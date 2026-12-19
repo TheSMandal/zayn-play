@@ -27,7 +27,7 @@ check('background budget 25s', te.includes('ATTEMPT_TIMEOUT_MS = 25_000L'));
 check('repo identity key', te.includes('${item.repoId}|${item.apiName.ifBlank { item.providerName }}|${item.url}'));
 check('cnc resolver post.php', cnc.includes('tv.imgcdn.kim/newtv/post.php'));
 check('cnc ott mapping hs studios', cnc.includes('n.contains("marvel")') && cnc.includes('n.contains("pixar")'));
-check('home+browse wire resolver', hvm.includes('CncTitleResolver.titleFor(item, priority)') && bvm.includes('CncTitleResolver.titleFor(item, priority)'));
+check('home+browse wire resolver', hvm.includes('CncTitleResolver.titleFor(item, priority, force = true)') && bvm.includes('CncTitleResolver.titleFor(item, priority, force = true)'));
 check('browse promotion', bvm.includes('titleEnricher.promoteVisible(priority)'));
 check('heal from details success', bvm.includes('Heal from Details success'));
 check('poster downsizing wired', poster.includes('CncTitleResolver.downsizedPoster(url)'));
