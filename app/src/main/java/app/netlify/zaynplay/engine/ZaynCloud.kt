@@ -478,9 +478,16 @@ class ZaynCloud(
     fun cncTitles(itemsJson: String): String {
         val reply = http(JSONObject().put("path", "/cnc/titles")
             .put("method", "POST").put("body", itemsJson).put("auth", true))
-        if (!reply.optBoolean("ok", false)) return ""
+        if (!reply.optBoolean("ok", false)) {
+            EngineLogger.log("cloud", "cncTitles failed ok=false")
+            return ""
+        }
         val data = reply.optJSONObject("data") ?: return ""
-        if (data.optInt("status", -1) != 200) return ""
+        val status = data.optInt("status", -1)
+        if (status != 200) {
+            EngineLogger.log("cloud", "cncTitles http=$status")
+            return ""
+        }
         return data.optJSONObject("json")?.optJSONObject("titles")?.toString() ?: ""
     }
 
