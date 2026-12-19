@@ -818,6 +818,7 @@ class MainActivity : AppCompatActivity() {
             // (plugin-auto round) App-open auto plugin check,
             // delayed/idle inside the scheduler.
             zaynEngine.scheduleAutoPluginUpdate("open")
+            zaynEngine.scheduleAutoRepoRefresh("open")
             EngineLogger.logPerf("boot", "[boot] plugins ready ms=${SystemClock.elapsedRealtime() - bootPluginsT0} error=${pluginLoadError != null}")
             // (v1.0.20 P20-B7) C-11 is stale: the boot plugin check was
             // restored in v1.0.4 (F5) and lives in the page's JS now
@@ -1523,6 +1524,7 @@ class MainActivity : AppCompatActivity() {
         // only a nudge. No toast, no UI change.
         if (::zaynEngine.isInitialized) {
             zaynEngine.scheduleAutoPluginUpdate("resume")
+            zaynEngine.scheduleAutoRepoRefresh("resume")
         }
         // (v2.7.1 ban popup) Ban watcher: immediate poll now, then
         // every 15 s while resumed (signed-in accounts only).
@@ -4267,9 +4269,9 @@ class MainActivity : AppCompatActivity() {
                 // (v2.1.30) 2000, matching the ViewModels: whole-feed
                 // enrichment heals 100+ cards per provider and 500
                 // evicted heals back to "Untitled" on the next visit.
-                if (keys.size > 2000) {
+                if (keys.size > 10000) {
                     val sorted = keys.sortedBy { m.optJSONObject(it)?.optLong("at", 0L) ?: 0L }
-                    for (i in 0 until keys.size - 2000) m.remove(sorted[i])
+                    for (i in 0 until keys.size - 10000) m.remove(sorted[i])
                 }
                 engineStore.setSetting("healedTitles", m)
             } catch (e: Exception) {
