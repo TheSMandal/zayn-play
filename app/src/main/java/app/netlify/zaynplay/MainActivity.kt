@@ -536,8 +536,12 @@ class MainActivity : AppCompatActivity() {
         EngineApp.init(this, engineStore)
         // (v2.5.2) Posters honour the same CloudStream DNS mode.
         CncTitleResolver.init(this)
+        // (v2.9.5) ONE shared cloud client: a fresh
+        // ZaynCloud per batch chunk paid DNS+TCP+TLS every
+        // chunk with no pool reuse.
+        val sharedCloud = ZaynCloud(engineStore)
         CncTitleResolver.batchFetcher = { itemsJson ->
-            ZaynCloud(engineStore).cncTitles(itemsJson)
+            sharedCloud.cncTitles(itemsJson)
         }
         PosterLoader.setDnsMode(EngineApp.dnsMode)
         // (v0.2.6) Host-compat: plugins read the live activity via
