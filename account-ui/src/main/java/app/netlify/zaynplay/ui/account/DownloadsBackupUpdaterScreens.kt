@@ -897,17 +897,17 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     AccountPrimaryButton(
                         spal,
                         when {
-                            update.installing -> if (bn) "ইনস্টল হচ্ছে…" else "Installing…"
+                            update.installing -> if (bn) "Downloads খুলছে…" else "Opening Downloads…"
                             update.downloading -> if (bn) "ডাউনলোড হচ্ছে…" else "Downloading…"
-                            update.downloaded -> if (bn) "এখন ইনস্টল করুন" else "Install now"
-                            // (v2.1.33) Owner order: one Install tap —
-                            // download with progress, then the install
-                            // screen opens automatically.
-                            else -> if (bn) "ইনস্টল করুন" else "Install"
+                            // (Downloads flow) Downloaded+verified APK
+                            // is in Download/Zayn Play; this opens
+                            // Downloads, the user taps the APK there.
+                            update.downloaded -> "Open Downloads"
+                            else -> if (bn) "আপডেট ডাউনলোড করুন" else "Download update"
                         },
                         enabled = !update.downloading && !update.installing,
                     ) {
-                        if (update.downloaded) vm.installUpdate() else vm.downloadUpdate()
+                        if (update.downloaded) vm.openDownloads() else vm.downloadUpdate()
                     }
                     // (v2.1.28) Visible progress while downloading: a
                     // moving bar + plain text here, and the real
@@ -969,10 +969,10 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     // colour (no explicit colour, so it greys out).
                     if (update.downloading || update.installing) {
                         AccountSecondaryButton(
-                            spal, if (bn) "আবার বসান" else "Reinstall", enabled = false,
+                            spal, if (bn) "আবার ডাউনলোড করুন" else "Download again", enabled = false,
                         ) { }
                     } else {
-                        AccountSecondaryButton(spal, if (bn) "আবার বসান" else "Reinstall") { vm.installUpdate() }
+                        AccountSecondaryButton(spal, if (bn) "আবার ডাউনলোড করুন" else "Download again") { vm.downloadUpdate() }
                     }
                     // (v2.1.27 Fix 5) The "check your update" option
                     // stays on the screen even when an update is
@@ -1010,18 +1010,57 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     Spacer(Modifier.height(8.dp))
                     AccountPrimaryButton(
                         spal,
-                        if (update.checking) {
-                            if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
-                        } else {
-                            if (bn) "আপডেট দেখুন" else "Check for updates"
+                        when {
+                            update.checking -> if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
+                            update.downloading -> if (bn) "ডাউনলোড হচ্ছে…" else "Downloading…"
+                            else -> if (bn) "আপডেট দেখুন" else "Check for updates"
                         },
-                        enabled = !update.checking,
+                        enabled = !update.checking && !update.downloading,
                     ) {
                         vm.checkUpdate(manual = true)
                     }
                     if (update.downloaded) {
                         Spacer(Modifier.height(10.dp))
-                        AccountSecondaryButton(spal, if (bn) "ডাউনলোড করা আপডেট বসান" else "Install downloaded update") { vm.installUpdate() }
+                        AccountPrimaryButton(spal, "Open Downloads", enabled = !update.installing) { vm.openDownloads() }
+                    } else if (record != null && record.url.isNotBlank() && !update.downloading) {
+                        // (Downloads flow) Already up to date: still
+                        // allow downloading the latest APK again
+                        // (reinstall, and to see the download flow).
+                        Spacer(Modifier.height(10.dp))
+                        AccountSecondaryButton(
+                            spal,
+                            if (bn) "সর্বশেষ APK আবার ডাউনলোড করুন" else "Download latest APK again",
+                        ) { vm.downloadUpdate() }
+                    }
+                    if (update.downloading) {
+                        Spacer(Modifier.height(12.dp))
+                        if (update.downloadPct >= 0) {
+                            LinearProgressIndicator(
+                                progress = { update.downloadPct / 100f },
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                color = ZaynTiles.update.second,
+                                trackColor = spal.muted.copy(alpha = 0.35f),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                color = ZaynTiles.update.second,
+                                trackColor = spal.muted.copy(alpha = 0.35f),
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            when {
+                                update.downloadPct >= 0 && update.downloadTotalBytes > 0 ->
+                                    "${update.downloadPct}% \u2022 ${AccountStrings.formatBytes(update.downloadedBytes)} / ${AccountStrings.formatBytes(update.downloadTotalBytes)}" +
+                                        if (bn) " — অ্যাপ বন্ধ করবেন না।" else " — do not close the app."
+                                update.downloadedBytes > 0 ->
+                                    AccountStrings.formatBytes(update.downloadedBytes) +
+                                        if (bn) " ডাউনলোড হয়েছে — অ্যাপ বন্ধ করবেন না।" else " downloaded — do not close the app."
+                                else -> if (bn) "ডাউনলোড শুরু হচ্ছে…" else "Starting download…"
+                            },
+                            color = spal.muted, fontSize = 13.sp,
+                        )
                     }
                 }
                 ErrorText(spal, update.error)
@@ -1032,9 +1071,9 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                 Spacer(Modifier.height(12.dp))
                 Text(
                     if (bn) {
-                        "বসানোর আগে আপডেট যাচাই করা হয়। খারাপ ফাইলে ইনস্টলার কখনো চালু হয় না।"
+                        "ডাউনলোডের পর আপডেট যাচাই করে Download/Zayn Play ফোল্ডারে সেভ হয়। সেখানে APK-তে ট্যাপ করলেই ইনস্টল হবে।"
                     } else {
-                        "Updates are verified before installing. The installer never fires on bad bytes."
+                        "The update is verified after download and saved in Download/Zayn Play. Tap the APK there to install."
                     },
                     color = spal.muted, fontSize = 12.sp, lineHeight = 16.sp,
                     modifier = Modifier.padding(horizontal = 0.dp),
