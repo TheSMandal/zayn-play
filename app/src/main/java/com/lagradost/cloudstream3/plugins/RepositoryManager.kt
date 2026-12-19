@@ -402,8 +402,17 @@ object RepositoryManager {
      * plugins.json is 9,953 B (~6 s at the screenshot's 1.7 KB/s),
      * so it is unaffected. */
     private suspend fun fetchText(url: String): String {
+        // (security/play-protect-audit) A repo manifest decides which
+        // plugin code this app downloads and runs, so it must arrive
+        // over HTTPS. A plain-http repo URL is refused, not fetched:
+        // on an open network anyone could rewrite the manifest (and
+        // the plugin hashes inside it) in transit.
+        val fetchUrl = convertRawGitUrl(url)
+        if (!fetchUrl.startsWith("https://", ignoreCase = true)) {
+            throw RepoLoadException(RepoLoadError.NETWORK)
+        }
         val response = try {
-            app.get(convertRawGitUrl(url), cacheTime = 15, cacheUnit = TimeUnit.MINUTES, timeout = 30)
+            app.get(fetchUrl, cacheTime = 15, cacheUnit = TimeUnit.MINUTES, timeout = 30)
         } catch (e: java.io.IOException) {
             throw RepoLoadException(RepoLoadError.NETWORK, cause = e)
         }
@@ -619,6 +628,19 @@ object RepositoryManager {
         expectedFileSize: Long? = null,
         onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null,
     ): PluginDownloadResult {
+        // (security/play-protect-audit) A .cs3 is executable code.
+        // Refuse a non-HTTPS plugin URL outright (the manifest hash
+        // check below still applies on top of TLS): over plain http
+        // a network attacker could serve arbitrary code, and a
+        // manifest without a hash would have nothing to catch it.
+        if (!convertRawGitUrl(pluginUrl).startsWith("https://", ignoreCase = true)) {
+            lastDownloadError = "download_failed"
+            EngineLogger.log("download", "refused non-HTTPS plugin URL for ${file.name}")
+            return PluginDownloadResult.Err(
+                "download_failed",
+                "Insecure (non-HTTPS) plugin URL refused",
+            )
+        }
         // (v0.2.2) No safeAsync wrapper: every failure is returned as a
         // typed Err with the real cause, never swallowed to null.
         val parentDir = file.parentFile ?: run {
