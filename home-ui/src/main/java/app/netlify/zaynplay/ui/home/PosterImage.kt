@@ -1374,7 +1374,7 @@ fun PosterImage(
     // D10: one retry after ~0.7 s (transient network/CDN hiccup;
     // the old 3 s wait left a grey card long after the CDN healed).
     var retryTick by remember(url, headersKey) { mutableStateOf(0) }
-    LaunchedEffect(url, retryTick, headersKey) {
+    LaunchedEffect(url, retryTick, headersKey, targetMaxPx, priority) {
         // (v2.1.28 Fix 3) No bitmap=null reset: a cached poster stays
         // painted while the (re)load runs — no placeholder flicker.
         if (bitmap != null && retryTick == 0) return@LaunchedEffect
