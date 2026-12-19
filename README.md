@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.9.2-00C2A8.svg" alt="Version 2.9.2" />
+  <img src="https://img.shields.io/badge/version-2.9.3-00C2A8.svg" alt="Version 2.9.3" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,16 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.9.3
+
+- Every poster title is now loaded through the same
+  details route used when you open a title, and blank
+  titles keep retrying until the real name arrives.
+- Automatic DNS now tries Google DNS first, then
+  Cloudflare, then other resolvers per provider host.
+  Manual DNS choices stay exact.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.9.2
 
 - Poster titles now fill in across the whole Home feed,
@@ -130,26 +140,5 @@ official website, and check the hash matches the release notes.
 - Faster loading throughout: visible titles, search,
   provider feeds and playback server selection now get
   priority over background work.
-- Stability and bug fixes throughout.
-
-## What's new in v2.9.0
-
-- Update checks are far more reliable: the app now reads a
-  small signed-off update file from the release itself, with
-  automatic backup routes, so a busy update server can no
-  longer hide a new version or block the update popup.
-- If an update check is rate-limited, the app now says
-  honestly when to try again instead of failing silently.
-- Repository providers load more reliably: if one route to
-  a repository is blocked, the app automatically tries the
-  other route, and a repository page can no longer stay on
-  "Loading providers" forever — it now shows a clear error
-  with a Try again button.
-- Repository pages are cleaner: each repository shows its
-  name, photo and provider counts, and its name, photo and
-  providers fill in reliably instead of staying blank.
-- DNS now defaults to Automatic for new installs, picking
-  the fastest healthy resolver per site. If you already
-  chose a DNS yourself, your choice is kept exactly.
 - Stability and bug fixes throughout.
 
