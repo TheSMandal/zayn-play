@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.9.4-00C2A8.svg" alt="Version 2.9.4" />
+  <img src="https://img.shields.io/badge/version-2.9.5-00C2A8.svg" alt="Version 2.9.5" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,18 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.9.5
+
+- Poster titles now load automatically across the whole
+  feed at once — no need to open a title first. Every
+  blank name is fetched in bulk, painted as it arrives,
+  and retried quickly until the real title lands.
+- Neighbouring providers pre-load all of their titles in
+  idle time, so switching providers paints names at once.
+- Providers again shows separate Refresh and Update
+  buttons next to Test all repos.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.9.4
 
 - Poster titles now load instantly and first: visible
@@ -127,15 +139,5 @@ official website, and check the hash matches the release notes.
 - Automatic DNS now tries Google DNS first, then
   Cloudflare, then other resolvers per provider host.
   Manual DNS choices stay exact.
-- Stability and bug fixes throughout.
-
-## What's new in v2.9.2
-
-- Poster titles now fill in across the whole Home feed,
-  including large provider catalogues, instead of only
-  the first few titles.
-- Playback recovery is stronger: if a video server link
-  is dead, the app stops retrying it and automatically
-  tries a fresh link instead of showing an error.
 - Stability and bug fixes throughout.
 
