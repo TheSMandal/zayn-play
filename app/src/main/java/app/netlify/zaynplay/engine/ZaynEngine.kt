@@ -2121,7 +2121,7 @@ class ZaynEngine(
         val variants = master.body.lineSequence()
             .map { it.trim() }
             .filter { it.isNotBlank() && !it.startsWith("#") }
-            .take(4)
+            .take(8)
             .map { child ->
                 try {
                     java.net.URI(link.url).resolve(child).toString()
@@ -2208,11 +2208,29 @@ class ZaynEngine(
         }
         if (activePlay !== ap) return
         if (resolved == null || resolved.links.isEmpty()) {
+            // Generic single-link recovery (all CNC inners and
+            // any other provider): a transient empty fresh
+            // resolve earns the same bounded second resolve as
+            // a dead-child mint, never an unbounded loop.
+            if (ap.sourceReresolveCount < 2 &&
+                ap.attempts < maxPlayAttemptsFor(ap)
+            ) {
+                EngineLogger.log("player", "retry re-resolve empty — extra fresh resolve session=${ap.session}")
+                reresolveAndRetry(ap, allowExtraSourceResolve = true)
+                return
+            }
             failPlaySession(ap, "retry re-resolve found no links — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
             return
         }
         val ranked = rankLinks(resolved.links, ap.params.str("providerName", ""), isMirror(ap.api, ap.params.str("providerName", "")))
         if (ranked.isEmpty()) {
+            if (ap.sourceReresolveCount < 2 &&
+                ap.attempts < maxPlayAttemptsFor(ap)
+            ) {
+                EngineLogger.log("player", "retry re-resolve unplayable — extra fresh resolve session=${ap.session}")
+                reresolveAndRetry(ap, allowExtraSourceResolve = true)
+                return
+            }
             failPlaySession(ap, "retry re-resolve found no playable links — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
             return
         }
@@ -2307,6 +2325,17 @@ class ZaynEngine(
             }
         }
         if (candidate == null) {
+            // Same bounded extra resolve when every fresh
+            // candidate was proven dead (child 404/410), was
+            // the identical failed URL, or failed probing.
+            // Provider-agnostic: no Netflix/CNC name condition.
+            if (ap.sourceReresolveCount < 2 &&
+                ap.attempts < maxPlayAttemptsFor(ap)
+            ) {
+                EngineLogger.log("player", "retry candidates dead — extra fresh resolve session=${ap.session}")
+                reresolveAndRetry(ap, allowExtraSourceResolve = true)
+                return
+            }
             failPlaySession(ap, "retry re-resolve found no playable link — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
             return
         }
