@@ -174,7 +174,17 @@ class ProvidersViewModel(
         synchronized(recentToggle) { recentToggle.clear() }
         catalogSeq.incrementAndGet()
         val bengali = _uiState.value.isBengali
-        _uiState.value = ProvidersUiState(isBengali = bengali, catalogLoading = true)
+        // (instant-fix) Never reset to an empty back-stack: an
+        // async restore/pull landing while Providers is visible
+        // stranded it on a theme-background-only blank screen
+        // (black Dark / white Light). Keep a List root when the
+        // user is inside Providers; hidden module stays empty.
+        val wasInProviders = _uiState.value.backStack.isNotEmpty()
+        _uiState.value = ProvidersUiState(
+            isBengali = bengali,
+            catalogLoading = true,
+            backStack = if (wasInProviders) listOf(ProvidersDestination.List) else emptyList(),
+        )
         loadSettings(); loadCatalog()
     }
 
