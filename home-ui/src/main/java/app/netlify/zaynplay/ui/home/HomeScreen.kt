@@ -360,7 +360,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
                 state.feedError != null && state.heroItems.isEmpty() && state.dynamicSections.isEmpty() -> {
                     item(key = "error", contentType = "state") { ErrorState(pal, state.feedError!!, viewModel) }
                 }
-                state.heroItems.isEmpty() && state.feedLoading -> {
+                state.heroItems.isEmpty() && (state.feedLoading || state.providersLoading) -> {
                     item(key = "skeleton-hero", contentType = "skeleton") { SkeletonHero(pal, sizes) }
                     item(key = "skeleton-trending", contentType = "skeleton") { SkeletonRail(pal, sizes, "Trending") }
                     item(key = "skeleton-series", contentType = "skeleton") { SkeletonRail(pal, sizes, "Series") }
