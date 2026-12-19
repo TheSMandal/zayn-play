@@ -252,10 +252,6 @@ class WebViewResolver constructor(
                                     headers = request.requestHeaders
                                 ).okhttpResponse.toWebResourceResponse()
 
-                                useOkhttp && request.method == "POST" -> app.post(
-                                    webViewUrl,
-                                    headers = request.requestHeaders
-                                ).okhttpResponse.toWebResourceResponse()
 
                                 else -> super.shouldInterceptRequest(
                                     view,
@@ -279,6 +275,9 @@ class WebViewResolver constructor(
                 webView?.loadUrl(url, headers.toMap())
             } catch (e: Exception) {
                 logError(e)
+                // (engineering audit) Creation failed: bail out now
+                // instead of polling for the full timeout.
+                shouldExit = true
             }
         }
 
