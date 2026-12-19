@@ -330,7 +330,10 @@ class HomeViewModel(
         // Fresh window stays 5 min (owner dropped showing
         // cached content longer); larger cache is storage
         // capacity only, not a longer stale display.
-        private const val FEED_FRESH_MS = 5L * 60L * 1000L
+        // (v2.8.9) 15 min fresh window: paint is stale-while-
+        // revalidate at any age; the window only gates the
+        // background refresh that competed with title probes.
+        private const val FEED_FRESH_MS = 15L * 60L * 1000L
         /** (v2.6.2 MLSBD/CineFreak) NO whole-feed UI cap. The
          *  150 s cap (v2.6.1) was still the binding constraint:
          *  sections run through the 10-permit FeedSectionGate in
@@ -455,10 +458,16 @@ class HomeViewModel(
     ) {
         if (sections.isEmpty() || sections.all { it.items.isEmpty() }) return
         feedMem[key] = CachedFeed(sections, atMs)
-        // (v2.6.5) 32 -> 64 providers kept in memory.
+        feedAccessAt[key] = System.currentTimeMillis()
+        // (v2.8.9) Access-order eviction: preloaded feeds
+        // carry a stale timestamp and were evicted first;
+        // evict least-recently-accessed instead.
         while (feedMem.size > 64) {
-            val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
+            val oldest = feedMem.keys
+                .filter { it != key }
+                .minByOrNull { feedAccessAt[it] ?: 0L } ?: break
             feedMem.remove(oldest)
+            feedAccessAt.remove(oldest)
         }
         val now = System.currentTimeMillis()
         val last = lastDiskWriteAt[key] ?: 0L
@@ -480,7 +489,11 @@ class HomeViewModel(
         val state = _uiState.value
         val rails = state.dynamicSections.take(2).flatMap { it.items }
             .ifEmpty { state.trending }
-        val items = state.heroItems.distinctBy { it.id }.take(6) // (v2.1.90) hero only
+        // (v2.8.9) Hero + first rail (bounded 9): the rails
+        // list was computed then discarded, so first-rail
+        // Details taps never got the prefetch.
+        val items = (state.heroItems.take(3) + rails.take(6))
+            .distinctBy { it.id }.take(9)
         if (items.isNotEmpty()) {
             try { onFeedSettled?.invoke(items) } catch (e: Exception) { }
         }
@@ -523,6 +536,10 @@ class HomeViewModel(
      *    no details are fetched for a neighbour.
      */
     private var providerPrefetchForKey: String? = null
+    // (v2.8.9) Neighbour currently being preloaded; tapping
+    // it joins the preload instead of cancelling it.
+    @Volatile private var prefetchTargetKey: String? = null
+    private val feedAccessAt = ConcurrentHashMap<String, Long>()
     // Providers whose plugin shows its own human-verify dialog
     // inside getMainPage/load: verify must only ever trigger
     // for the selected provider in foreground, never preload.
@@ -574,8 +591,13 @@ class HomeViewModel(
             }.distinctBy { it.key }
                 .filter { it.name !in ownSolverNames }
             for (provider in neighbours) {
-                if (_uiState.value.selectedKey != selectedKey) return@launch
-                if (prefetchCompeting()) return@launch
+                if (_uiState.value.selectedKey != selectedKey &&
+                    _uiState.value.selectedKey != provider.key
+                ) return@launch
+                if (prefetchCompeting() &&
+                    _uiState.value.selectedKey != provider.key
+                ) return@launch
+                prefetchTargetKey = provider.key
                 try {
                     prefetchNeighbourFeed(provider, selectedKey)
                 } catch (e: CancellationException) {
@@ -935,6 +957,16 @@ class HomeViewModel(
     }
 
     private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
+        // (v2.8.9) CNC inners: real title from the plugin's own
+        // backend first (~0.5 s, post.php) instead of a full
+        // provider load() per blank card. Non-CNC cards return
+        // "" instantly and take the exact old path.
+        if (item.title.isBlank()) {
+            val cncTitle = CncTitleResolver.titleFor(item)
+            if (cncTitle.isNotBlank()) {
+                return item.copy(title = cncTitle)
+            }
+        }
         // (poster-regression fix) Bounded heal calls: first
         // 25 s, apiName retry 10 s — inside the 40 s priority
         // attempt cap, never two 40 s calls (85 s probes
@@ -1683,7 +1715,12 @@ class HomeViewModel(
         }
         feedJob?.cancel()
         diskFeedJob?.cancel()
-        providerPrefetchJob?.cancel()
+        // (v2.8.9) Tapping the neighbour being preloaded
+        // joins it (its arrived sections already paint from
+        // cache; the preload keeps filling behind) instead
+        // of cancelling the work the tap needs.
+        if (prefetchTargetKey != key) providerPrefetchJob?.cancel()
+        feedAccessAt[key] = System.currentTimeMillis()
         // (v2.4.7 buffering audit) Switching provider cancels the
         // OTHER providers' section fetches + retries too. The
         // shared deferreds are deliberately detached from feedJob,
