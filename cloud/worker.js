@@ -1737,17 +1737,92 @@ const MANIFEST_LIST_MAX_BYTES = 2097152;
 const MANIFEST_MAX_PLUGIN_LISTS = 10;
 const MANIFEST_MAX_PROVIDERS = 500;
 
-// Fetchable HTTPS form of a repo URL, or "" when it is not one.
-// Unwraps cloudstreamrepo:// and https://cs.repo/? payloads the
-// same way the app's parseRepoUrl does; shortcodes are not
-// resolved server-side (the row appears once the app syncs).
-function manifestFetchUrl(rawUrl) {
-  let u = String(rawUrl || "").trim();
+// (v2.8.6 repo-add fix) ONE normalization for every repo input,
+// mirrored in the app (RepositoryManager.normalizeRepoInputUrl)
+// and the Admin app. Proven cause of the owner report: the Admin
+// dialog hints "github.com/owner/repository", but this worker
+// rejected every bare form (no scheme) and fetched github.com
+// web pages as if they were manifests (0 providers), while
+// shortcodes were accepted as commands but never resolved
+// server-side, so an offline user's repo showed no providers.
+// Forms: cloudstreamrepo:// and https://cs.repo/? unwrap; a
+// shortcode passes through unchanged; a bare host/path gains
+// https://; github.com/www.github.com owner/repo becomes
+// raw.githubusercontent.com/owner/repo/main/repo.json and
+// blob/<branch>/<path> / tree/<branch>/<path>.json become the
+// raw equivalent; any other github web link is invalid ("").
+// Plain https URLs pass through (trailing slashes stripped).
+// Exported for unit tests.
+export function normalizeRepoInput(rawInput) {
+  let u = String(rawInput || "").trim();
+  if (!u || u.length > 500 || /\s/.test(u)) return "";
   const unwrap = u.match(/^(?:cloudstreamrepo:\/\/|https:\/\/cs\.repo\/\??)/i);
   if (unwrap) {
     u = u.slice(unwrap[0].length).trim();
-    if (u && !/^https?:\/\//i.test(u)) u = `https://${u}`;
+    if (!u || u.length > 500 || /\s/.test(u)) return "";
   }
+  // Shortcode, same shape the app's parseRepoUrl accepts.
+  if (/^[A-Za-z0-9!_-]{1,64}$/.test(u)) return u;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) {
+    const host = u.split("/")[0];
+    if (u.includes("/") && host.includes(".")) u = `https://${u}`;
+    else return "";
+  }
+  let parsed;
+  try { parsed = new URL(u); } catch { return ""; }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "github.com" || host === "www.github.com") {
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    const seg = parsed.pathname.split("/").filter(Boolean);
+    if (seg.length === 2) {
+      return "https://raw.githubusercontent.com/" +
+        `${seg[0]}/${seg[1].replace(/\.git$/i, "")}/main/repo.json`;
+    }
+    if (seg.length >= 5 && seg[2] === "blob") {
+      return "https://raw.githubusercontent.com/" +
+        `${seg[0]}/${seg[1]}/${seg.slice(3).join("/")}`;
+    }
+    if (seg.length >= 5 && seg[2] === "tree" &&
+        /\.json$/i.test(seg[seg.length - 1])) {
+      return "https://raw.githubusercontent.com/" +
+        `${seg[0]}/${seg[1]}/${seg.slice(3).join("/")}`;
+    }
+    return "";
+  }
+  if (parsed.protocol !== "https:") return "";
+  if (!host.includes(".")) return "";
+  return u.replace(/\/+$/, "");
+}
+
+// Identity form for MATCHING repo spellings (never for fetching
+// or hashing): normalized, lowercased, raw.githubusercontent.com
+// folded to the jsDelivr identity the app stores, so a raw /
+// github / bare command row and the app's synced jsDelivr row
+// are ONE repo — no duplicate card, delete/set-all still match.
+function repoIdentityNorm(rawUrl) {
+  const normalized = normalizeRepoInput(rawUrl);
+  let u = (normalized || String(rawUrl || "").trim())
+    .toLowerCase().replace(/\/+$/, "");
+  const m = u.match(
+    /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/(.+)$/);
+  if (m) {
+    const rest = m[3].replace(/^refs\/heads\//, "");
+    const branch = rest.split("/")[0];
+    const path = rest.slice(branch.length + 1);
+    u = path
+      ? `https://cdn.jsdelivr.net/gh/${m[1]}/${m[2]}@${branch}/${path}`
+      : `https://cdn.jsdelivr.net/gh/${m[1]}/${m[2]}@${branch}`;
+  }
+  return u;
+}
+
+// Fetchable HTTPS form of a repo URL, or "" when it is not one
+// (a shortcode returns "" here — fetchRepoManifestProviders
+// resolves it first). SSRF guards: https only, named public
+// host, no localhost/.local/.internal, no IP-literal hosts.
+function manifestFetchUrl(rawUrl) {
+  const u = normalizeRepoInput(rawUrl);
+  if (!u) return "";
   let parsed;
   try { parsed = new URL(u); } catch { return ""; }
   if (parsed.protocol !== "https:") return "";
@@ -1758,6 +1833,63 @@ function manifestFetchUrl(rawUrl) {
   // host, and this keeps the fetch away from private addresses.
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return "";
   return parsed.toString();
+}
+
+// (v2.8.6) Resolve a shortcode server-side, the same redirectors
+// the app uses (cutt.ly, py.md for "!code"), so an offline
+// user's providers show in Admin before the app ever syncs.
+// Manual redirect: only an https Location that passes the same
+// host/IP guards as any manifest URL is accepted; the body is
+// never read. One retry on a transport failure or a missing
+// Location. Failure returns "" — no invented rows, ever.
+async function resolveShortcodeUrl(code, fetchImpl) {
+  const isPy = code.startsWith("!");
+  const shortUrl = isPy
+    ? `https://py.md/${code.slice(1)}` : `https://cutt.ly/${code}`;
+  const invalidPrefix = isPy ? "https://py.md/404" : "https://cutt.ly/404";
+  const homeUrl = isPy ? "https://py.md" : "https://cutt.ly";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = typeof AbortController !== "undefined"
+      ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(() => { try { controller.abort(); } catch { /* done */ } },
+          MANIFEST_TIMEOUT_MS)
+      : null;
+    try {
+      const res = await fetchImpl(shortUrl, {
+        headers: {
+          accept: "text/html,application/xhtml+xml",
+          // cutt.ly answers the redirect for browser/app agents;
+          // a bare worker agent can get an interstitial instead.
+          "user-agent": "Mozilla/5.0 (Linux; Android 13) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/120.0 Mobile Safari/537.36",
+        },
+        redirect: "manual",
+        signal: controller ? controller.signal : undefined,
+      });
+      const location = res && res.headers &&
+        typeof res.headers.get === "function"
+        ? res.headers.get("location") : null;
+      try {
+        if (res && res.body && typeof res.body.cancel === "function") {
+          await res.body.cancel();
+        }
+      } catch { /* body already gone */ }
+      if (!location) continue;
+      let target;
+      try { target = new URL(location, shortUrl).toString(); }
+      catch { return ""; }
+      if (target.startsWith(invalidPrefix) ||
+          target.replace(/\/+$/, "") === homeUrl) return "";
+      return manifestFetchUrl(target);
+    } catch {
+      // Transport failure: one retry, then honest "".
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  return "";
 }
 
 async function fetchManifestJson(url, maxBytes, fetchImpl) {
@@ -1793,7 +1925,13 @@ async function fetchManifestJson(url, maxBytes, fetchImpl) {
 // names, deduped] } or null when it cannot be fetched/parsed.
 // Exported for unit tests with a mocked fetch.
 export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
-  const url = manifestFetchUrl(rawUrl);
+  let url = manifestFetchUrl(rawUrl);
+  if (!url) {
+    const normalized = normalizeRepoInput(rawUrl);
+    if (/^[A-Za-z0-9!_-]{1,64}$/.test(normalized)) {
+      url = await resolveShortcodeUrl(normalized, fetchImpl);
+    }
+  }
   if (!url) return null;
   const manifest = await fetchManifestJson(
     url, MANIFEST_REPO_MAX_BYTES, fetchImpl);
@@ -1856,7 +1994,7 @@ export async function injectManifestProviders(
     if (!pr.bundle || typeof pr.bundle !== "object") pr.bundle = {};
     holders.push(pr.bundle);
   }
-  const normUrl = (u) => String(u || "").trim().toLowerCase().replace(/\/+$/, "");
+  const normUrl = repoIdentityNorm;
   const snapshotRepos = new Map();
   for (const r of detailArr(root.repos)) {
     const repo = detailObj(r);
@@ -1871,7 +2009,8 @@ export async function injectManifestProviders(
   const jobs = [];
   for (const [norm, url] of unique) {
     const repoId = repoIdByUrl[url] || "";
-    if (!repoId || !manifestFetchUrl(url)) continue;
+    // Shortcodes resolve inside fetchRepoManifestProviders.
+    if (!repoId || !normalizeRepoInput(url)) continue;
     const needy = holders.filter((holder) => {
       const provOn = detailObj(holder.provOn);
       return !Object.keys(provOn).some((k) => k.startsWith(`${repoId}|`));
@@ -1916,7 +2055,7 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
     if (!pr.bundle || typeof pr.bundle !== "object") pr.bundle = {};
     bundles.push({ id: detailStr(pr.id, 100), bundle: pr.bundle });
   }
-  const normUrl = (u) => String(u || "").trim().toLowerCase().replace(/\/+$/, "");
+  const normUrl = repoIdentityNorm;
   const targetsFor = (cmd) => {
     const pid = detailStr(cmd.profile_id, 100).trim();
     if (pid && pid !== activeId) {
@@ -2086,8 +2225,20 @@ async function handleAdminUserDetail(request, env) {
       const u = detailStr(detailObj(r).url, 500).trim();
       if (u) manifestUrls.push(u);
     }
+    // (v2.8.6) Only add_repo commands not yet reflected in the
+    // snapshot need a manifest fetch: once the app applied +
+    // synced, the snapshot row (jsDelivr identity) carries the
+    // providers, and re-resolving the command's shortcode/raw
+    // spelling on every detail load would only duplicate rows.
+    const appliedVersion = ctl ? (Number(ctl.applied_version) || 0) : 0;
+    const snapSecForManifest = Math.max(
+      detailNum(row.last_sync),
+      Math.floor(detailNum(snap.savedAt) / 1000),
+    );
     for (const c of commands) {
-      if (c && c.type === "add_repo" && typeof c.url === "string") {
+      if (c && c.type === "add_repo" && typeof c.url === "string" &&
+          !((Number(c.version) || 0) <= appliedVersion &&
+            (Number(c.at) || 0) <= snapSecForManifest)) {
         manifestUrls.push(c.url);
       }
     }
@@ -2104,8 +2255,7 @@ async function handleAdminUserDetail(request, env) {
     // Real repo name/description from the manifest replaces the
     // placeholder an offline add_repo card carries; a name the
     // user's app already synced is never overwritten.
-    const normRepoUrl = (u) =>
-      String(u || "").trim().toLowerCase().replace(/\/+$/, "");
+    const normRepoUrl = repoIdentityNorm;
     for (const r of detailArr(snap.repos)) {
       const repo = detailObj(r);
       const info = manifestInfo[normRepoUrl(repo.url)];
@@ -2203,8 +2353,8 @@ async function handleAdminUserDetail(request, env) {
         description: detailStr(repo.description, 300),
       };
     }).filter((r, i, arr) => (r.name || r.url) &&
-      arr.findIndex((x) => x.url.trim().toLowerCase().replace(/\/+$/, "") ===
-        r.url.trim().toLowerCase().replace(/\/+$/, "")) === i),
+      arr.findIndex((x) => repoIdentityNorm(x.url) ===
+        repoIdentityNorm(r.url)) === i),
     providers_on: providers.on,
     providers_all: detailProvidersAll(snap.provOn, snap.provOnAt, repoNames),
     providers_off_count: providers.off_count,
@@ -2356,22 +2506,14 @@ export function validateControlAction(action) {
   if (!action || typeof action !== "object" || Array.isArray(action)) return null;
   const type = typeof action.type === "string" ? action.type.trim() : "";
   if (type === "add_repo" || type === "delete_repo") {
-    const url = typeof action.url === "string" ? action.url.trim() : "";
-    if (!url || url.length > 500 || /\s/.test(url)) return null;
-    if (/^https:\/\//i.test(url)) {
-      let parsed;
-      try { parsed = new URL(url); } catch { return null; }
-      if (!parsed.hostname || !parsed.hostname.includes(".")) return null;
-      return { type, url };
-    }
-    if (/^cloudstreamrepo:\/\//i.test(url)) {
-      const rest = url.replace(/^cloudstreamrepo:\/\//i, "");
-      if (!rest || rest.length > 480) return null;
-      return { type, url };
-    }
-    // Shortcode, same shape the app's parseRepoUrl accepts.
-    if (/^[A-Za-z0-9!_-]{1,64}$/.test(url)) return { type, url };
-    return null;
+    // (v2.8.6) Same normalization as the app/Admin: bare
+    // host/path and github web forms become the raw manifest
+    // URL the app can actually add; shortcodes pass through;
+    // anything else is invalid and nothing is sent.
+    const url = normalizeRepoInput(
+      typeof action.url === "string" ? action.url : "");
+    if (!url) return null;
+    return { type, url };
   }
   if (type === "set_provider") {
     const repoId = typeof action.repo_id === "string" ? action.repo_id.trim() : "";
@@ -2389,8 +2531,10 @@ export function validateControlAction(action) {
     if (typeof action.on === "boolean") on = action.on;
     else if (action.on === 0 || action.on === 1) on = action.on === 1;
     if (on === null) return null;
-    const repoUrl = typeof action.repo_url === "string" ? action.repo_url.trim() : "";
-    if (repoUrl && (repoUrl.length > 500 || /\s/.test(repoUrl))) return null;
+    const repoUrlRaw = typeof action.repo_url === "string" ? action.repo_url.trim() : "";
+    if (repoUrlRaw && (repoUrlRaw.length > 500 || /\s/.test(repoUrlRaw))) return null;
+    const repoUrl = repoUrlRaw
+      ? (normalizeRepoInput(repoUrlRaw) || repoUrlRaw) : "";
     return repoUrl ? { type, on, repo_url: repoUrl } : { type, on };
   }
   if (type === "set_setting") {
