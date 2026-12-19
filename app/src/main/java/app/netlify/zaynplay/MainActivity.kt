@@ -1478,12 +1478,13 @@ class MainActivity : AppCompatActivity() {
         // onResume restarts it with an immediate poll.
         stopBanPolling()
         stopUpdatePopupWatcher()
+        if (!isInPictureInPictureMode) stopSystemVolumeObserver()
         // (v1.0.14 G2) Remember whether playback was playing BEFORE
         // pausing, so onResume can surface the paused state.
         wasPlayingAtPause = ::zaynPlayer.isInitialized && zaynPlayer.isPlaying()
         // Phase C: pause playback too (audio must not keep playing when
         // the user leaves the app).
-        if (::zaynPlayer.isInitialized) zaynPlayer.pauseForBackground()
+        if (::zaynPlayer.isInitialized && !isInPictureInPictureMode) zaynPlayer.pauseForBackground()
         // (v1.0.12 §8) Activity state for the diagnostics lines.
         if (::zaynPlayer.isInitialized) zaynPlayer.activityState = "paused"
         // (v2.1.38 perf) Land any batched healed titles before the
