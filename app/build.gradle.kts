@@ -40,7 +40,7 @@ android {
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
         versionCode = 2806
-        versionName = "2.8.6"
+        versionName = "2.8.6-eng"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
