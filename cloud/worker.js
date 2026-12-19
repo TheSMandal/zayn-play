@@ -1631,6 +1631,200 @@ function repoDisplayName(url) {
   catch { return (seg || clean).slice(0, 200); }
 }
 
+// Offline-added repo providers (owner report 2026-12-19, v2.8.3):
+// admin adds a repo to an OFFLINE user -> the repo card showed in
+// the admin panel but no providers inside it, because provider rows
+// only ever came from the synced snapshot's provOn keys, which the
+// user app seeds only after it comes online, fetches the repo
+// manifest and syncs. The server now fetches the repo manifest
+// itself (repo.json -> pluginLists -> plugin entries, the same
+// CloudStream format the app reads) and injects the plugin rows as
+// OFF provOn keys BEFORE the desired-state overlay, so pending
+// set_provider / set_all_providers / delete_repo commands flip or
+// remove them exactly like synced rows. Injection happens only for
+// a holder (root / profile bundle) that has NO provOn key at all
+// for that repo id — a repo the app already seeded keeps its real
+// API-name rows untouched, so no plugin-name duplicates appear and
+// no existing ON/OFF decision is ever overwritten. The app lists
+// every plugin regardless of status (0=Down included —
+// providerEntries has no status filter), so the server does too.
+// Fetch failures are honest: no invented rows, detail still
+// returns with whatever the snapshot had.
+const MANIFEST_TIMEOUT_MS = 5000;
+const MANIFEST_REPO_MAX_BYTES = 262144;
+const MANIFEST_LIST_MAX_BYTES = 2097152;
+const MANIFEST_MAX_PLUGIN_LISTS = 10;
+const MANIFEST_MAX_PROVIDERS = 500;
+
+// Fetchable HTTPS form of a repo URL, or "" when it is not one.
+// Unwraps cloudstreamrepo:// and https://cs.repo/? payloads the
+// same way the app's parseRepoUrl does; shortcodes are not
+// resolved server-side (the row appears once the app syncs).
+function manifestFetchUrl(rawUrl) {
+  let u = String(rawUrl || "").trim();
+  const unwrap = u.match(/^(?:cloudstreamrepo:\/\/|https:\/\/cs\.repo\/\??)/i);
+  if (unwrap) {
+    u = u.slice(unwrap[0].length).trim();
+    if (u && !/^https?:\/\//i.test(u)) u = `https://${u}`;
+  }
+  let parsed;
+  try { parsed = new URL(u); } catch { return ""; }
+  if (parsed.protocol !== "https:") return "";
+  const host = parsed.hostname.toLowerCase();
+  if (!host.includes(".") || host === "localhost" ||
+      host.endsWith(".local") || host.endsWith(".internal")) return "";
+  // No IP-literal hosts: a public repo manifest lives on a named
+  // host, and this keeps the fetch away from private addresses.
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return "";
+  return parsed.toString();
+}
+
+async function fetchManifestJson(url, maxBytes, fetchImpl) {
+  const controller = typeof AbortController !== "undefined"
+    ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => { try { controller.abort(); } catch { /* done */ } },
+        MANIFEST_TIMEOUT_MS)
+    : null;
+  try {
+    const res = await fetchImpl(url, {
+      headers: { accept: "application/json" },
+      redirect: "follow",
+      signal: controller ? controller.signal : undefined,
+      cf: { cacheTtl: 900, cacheEverything: true },
+    });
+    if (!res || !res.ok) return null;
+    const declared = Number(
+      res.headers && typeof res.headers.get === "function"
+        ? res.headers.get("content-length") : 0);
+    if (declared > maxBytes) return null;
+    const text = await res.text();
+    if (typeof text !== "string" || text.length > maxBytes) return null;
+    return JSON.parse(text);
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// One repo manifest -> { name, description, providers: [plugin
+// names, deduped] } or null when it cannot be fetched/parsed.
+// Exported for unit tests with a mocked fetch.
+export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
+  const url = manifestFetchUrl(rawUrl);
+  if (!url) return null;
+  const manifest = await fetchManifestJson(
+    url, MANIFEST_REPO_MAX_BYTES, fetchImpl);
+  if (!manifest) return null;
+  const collect = (entries, into, seen) => {
+    for (const entry of detailArr(entries)) {
+      if (into.length >= MANIFEST_MAX_PROVIDERS) break;
+      const name = detailStr(detailObj(entry).name, 200).trim();
+      if (!name || /[\u0000-\u001f\u007f|]/.test(name)) continue;
+      const id = name.toLowerCase();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      into.push(name);
+    }
+  };
+  // A repo URL pointing straight at a plugin list (bare array).
+  if (Array.isArray(manifest)) {
+    const providers = [];
+    collect(manifest, providers, new Set());
+    return { name: "", description: "", providers };
+  }
+  const lists = detailArr(detailObj(manifest).pluginLists)
+    .filter((v) => typeof v === "string" && v.trim())
+    .slice(0, MANIFEST_MAX_PLUGIN_LISTS)
+    .map((v) => {
+      try { return manifestFetchUrl(new URL(v.trim(), url).toString()); }
+      catch { return ""; }
+    })
+    .filter(Boolean);
+  const fetched = await Promise.all(lists.map((listUrl) =>
+    fetchManifestJson(listUrl, MANIFEST_LIST_MAX_BYTES, fetchImpl)));
+  const providers = [];
+  const seen = new Set();
+  for (const list of fetched) {
+    if (Array.isArray(list)) collect(list, providers, seen);
+    if (providers.length >= MANIFEST_MAX_PROVIDERS) break;
+  }
+  return {
+    name: detailStr(detailObj(manifest).name, 200).trim(),
+    description: detailStr(detailObj(manifest).description, 300).trim(),
+    providers,
+  };
+}
+
+// Inject manifest provider rows (OFF) into root + every profile
+// bundle for each repo a holder has never seeded. repoUrls are
+// the snapshot repo URLs plus pending add_repo command URLs;
+// repoIdByUrl maps each exact URL to its repo-<hash> id (the same
+// ids the overlay resolves). Returns { normUrl: {name,
+// description} } from the manifests actually fetched, so the
+// caller can replace placeholder repo names after the overlay.
+// Never throws: a failed fetch simply injects nothing.
+export async function injectManifestProviders(
+  snap, repoUrls, repoIdByUrl = {}, fetchImpl = fetch) {
+  const info = {};
+  const root = detailObj(snap);
+  const holders = [root];
+  for (const prof of detailArr(detailObj(root.profiles).profiles)) {
+    const pr = detailObj(prof);
+    if (!pr.bundle || typeof pr.bundle !== "object") pr.bundle = {};
+    holders.push(pr.bundle);
+  }
+  const normUrl = (u) => String(u || "").trim().toLowerCase().replace(/\/+$/, "");
+  const snapshotRepos = new Map();
+  for (const r of detailArr(root.repos)) {
+    const repo = detailObj(r);
+    const u = detailStr(repo.url, 500).trim();
+    if (u) snapshotRepos.set(normUrl(u), repo);
+  }
+  const unique = new Map();
+  for (const raw of detailArr(repoUrls)) {
+    const url = detailStr(raw, 500).trim();
+    if (url && !unique.has(normUrl(url))) unique.set(normUrl(url), url);
+  }
+  const jobs = [];
+  for (const [norm, url] of unique) {
+    const repoId = repoIdByUrl[url] || "";
+    if (!repoId || !manifestFetchUrl(url)) continue;
+    const needy = holders.filter((holder) => {
+      const provOn = detailObj(holder.provOn);
+      return !Object.keys(provOn).some((k) => k.startsWith(`${repoId}|`));
+    });
+    const existing = snapshotRepos.get(norm);
+    const placeholderName = !existing ||
+      !detailStr(existing.name, 200).trim() ||
+      detailStr(existing.name, 200).trim() === repoDisplayName(url);
+    if (!needy.length && !placeholderName) continue;
+    jobs.push((async () => {
+      const manifest = await fetchRepoManifestProviders(url, fetchImpl);
+      if (!manifest) return;
+      if (manifest.name || manifest.description) {
+        info[norm] = {
+          name: manifest.name, description: manifest.description,
+        };
+      }
+      for (const holder of needy) {
+        if (!holder.provOn || typeof holder.provOn !== "object") {
+          holder.provOn = {};
+        }
+        for (const name of manifest.providers) {
+          const key = `${repoId}|${name}`;
+          if (!Object.prototype.hasOwnProperty.call(holder.provOn, key)) {
+            holder.provOn[key] = false;
+          }
+        }
+      }
+    })());
+  }
+  await Promise.all(jobs);
+  return info;
+}
+
 export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec, repoIdByUrl = {}) {
   const root = detailObj(snap);
   const profilesDoc = detailObj(root.profiles);
@@ -1683,7 +1877,21 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
       }
     } else if (type === "set_all_providers") {
       if (typeof cmd.on !== "boolean") continue;
-      const scopeRid = cmd.repo_url ? (repoIdByUrl[detailStr(cmd.repo_url, 500)] || "") : "";
+      // Resolve through the matched repo card too (same rule as
+      // delete_repo): a repo_url differing only by trailing
+      // slash/case from the stored/added URL hashes differently,
+      // and the scoped flip must still hit that repo's rows —
+      // including manifest-injected rows for an offline user.
+      const scopeUrl = detailStr(cmd.repo_url, 500).trim();
+      const scopeMatched = scopeUrl ? detailArr(root.repos)
+        .map((r) => detailObj(r))
+        .find((r) => normUrl(r.url) === normUrl(scopeUrl)) : null;
+      const scopeRid = (scopeMatched &&
+          repoIdByUrl[detailStr(scopeMatched.url, 500)]) ||
+        (scopeUrl ? (repoIdByUrl[scopeUrl] || "") : "");
+      // A scoped command whose repo cannot be resolved must flip
+      // nothing — never fall through to flipping every provider.
+      if (scopeUrl && !scopeRid) continue;
       for (const holder of targetsFor(cmd)) {
         const [provOn, provOnAt] = provMaps(holder);
         for (const key of Object.keys(provOn)) {
@@ -1765,35 +1973,67 @@ async function handleAdminUserDetail(request, env) {
   }
   // Desired-state overlay: pending / not-yet-synced admin commands
   // win over the stale snapshot in this view (see applyDesiredControl).
+  // Before the overlay, manifest provider rows are injected for
+  // repos no holder has seeded yet (offline-added repo — see
+  // injectManifestProviders), so the overlay flips/removes them
+  // exactly like synced rows and the admin panel lists the
+  // providers inside a repo the user has not opened yet.
   try {
     await ensureAdminControlTable(env);
     const ctl = await env.DB.prepare(
       "SELECT payload, applied_version FROM admin_control " +
       "WHERE user_id = (SELECT id FROM users WHERE email = ?)",
     ).bind(email).first();
-    if (ctl) {
-      const commands = parseControlPayload(ctl.payload);
-      const urls = [];
-      // Snapshot repo URLs too: a delete command whose URL differs
-      // only by trailing slash/case must still resolve the repo id
-      // the snapshot's provider keys were hashed from.
-      for (const r of detailArr(snap.repos)) {
-        const u = detailStr(detailObj(r).url, 500);
-        if (u) urls.push({ url: u });
+    const commands = ctl ? parseControlPayload(ctl.payload) : [];
+    const urls = [];
+    // Snapshot repo URLs too: a delete command whose URL differs
+    // only by trailing slash/case must still resolve the repo id
+    // the snapshot's provider keys were hashed from.
+    for (const r of detailArr(snap.repos)) {
+      const u = detailStr(detailObj(r).url, 500);
+      if (u) urls.push({ url: u });
+    }
+    for (const c of commands) {
+      if (c && typeof c.url === "string") urls.push({ url: c.url });
+      if (c && typeof c.repo_url === "string") urls.push({ url: c.repo_url });
+    }
+    const cmdRepoIds = await detailRepoIdsByUrlAsync(urls);
+    const manifestUrls = [];
+    for (const r of detailArr(snap.repos)) {
+      const u = detailStr(detailObj(r).url, 500).trim();
+      if (u) manifestUrls.push(u);
+    }
+    for (const c of commands) {
+      if (c && c.type === "add_repo" && typeof c.url === "string") {
+        manifestUrls.push(c.url);
       }
-      for (const c of commands) {
-        if (c && typeof c.url === "string") urls.push({ url: c.url });
-        if (c && typeof c.repo_url === "string") urls.push({ url: c.repo_url });
+    }
+    const manifestInfo = await injectManifestProviders(
+      snap, manifestUrls, cmdRepoIds);
+    const snapshotSec = Math.max(
+      detailNum(row.last_sync),
+      Math.floor(detailNum(snap.savedAt) / 1000),
+    );
+    snap = applyDesiredControl(
+      snap, commands, ctl ? (Number(ctl.applied_version) || 0) : 0,
+      snapshotSec, cmdRepoIds,
+    );
+    // Real repo name/description from the manifest replaces the
+    // placeholder an offline add_repo card carries; a name the
+    // user's app already synced is never overwritten.
+    const normRepoUrl = (u) =>
+      String(u || "").trim().toLowerCase().replace(/\/+$/, "");
+    for (const r of detailArr(snap.repos)) {
+      const repo = detailObj(r);
+      const info = manifestInfo[normRepoUrl(repo.url)];
+      if (!info) continue;
+      const current = detailStr(repo.name, 200).trim();
+      if (info.name && (!current || current === repoDisplayName(repo.url))) {
+        repo.name = info.name;
       }
-      const cmdRepoIds = await detailRepoIdsByUrlAsync(urls);
-      const snapshotSec = Math.max(
-        detailNum(row.last_sync),
-        Math.floor(detailNum(snap.savedAt) / 1000),
-      );
-      snap = applyDesiredControl(
-        snap, commands, Number(ctl.applied_version) || 0,
-        snapshotSec, cmdRepoIds,
-      );
+      if (info.description && !detailStr(repo.description, 300).trim()) {
+        repo.description = info.description;
+      }
     }
   } catch (err) {
     // Detail must never fail because of the overlay, but never
