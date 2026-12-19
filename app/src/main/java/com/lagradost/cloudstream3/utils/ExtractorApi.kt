@@ -812,7 +812,7 @@ constructor(
  * Removes https:// and www.
  * To match urls regardless of schema, perhaps Url() can be used?
  */
-val schemaStripRegex = Regex("""^(https:|)//(www\.|)""")
+val schemaStripRegex = Regex("""^(https?:|)//(www\.|)""")
 
 enum class Qualities(var value: Int, val defaultPriority: Int) {
     Unknown(400, 4),
@@ -909,13 +909,25 @@ suspend fun loadExtractor(
     val currentUrl = unshortenLinkSafe(url)
     val compareUrl = currentUrl.lowercase().replace(schemaStripRegex, "")
 
+    // (engineering audit) An extractor that returns without emitting
+    // any link/subtitle must not consume the URL; fall through.
+    var emitted = false
+    val trackedCallback: (ExtractorLink) -> Unit = { emitted = true; callback(it) }
+    val trackedSubtitle: (SubtitleFile) -> Unit = { emitted = true; subtitleCallback(it) }
     // Iterate in reverse order so the new registered ExtractorApi takes priority
     for (index in extractorApis.lastIndex downTo 0) {
         val extractor = extractorApis[index]
-        if (compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, ""))) {
+        val main = extractor.mainUrl.lowercase().replace(schemaStripRegex, "")
+        // Host boundary: exact host or subdomain/path under it, so
+        // streamtape.com.evil.example does not match streamtape.com.
+        val hostMatch = compareUrl == main || compareUrl.startsWith("$main/") ||
+            compareUrl.startsWith("$main?") || compareUrl.startsWith("$main#") ||
+            (main.isNotEmpty() && compareUrl.substringBefore('/').endsWith(".$main"))
+        if (hostMatch) {
             try {
-                extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
-                return true
+                emitted = false
+                extractor.getUrl(currentUrl, referer, trackedSubtitle, trackedCallback)
+                if (emitted) return true
             } catch (e: Exception) {
                 logError(e)
                 // Rethrow if we have timed out
@@ -939,8 +951,9 @@ suspend fun loadExtractor(
             ) > 80
         ) {
             try {
-                extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
-                return true
+                emitted = false
+                extractor.getUrl(currentUrl, referer, trackedSubtitle, trackedCallback)
+                if (emitted) return true
             } catch (e: Exception) {
                 logError(e)
                 // Rethrow if we have timed out
