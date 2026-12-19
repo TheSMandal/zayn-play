@@ -135,6 +135,46 @@ object ProvidersStrings {
         }
         return parts.joinToString(" · ")
     }
+    /** (v2.9.6) Refresh = repo list only: new plugins appear,
+     * removed disappear, nothing downloads. */
+    fun repoRefreshResult(bn: Boolean, reposOk: Int, added: Int, removed: Int, failed: Int): String {
+        val parts = mutableListOf<String>()
+        if (bn) {
+            parts.add("রিফ্রেশ শেষ ✓")
+            if (added > 0) parts.add("${bnNum(added)}টি নতুন প্রোভাইডার")
+            if (removed > 0) parts.add("${bnNum(removed)}টি সরানো প্রোভাইডার বাদ")
+            if (added == 0 && removed == 0 && failed == 0) parts.add("তালিকায় কোনো বদল নেই")
+            if (failed > 0) parts.add("${bnNum(failed)}টি রিপো হয়নি — আবার চেষ্টা করুন")
+        } else {
+            parts.add("Refresh done ✓")
+            if (added > 0) parts.add("$added new provider(s)")
+            if (removed > 0) parts.add("$removed removed provider(s) cleared")
+            if (added == 0 && removed == 0 && failed == 0) parts.add("provider list unchanged")
+            if (failed > 0) parts.add("$failed repo(s) failed — try again")
+        }
+        return parts.joinToString(" · ")
+    }
+    /** (v2.9.6) Update = download newer versions of existing
+     * ON plugins. Never says "Refresh". */
+    fun pluginUpdateResult(bn: Boolean, updated: Int, notUpdated: Int): String {
+        return if (bn) {
+            when {
+                updated > 0 && notUpdated > 0 ->
+                    "আপডেট শেষ ✓ · ${bnNum(updated)}টি প্লাগিন আপডেট হয়েছে · ${bnNum(notUpdated)}টি হয়নি"
+                updated > 0 -> "আপডেট শেষ ✓ · ${bnNum(updated)}টি প্লাগিন আপডেট হয়েছে"
+                notUpdated > 0 -> "আপডেট শেষ · ${bnNum(notUpdated)}টি প্লাগিন আপডেট হয়নি — আবার চেষ্টা করুন"
+                else -> "আপডেট শেষ ✓ · সব প্লাগিন হালনাগাদ আছে"
+            }
+        } else {
+            when {
+                updated > 0 && notUpdated > 0 ->
+                    "Update done ✓ · $updated plugin(s) updated · $notUpdated not updated"
+                updated > 0 -> "Update done ✓ · $updated plugin(s) updated"
+                notUpdated > 0 -> "Update finished · $notUpdated plugin(s) not updated — try again"
+                else -> "Update done ✓ · all plugins up to date"
+            }
+        }
+    }
     fun pluginUpdateDone(bn: Boolean, n: Int) = if (bn) {
         "আপডেট শেষ — ${bnNum(n)}টি রিপো/প্লাগিন্স আপডেট হয়েছে ✓"
     } else {
