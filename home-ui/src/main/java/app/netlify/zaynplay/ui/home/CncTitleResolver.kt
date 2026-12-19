@@ -7,6 +7,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -77,6 +80,13 @@ object CncTitleResolver {
 
     private fun clientFor(dns: Dns): OkHttpClient =
         OkHttpClient.Builder()
+            // OkHttp default is 5 requests/host: the 8-wide
+            // cheap lane queued 3 probes inside the dispatcher
+            // before any DNS leg even started.
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 16
+            })
             .dns(dns)
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
@@ -263,63 +273,32 @@ object CncTitleResolver {
     // settles and records its negative rest.
     private const val FLIGHT_TIMEOUT_MS = 22_000L
 
-    /** One backend probe: fallback legs in order, first real
-     * title wins, "" when no leg answers with one. */
+    /** One backend probe: DNS legs RACE, first real title
+     * wins. Sequential legs were the >90%-missing mechanism
+     * on the owner phone: a dead/slow app-DNS leg burned its
+     * full 7 s call timeout before the system/Smart leg was
+     * even tried, while the caller gave up at 4 s and fell
+     * into the 4-wide Details-load fallback — a whole feed
+     * of blank cards queued there for 25 s each. Racing the
+     * legs costs at most 3 tiny post.php requests and the
+     * first answer (live: ~0.4-1.4 s) wins. */
     private suspend fun fetchTitle(ott: String, id: String): String =
         try {
-            withContext(Dispatchers.IO) {
-                var result = ""
-                for ((legName, legClient) in legs()) {
-                    result = try {
-                        val req = Request.Builder()
-                            .url(
-                                "$BASE?id=" +
-                                    URLEncoder.encode(id, "UTF-8"),
-                            )
-                            .header("User-Agent", UA)
-                            .header("ott", ott)
-                            .header(
-                                "Referer",
-                                "https://tv.imgcdn.kim/newtv/",
-                            )
-                            .header("Accept", "application/json")
-                            .build()
-                        legClient.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) {
-                                Log.i(
-                                    "CncTitle",
-                                    "ott=$ott leg=$legName " +
-                                        "http=${resp.code}",
-                                )
-                                return@use ""
-                            }
-                            val body = resp.body?.string()
-                                ?: return@use ""
-                            val obj = JSONObject(body)
-                            listOf("title", "title_name", "name")
-                                .firstNotNullOfOrNull { k ->
-                                    obj.optString(k, "").trim()
-                                        .takeIf {
-                                            it.isNotBlank() &&
-                                                !it.equals(
-                                                    "null",
-                                                    ignoreCase = true,
-                                                )
-                                        }
-                                } ?: ""
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.i(
-                            "CncTitle",
-                            "ott=$ott leg=$legName " +
-                                "fail=${e.javaClass.simpleName}",
-                        )
-                        ""
-                    }
-                    if (result.isNotBlank()) break
+            coroutineScope {
+                val jobs = legs().map { (legName, legClient) ->
+                    async(Dispatchers.IO) { fetchTitleLeg(ott, id, legName, legClient) }
                 }
+                var result = ""
+                while (result.isBlank() && jobs.any { it.isActive }) {
+                    for (job in jobs) {
+                        if (job.isCompleted) {
+                            val r = try { job.await() } catch (e: Exception) { "" }
+                            if (r.isNotBlank()) { result = r; break }
+                        }
+                    }
+                    if (result.isBlank() && jobs.any { it.isActive }) delay(25L)
+                }
+                jobs.forEach { it.cancel() }
                 result
             }
         } catch (e: CancellationException) {
@@ -327,6 +306,38 @@ object CncTitleResolver {
         } catch (e: Exception) {
             ""
         }
+
+    private fun fetchTitleLeg(
+        ott: String,
+        id: String,
+        legName: String,
+        legClient: OkHttpClient,
+    ): String = try {
+        val req = Request.Builder()
+            .url("$BASE?id=" + URLEncoder.encode(id, "UTF-8"))
+            .header("User-Agent", UA)
+            .header("ott", ott)
+            .header("Referer", "https://tv.imgcdn.kim/newtv/")
+            .header("Accept", "application/json")
+            .build()
+        legClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                Log.i("CncTitle", "ott=$ott leg=$legName http=${resp.code}")
+                return@use ""
+            }
+            val body = resp.body?.string() ?: return@use ""
+            val obj = JSONObject(body)
+            listOf("title", "title_name", "name")
+                .firstNotNullOfOrNull { k ->
+                    obj.optString(k, "").trim().takeIf {
+                        it.isNotBlank() && !it.equals("null", ignoreCase = true)
+                    }
+                } ?: ""
+        }
+    } catch (e: Exception) {
+        Log.i("CncTitle", "ott=$ott leg=$legName fail=${e.javaClass.simpleName}")
+        ""
+    }
 
     /**
      * (v2.8.9) Smaller real poster for CNC imgcdn templates.
