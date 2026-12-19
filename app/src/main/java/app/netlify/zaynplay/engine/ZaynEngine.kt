@@ -8612,7 +8612,17 @@ class ZaynEngine(
         // and are still probed in the retry walk. A single
         // candidate needs no measurement.
         val top = scored.sortedByDescending { it.second.first }.take(5).map { it.first } // (engineering audit) dispatcher caps 5/host; 8 queued inside their own timeout
-        val ttfb = if (mirror || !measureSpeed || top.size <= 1) emptyMap() else measureTtfb(top)
+        // (ultimate opt) Skip the HEAD burst when TTFB cannot change
+        // the ranking: quality mode sorts score-then-ttfb, so with all
+        // scores distinct the order is already final. Speed mode sorts
+        // by language tier first, so it needs a duplicate tier.
+        val needsTtfb = if (srcPrioSpeed) {
+            scored.map { when { it.second.first >= 10000 -> 2; it.second.first >= 5000 -> 1; else -> 0 } }
+                .let { it.size != it.toSet().size }
+        } else {
+            scored.map { it.second.first }.let { it.size != it.toSet().size }
+        }
+        val ttfb = if (mirror || !measureSpeed || top.size <= 1 || !needsTtfb) emptyMap() else measureTtfb(top)
         val ranked = scored.map { (link, scoreAudio) ->
             RankedLink(link, scoreAudio.first, ttfb[link], scoreAudio.second)
         }.sortedWith(
