@@ -99,7 +99,7 @@ check('CNC app dns client', cnc.includes('appDnsClient') && cnc.includes('Poster
 check('CNC fallback chain', cnc.includes('"system" to clientFor(Dns.SYSTEM)') && cnc.includes('"smart" to clientFor(SmartDns)'));
 check('CNC negative 20s', cnc.includes('NEGATIVE_MS = 20_000L'));
 check('CNC cheap lane 10', te.includes('cheapTitleSemaphore = Semaphore(10)'));
-check('CNC no 25s load fallback', hvm.includes('isCheapTitleCard(item)) return item') && bvm.includes('isCheapTitleCard(item)) return item'));
+check('CNC cheap failure falls to Details load', !hvm.includes('isCheapTitleCard(item)) return item') && !bvm.includes('isCheapTitleCard(item)) return item'));
 check('CNC browse viewport', bvm.includes('fun prioritizeVisibleTitles') && list.includes('prioritizeVisibleTitles(visibleBlank)'));
 
 // DNS
