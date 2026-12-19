@@ -51,7 +51,7 @@ let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:(fail++,console.log('FAIL',n));
  check('dns old incumbents reset',smart.includes('priorityVersion'));
  check('dns fallback fixed order not score',!smart.includes('.sortedBy {\n                    scores[scoreKey(host, it)]'));
  check('manual dns exact modes kept',req.includes('1 -> addGoogleDns()')&&req.includes('2 -> addCloudFlareDns()')&&poster.includes('if (mode == 9) return SmartDns'));
- check('version 2.9.5/2905',read('app/build.gradle.kts').includes('versionCode = 2905'));
+ check('version 2.9.6/2906',read('app/build.gradle.kts').includes('versionCode = 2906'));
  console.log(`v293 title/dns checks: ${pass} PASS / ${fail} FAIL`);
  process.exit(fail?1:0);
 })();
