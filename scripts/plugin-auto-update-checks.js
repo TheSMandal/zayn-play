@@ -49,7 +49,7 @@ check('snapshot refresh + silent notify', ze.includes('"pluginsUpdated"') && ma.
 check('manual honest failed text', pvm.includes('pluginUpdateFailed') && pvm.includes('pluginUpdateDoneFailed'));
 check('no toast in auto path', !ze.includes('toast('));
 check('title promoteVisible', te.includes('fun promoteVisible'));
-check('version name', read('app/build.gradle.kts').includes('versionName = "2.8.8"'));
+check('version name', read('app/build.gradle.kts').includes('versionName = "2.8.9"'));
 
 // ---- behavioural model: sweep eligibility ----
 function eligible({ autoUpd, signedIn, banned, online, now, lastSuccess, nextRetry, forced }) {
