@@ -356,12 +356,27 @@ class ZaynEngine(
                             val atSec = cmd.optLong("at", 0L)
                             val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L
                                 else System.currentTimeMillis()
-                            // Every duplicate-repo copy flips.
+                            // (F11) Only the targeted repo (plus
+                            // duplicate copies of the SAME repo
+                            // URL) flips — a same-named provider
+                            // in another repo is untouched.
                             val keys = linkedSetOf("$rid|$name")
-                            val existing = provOn.keys()
-                            while (existing.hasNext()) {
-                                val k = existing.next()
-                                if (k.substringAfter("|", "") == name) keys.add(k)
+                            val targetUrl = findRepo(rid)?.let {
+                                RepositoryManager.canonicalRepoUrl(it.url)
+                            }
+                            if (targetUrl != null) {
+                                val existing = provOn.keys()
+                                while (existing.hasNext()) {
+                                    val k = existing.next()
+                                    if (k.substringAfter("|", "") != name) continue
+                                    val other = findRepo(
+                                        k.substringBefore("|"),
+                                    ) ?: continue
+                                    if (RepositoryManager
+                                            .canonicalRepoUrl(other.url) ==
+                                        targetUrl
+                                    ) keys.add(k)
+                                }
                             }
                             for (key in keys) {
                                 provOn.put(key, cmd.optBoolean("on", false))
@@ -451,7 +466,16 @@ class ZaynEngine(
                                 )
                             }
                         }
-                        "set_all_providers" -> if (cmd.optBoolean("on", false)) {
+                        "set_all_providers" -> if (!cmd.optBoolean("on", false)) {
+                            val scopeUrl = cmd.str("repo_url", "").trim()
+                            if (scopeUrl.isNotBlank()) {
+                                val rid = findRepo(scopeUrl)?.let { repoId(it.url) }
+                                    ?: repoId(scopeUrl)
+                                store.forgetAdminRepo(email, rid)
+                            } else {
+                                store.clearAdminProviderConfig(email)
+                            }
+                        } else if (cmd.optBoolean("on", false)) {
                             val scopeUrl = cmd.str("repo_url", "").trim()
                             if (scopeUrl.isNotBlank()) {
                                 val rid = findRepo(scopeUrl)?.let { repoId(it.url) }
@@ -580,10 +604,22 @@ class ZaynEngine(
                             // ON and the provider never turns off
                             // (owner-tested: command arrived, no
                             // effect).
+                            // (F11) Duplicate copies of the SAME
+                            // repo URL flip together; a same-named
+                            // provider in a DIFFERENT repo does not.
                             val allRids = linkedSetOf(rid)
-                            for (k in store.providerDecisionMap().keys()) {
-                                if (k.substringAfter("|", "") == name) {
-                                    allRids.add(k.substringBefore("|"))
+                            val targetUrl = findRepo(rid)?.let {
+                                RepositoryManager.canonicalRepoUrl(it.url)
+                            }
+                            if (targetUrl != null) {
+                                for (k in store.providerDecisionMap().keys()) {
+                                    if (k.substringAfter("|", "") != name) continue
+                                    val otherRid = k.substringBefore("|")
+                                    val other = findRepo(otherRid) ?: continue
+                                    if (RepositoryManager
+                                            .canonicalRepoUrl(other.url) ==
+                                        targetUrl
+                                    ) allRids.add(otherRid)
                                 }
                             }
                             for (r in allRids) {
@@ -617,7 +653,16 @@ class ZaynEngine(
                         val result = withTimeoutOrNull(60_000) { repoRemove(url) }
                         when {
                             result == null -> "delete_repo:timeout"
-                            result.optBoolean("ok", false) -> null
+                            result.optBoolean("ok", false) -> {
+                                // (F11) Deleted repo leaves no
+                                // admin config behind.
+                                store.forgetAdminRepo(
+                                    email,
+                                    findRepo(url)?.let { repoId(it.url) }
+                                        ?: repoId(url),
+                                )
+                                null
+                            }
                             else -> "delete_repo:${result.str("code", "failed")}"
                         }
                     }
@@ -673,6 +718,13 @@ class ZaynEngine(
                                     store.recordAdminRepo(email, repoId(repo.url))
                                 }
                             }
+                        } else if (scopeRid.isNotBlank()) {
+                            // (F11) Scoped OFF forgets the repo
+                            // record too, else locked visibility
+                            // still allowed all its providers.
+                            store.forgetAdminRepo(email, scopeRid)
+                        } else {
+                            store.clearAdminProviderConfig(email)
                         }
                         restoreProviderPlugins(scopedKeys.toList())
                         null
@@ -815,6 +867,11 @@ class ZaynEngine(
     // Per-key generation: every toggle bumps it; a background task
     // (load job, unload job) acts only while its generation is current.
     private val providerLoadGen = ConcurrentHashMap<String, AtomicLong>()
+    // (F15) Legacy name-key -> canonical @internalName key,
+    // learned when internalName becomes resolvable, so a job
+    // started under the provider name is found/cancelled by
+    // later canonical lookups (and vice versa).
+    private val providerKeyAliases = ConcurrentHashMap<String, String>()
     // Per-key single-flight on the synchronous write section of
     // providerSetOn (pluginUpdateCheck shape: per-key guard + the
     // dispatch withTimeout): concurrent toggles for the same provider
@@ -2812,17 +2869,28 @@ class ZaynEngine(
             // (v0.2.1-h) providerCount is LIVE providers (registered
             // MainAPIs from this repo), not downloaded .cs3 files.
             val folder = PluginManager.getPluginSanitizedFileName(repo.url)
-            val liveProviders = liveSources.count { it.contains("/$folder/") }
+            val liveProviders = liveSources.count { it.split('/').contains(folder) }
+            // (F5) Known providers = live OR last-good snapshot
+            // OR ON rows; a known repo must never read 0 just
+            // because its plugins are not loaded right now.
+            val snapshotCount = snapshotRowsFor(repo)
+                .map { it.str("name", "") }.filter { it.isNotBlank() }
+                .distinct().size
+            val knownProviders = maxOf(
+                liveProviders, snapshotCount, onCounts[id] ?: 0,
+            )
             arr.put(
                 JSONObject()
                     .put("id", id)
                     .put("catalogueId", catalogueIdOf(repo.url) ?: JSONObject.NULL)
                     .put("name", repo.name)
-                    .put("url", repo.url)
+                    // (v2.9.0) Display/edit the ORIGINAL link,
+                    // never the canonical jsDelivr identity.
+                    .put("url", RepositoryManager.displayUrlFor(repo.url))
                     .put("iconUrl", repo.iconUrl ?: JSONObject.NULL)
                     .put("description", repo.description ?: JSONObject.NULL)
                     .put("installed", true)
-                    .put("providerCount", liveProviders)
+                    .put("providerCount", knownProviders)
                     .put("providersOn", onCounts[id] ?: 0)
             )
         }
@@ -2878,8 +2946,17 @@ class ZaynEngine(
             // honest error as an unreachable redirector.
             // "" sentinel = parse answered "not found"; null =
             // the 35 s cap fired (only the shortcode leg can).
-            val parsed = withTimeoutOrNull(35_000) {
-                RepositoryManager.parseRepoUrl(input.trim()) ?: ""
+            // "" sentinel = parse answered "not found"; null pair
+            // = the 35 s cap fired (only the shortcode leg can).
+            val parsedPair = withTimeoutOrNull(35_000) {
+                RepositoryManager.parseRepoUrlWithOriginal(input.trim())
+                    ?: ("" to "")
+            }
+            val parsed = parsedPair?.first
+            if (parsedPair != null && parsedPair.second.isNotBlank()) {
+                RepositoryManager.rememberOriginalUrl(
+                    parsedPair.first, parsedPair.second,
+                )
             }
             val compactInput = input.trim().filterNot { it.isWhitespace() }
             if (parsed == null && (compactInput.matches(Regex("^[a-zA-Z0-9!_-]+$")) ||
@@ -2913,6 +2990,14 @@ class ZaynEngine(
             // profile deleted brings it back in this profile.
             clearRepoTombstone(existing.url)
             unhideRepo(repoId(existing.url))
+            // (v2.9.0) A placeholder record that never got its
+            // manifest filled heals on re-add instead of staying
+            // nameless/photoless forever.
+            if (existing.iconUrl.isNullOrBlank()) {
+                bridgeScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    healRepoMetadata(existing)
+                }
+            }
             return ok(repoJsonFast(existing))
         }
         // (v2.1.39 instant repo add) Store the repo and reply
@@ -2952,6 +3037,11 @@ class ZaynEngine(
                     RepositoryManager.addRepository(filled)
                     RepositoryManager.getRepoPlugins(filled)
                     EngineLogger.log("bridge", "repoAdd manifest filled ${parsed.name}")
+                    // (v2.9.0) Push AFTER the fill: the debounced
+                    // push at add time exported the placeholder
+                    // (sync poison); the filled name/photo must
+                    // reach the account snapshot too.
+                    onRepoMetadataFilled?.invoke()
                 } else {
                     EngineLogger.log("bridge", "repoAdd manifest unreadable (repo kept)")
                 }
@@ -2962,6 +3052,56 @@ class ZaynEngine(
             }
         }
         return ok(repoJsonFast(repo))
+    }
+
+    /** (v2.9.0) Fired after a repo's manifest metadata lands
+     * (add fill / heal), so MainActivity can schedule the account
+     * snapshot push with the real name/photo instead of the
+     * placeholder the add-time debounce exported. */
+    var onRepoMetadataFilled: (() -> Unit)? = null
+
+    /** (v2.9.0) Heal one placeholder repo record from its live
+     * manifest. Never downgrades (RepositoryManager guards),
+     * never resurrects a deleted repo. Returns true when the
+     * stored record changed. */
+    suspend fun healRepoMetadata(repo: RepositoryData): Boolean {
+        return try {
+            val parsed = RepositoryManager.parseRepository(repo.url) ?: return false
+            if (RepositoryManager.getRepositories().none {
+                    RepositoryManager.canonicalRepoUrl(it.url) ==
+                        RepositoryManager.canonicalRepoUrl(repo.url)
+                }
+            ) return false
+            val before = RepositoryManager.getRepositories().firstOrNull {
+                RepositoryManager.canonicalRepoUrl(it.url) ==
+                    RepositoryManager.canonicalRepoUrl(repo.url)
+            }
+            RepositoryManager.syncStoredRepoMetadata(repo.url, parsed)
+            val after = RepositoryManager.getRepositories().firstOrNull {
+                RepositoryManager.canonicalRepoUrl(it.url) ==
+                    RepositoryManager.canonicalRepoUrl(repo.url)
+            }
+            val changed = before != after
+            if (changed) onRepoMetadataFilled?.invoke()
+            changed
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("repo", "metadata heal failed ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
+    /** (v2.9.0) Boot/catalog heal: every stored repo still
+     * missing its manifest photo/name gets one bounded fill
+     * attempt. Sequential and best-effort — a dead repo must not
+     * delay the others beyond its own fetch timeout. */
+    suspend fun healPlaceholderRepos() {
+        for (repo in RepositoryManager.getRepositories()) {
+            if (repo.iconUrl.isNullOrBlank() || repo.name.isBlank()) {
+                healRepoMetadata(repo)
+            }
+        }
     }
 
     /** Placeholder repo name from its URL until the manifest
@@ -2998,7 +3138,7 @@ class ZaynEngine(
         .put("id", repoId(repo.url))
         .put("catalogueId", catalogueIdOf(repo.url) ?: JSONObject.NULL)
         .put("name", repo.name)
-        .put("url", repo.url)
+        .put("url", RepositoryManager.displayUrlFor(repo.url))
         .put("iconUrl", repo.iconUrl ?: JSONObject.NULL)
         .put("description", repo.description ?: JSONObject.NULL)
         .put("installed", true)
@@ -3107,14 +3247,14 @@ class ZaynEngine(
             // the fold itself is idempotent (re-key / move / remap
             // are no-ops the second time), so the V2 run can
             // neither wipe nor duplicate repos.
-            if (EngineApp.getKey<Boolean>("repoIdentityMigrationV2") == true) return
+            if (EngineApp.getKey<Boolean>("repoIdentityMigrationV3") == true) return
             // (repo-fix-2 §9) Folds from the store plus folds whose
             // folder move failed on a previous boot (foldDuplicateRepos
             // already rewrote their stored URLs, so a bare re-run
             // would find nothing to fold).
             val folds = RepositoryManager.foldDuplicateRepos() + pendingMigrationFolds()
             if (folds.isEmpty()) {
-                EngineApp.setKey("repoIdentityMigrationV2", true)
+                EngineApp.setKey("repoIdentityMigrationV3", true)
                 return
             }
             var allMovesOk = true
@@ -3147,6 +3287,63 @@ class ZaynEngine(
                 } catch (e: Exception) {
                     EngineLogger.log("repo-migrate", "rekey api names $oldId -> $newId threw ${e.javaClass.simpleName}")
                 }
+                // (F14) The rest of the identity surface: profile
+                // bundles, admin config + tombstones, providers
+                // snapshot, live hiddenRepos / savedProvider.
+                try {
+                    profiles.rekeyRepoId(oldId, newId)
+                } catch (e: Exception) {
+                    EngineLogger.log("repo-migrate", "rekey profiles $oldId -> $newId threw ${e.javaClass.simpleName}")
+                }
+                try {
+                    store.rekeyAdminAndTombstones(oldId, newId)
+                } catch (e: Exception) {
+                    EngineLogger.log("repo-migrate", "rekey admin $oldId -> $newId threw ${e.javaClass.simpleName}")
+                }
+                try {
+                    if (oldId != newId) {
+                        val oldSnap = EngineApp.getKey<String>(
+                            "providersSnapshot", oldId,
+                        )
+                        val newSnap = EngineApp.getKey<String>(
+                            "providersSnapshot", newId,
+                        )
+                        if (!oldSnap.isNullOrBlank() &&
+                            newSnap.isNullOrBlank()
+                        ) {
+                            EngineApp.setKey(
+                                "providersSnapshot", newId, oldSnap,
+                            )
+                        }
+                        if (!oldSnap.isNullOrBlank()) {
+                            EngineApp.removeKey("providersSnapshot", oldId)
+                        }
+                        val hidden = store.getSettingStringList(
+                            "hiddenRepos", emptyList(),
+                        )
+                        if (oldId in hidden) {
+                            store.setSetting(
+                                "hiddenRepos",
+                                JSONArray(
+                                    hidden.map {
+                                        if (it == oldId) newId else it
+                                    }.distinct(),
+                                ),
+                            )
+                        }
+                        val saved = store.getSettingString(
+                            "savedProvider", "",
+                        )
+                        if (saved.startsWith("$oldId|")) {
+                            store.setSetting(
+                                "savedProvider",
+                                "$newId|" + saved.substringAfter("|"),
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    EngineLogger.log("repo-migrate", "rekey snapshot/hidden $oldId -> $newId threw ${e.javaClass.simpleName}")
+                }
                 val movedOk = try {
                     PluginManager.migrateRepoFolder(activity, old.url, canonical.url)
                 } catch (e: Exception) {
@@ -3168,7 +3365,7 @@ class ZaynEngine(
                 }
             }
             if (allMovesOk) {
-                EngineApp.setKey("repoIdentityMigrationV2", true)
+                EngineApp.setKey("repoIdentityMigrationV3", true)
                 EngineApp.setKey("repoIdentityMigrationPendingFolds", emptyArray<String>())
             } else {
                 // (repo-fix-2 §9) Do NOT set the flag: the migration
@@ -3314,7 +3511,46 @@ class ZaynEngine(
                 // row with the live Room ON state, so a toggle takes
                 // effect even before the next successful fetch.
                 try {
-                    EngineApp.setKey("providersSnapshot", repoId(repo.url), providers.toString())
+                    // (F4) Empty result never overwrites a
+                    // non-empty last-good snapshot.
+                    val oldRows = snapshotRowsFor(repo)
+                    if (providers.length() > 0 || oldRows.isEmpty()) {
+                        // (F10) Null/blank icon/mainUrl/lang/
+                        // description in a fresh manifest must
+                        // not erase known snapshot metadata.
+                        val oldByKey = HashMap<String, JSONObject>()
+                        for (row in oldRows) {
+                            for (k in listOf(
+                                row.str("internalName", ""),
+                                row.str("name", ""),
+                            )) {
+                                if (k.isNotBlank()) oldByKey.putIfAbsent(k, row)
+                            }
+                        }
+                        for (i in 0 until providers.length()) {
+                            val row = providers.optJSONObject(i) ?: continue
+                            val old = oldByKey[row.str("internalName", "")]
+                                ?: oldByKey[row.str("name", "")]
+                                ?: continue
+                            for (field in listOf(
+                                "iconUrl", "mainUrl", "lang",
+                                "description", "pluginName",
+                            )) {
+                                if (row.str(field, "").isBlank() &&
+                                    old.str(field, "").isNotBlank()
+                                ) row.put(field, old.str(field, ""))
+                            }
+                            val types = row.optJSONArray("types")
+                            val oldTypes = old.optJSONArray("types")
+                            if ((types == null || types.length() == 0) &&
+                                oldTypes != null && oldTypes.length() > 0
+                            ) row.put("types", oldTypes)
+                        }
+                        EngineApp.setKey(
+                            "providersSnapshot", repoId(repo.url),
+                            providers.toString(),
+                        )
+                    }
                 } catch (e: Exception) {
                 }
                 // (v2.6.7 repo icon) Reply carries the fresh repo
@@ -3660,6 +3896,45 @@ class ZaynEngine(
                 .put("loadState", loadInfo?.state ?: row.str("loadState", "idle"))
                 .put("loadError", loadInfo?.error ?: JSONObject.NULL))
         }
+        // (v2.9.0) Degraded ON rows: providers the account has ON
+        // but the snapshot never saw (manifest never fetched on
+        // this device) still count and show as ON instead of the
+        // repo reading 0 providers / 0 ON while ON state exists.
+        // Name + ON only — no invented metadata; the network
+        // catalog replaces these with full rows when it lands.
+        val shownNames = (0 until out.length())
+            .mapNotNull { out.optJSONObject(it)?.str("name", "") }
+            .toSet()
+        for ((key, liveRow) in rowsByKey) {
+            if (!key.startsWith("$rid|") || !liveRow.on) continue
+            val name = key.substringAfter("|")
+            if (name.isBlank() || name in shownNames) continue
+            if (!store.adminProviderVisible(rid, name)) continue
+            out.put(
+                JSONObject()
+                    .put("name", name)
+                    .put("internalName", "")
+                    .put("pluginName", name)
+                    .put("lang", JSONObject.NULL)
+                    .put("version", JSONObject.NULL)
+                    .put("status", 0)
+                    .put("on", true)
+                    .put("autoOff", liveRow.autoOff)
+                    .put("loadState", loadInfoFor(rid, name)?.state ?: "idle")
+                    .put("loadError", loadInfoFor(rid, name)?.error ?: JSONObject.NULL)
+                    .put("health", liveRow.health ?: JSONObject.NULL)
+                    .put("healthDetail", JSONObject.NULL)
+                    .put("hasSettings", false)
+                    .put("mainUrl", JSONObject.NULL)
+                    .put("types", JSONArray())
+                    .put("iconUrl", JSONObject.NULL)
+                    .put("description", JSONObject.NULL)
+                    .put("authors", JSONArray())
+                    .put("fileSize", JSONObject.NULL)
+                    .put("notLoaded", true)
+                    .put("noApi", false)
+            )
+        }
         return JSONObject().put("repoId", rid).put("snapshot", rows.isNotEmpty()).put("providers", out)
     }
 
@@ -3722,8 +3997,11 @@ class ZaynEngine(
             } catch (e: Exception) {
                 emptySet()
             }
-            // name (exact + normalised) -> (iconUrl, pluginName, on)
-            val byName = HashMap<String, Triple<String, String, Boolean>>()
+            // (F10) repoId|name -> icon (exact identity first);
+            // name -> candidates, used only when unambiguous
+            // (one distinct icon, or exactly one ON candidate).
+            val byRepoName = HashMap<String, Pair<String, String>>()
+            val byName = HashMap<String, MutableList<Triple<String, String, Boolean>>>()
             // (plugin-auto round) name -> identity candidates
             // (repoId, apiName, on) for Library/Downloads rows
             // that carry only a provider name: blank-title
@@ -3749,15 +4027,19 @@ class ZaynEngine(
                         }
                     }
                     if (icon.isBlank()) continue
+                    if (rowName.isNotBlank()) {
+                        byRepoName["$rid|$rowName"] = icon to plugin
+                        byRepoName["$rid|${normaliseName(rowName)}"] =
+                            icon to plugin
+                    }
                     for (n in listOf(
                         rowName, plugin, row.str("internalName", ""),
                     )) {
                         if (n.isBlank()) continue
                         for (k in listOf(n, normaliseName(n))) {
-                            val cur = byName[k]
-                            if (cur == null || (on && !cur.third)) {
-                                byName[k] = Triple(icon, plugin, on)
-                            }
+                            val list = byName.getOrPut(k) { mutableListOf() }
+                            val cand = Triple(icon, plugin, on)
+                            if (cand !in list) list.add(cand)
                         }
                     }
                 }
@@ -3768,10 +4050,36 @@ class ZaynEngine(
                 val name = o.str("providerName", "").ifBlank { o.str("apiName", "") }
                 if (name.isBlank()) continue
                 if (o.str("providerIconUrl", "").isBlank()) {
-                    val hit = byName[name] ?: byName[normaliseName(name)]
-                    if (hit != null) {
-                        o.put("providerIconUrl", hit.first)
-                        if (hit.second.isNotBlank()) o.put("providerPluginName", hit.second)
+                    val itemRepoId = o.str("repoId", "")
+                    val repoHit = if (itemRepoId.isNotBlank()) {
+                        byRepoName["$itemRepoId|$name"]
+                            ?: byRepoName["$itemRepoId|${normaliseName(name)}"]
+                    } else null
+                    if (repoHit != null) {
+                        o.put("providerIconUrl", repoHit.first)
+                        if (repoHit.second.isNotBlank()) {
+                            o.put("providerPluginName", repoHit.second)
+                        }
+                    } else if (itemRepoId.isBlank()) {
+                        // Name-only only when unambiguous: one
+                        // distinct icon, or exactly one ON.
+                        val cands = byName[name]
+                            ?: byName[normaliseName(name)]
+                        val onCands = cands?.filter { it.third }.orEmpty()
+                        val distinctIcons = cands
+                            ?.map { it.first }?.distinct().orEmpty()
+                        val hit = when {
+                            cands.isNullOrEmpty() -> null
+                            distinctIcons.size == 1 -> cands[0]
+                            onCands.size == 1 -> onCands[0]
+                            else -> null
+                        }
+                        if (hit != null) {
+                            o.put("providerIconUrl", hit.first)
+                            if (hit.second.isNotBlank()) {
+                                o.put("providerPluginName", hit.second)
+                            }
+                        }
                     }
                 }
                 if (o.str("repoId", "").isBlank()) {
@@ -4157,7 +4465,35 @@ class ZaynEngine(
                 ?: snapshotRowFor(it, providerName)?.str("internalName", "")
                     ?.takeIf { n -> n.isNotBlank() }
         }
-        return if (internal != null) "$rid|@$internal" else "$rid|$providerName"
+        if (internal == null) {
+            // Learned earlier this process: stay canonical.
+            return providerKeyAliases["$rid|$providerName"]
+                ?: "$rid|$providerName"
+        }
+        val canonical = "$rid|@$internal"
+        val legacy = "$rid|$providerName"
+        if (legacy != canonical &&
+            providerKeyAliases.put(legacy, canonical) != canonical
+        ) {
+            // Migrate generation/state/job pointers so the
+            // in-flight job under the name key is the same job
+            // canonical lookups see. Generation takes the max
+            // so a supersede bump on either key stands.
+            val legacyGen = providerLoadGen[legacy]?.get() ?: 0L
+            val canonGen = providerLoadGen.getOrPut(canonical) {
+                AtomicLong(0)
+            }
+            if (legacyGen > canonGen.get()) canonGen.set(legacyGen)
+            providerLoadGen[legacy] = canonGen
+            providerLoadStates[legacy]?.let { state ->
+                providerLoadStates.putIfAbsent(canonical, state)
+            }
+            providerLoadJobs[legacy]?.let { job ->
+                providerLoadJobs.putIfAbsent(canonical, job)
+            }
+            if (providerKeyAliases.size > 512) providerKeyAliases.clear()
+        }
+        return canonical
     }
 
     private fun loadInfoFor(repoId: String, providerName: String): ProviderLoadInfo? =
@@ -4406,7 +4742,11 @@ class ZaynEngine(
      */
     private fun localPluginData(repo: RepositoryData, providerName: String): Pair<PluginData, List<MainAPI>>? {
         val folder = PluginManager.getPluginSanitizedFileName(repo.url)
-        val candidates = PluginManager.getPluginsOnline().filter { it.filePath.contains("/$folder/") }
+        // (F15) Exact path segment, not substring: folder "abc"
+        // must not match ".../xabc/...".
+        val candidates = PluginManager.getPluginsOnline().filter {
+            it.filePath.split('/').contains(folder)
+        }
         val rid = repoId(repo.url)
         // (v2.1.28 Fix 1) Snapshot name -> internalName: a stored but
         // unloaded multi-API plugin's API name matches neither its
@@ -4434,7 +4774,15 @@ class ZaynEngine(
             }
         }
         // (v2.1.29 E-39) Exact wins; ambiguous fuzzy = refuse.
-        if (exact.isNotEmpty()) return exact[0]
+        // (F15) Ambiguous EXACT (distinct plugins) also refuses
+        // unless the snapshot internalName picks one.
+        if (exact.isNotEmpty()) {
+            val distinct = exact.distinctBy { it.first.internalName }
+            if (distinct.size == 1) return distinct[0]
+            return distinct.firstOrNull {
+                it.first.internalName == snapshotInternal
+            }
+        }
         return if (fuzzy.size == 1) fuzzy[0] else null
     }
 
@@ -4479,6 +4827,7 @@ class ZaynEngine(
         val legacyKey = "${canonicalRepoId(repoId)}|$providerName"
         val info = providerLoadStates[key] ?: providerLoadStates[legacyKey]
         val job = providerLoadJobs[key] ?: providerLoadJobs[legacyKey]
+            ?: providerKeyAliases[legacyKey]?.let { providerLoadJobs[it] }
         val cancelled = if (job != null && job.isActive) {
             job.cancel()
             true
@@ -4497,6 +4846,12 @@ class ZaynEngine(
     // and the superseding toggle's state always wins.
     private fun cancelProviderLoad(key: String) {
         providerLoadJobs[key]?.cancel()
+        // (F15) Alias key holds the same job after migration;
+        // cancel through it too in case pointers diverged.
+        providerKeyAliases[key]?.let { providerLoadJobs[it]?.cancel() }
+        for ((legacy, canonical) in providerKeyAliases) {
+            if (canonical == key) providerLoadJobs[legacy]?.cancel()
+        }
     }
 
     /** (repo-fix-2 §3) True while a load job may still write: its
@@ -4523,6 +4878,13 @@ class ZaynEngine(
         val myId = providerLoadSeq.incrementAndGet()
         val info = ProviderLoadInfo("downloading", null, null, null, myId)
         providerLoadStates[key] = info
+        // (F15) Mirror under the provider-name key so name-form
+        // lookups find this job before internalName resolves.
+        val legacyKey = "$repoId|$providerName"
+        if (legacyKey != key) {
+            providerLoadStates[legacyKey] = info
+            providerKeyAliases[legacyKey] = key
+        }
         val job = bridgeScope.launch {
             try {
                 // Queue for a load permit BEFORE the job budget
@@ -4558,10 +4920,14 @@ class ZaynEngine(
                 // Self-cleaning (MultiActiveQuery pattern): drop the job
                 // handle only if it is still this job.
                 val self = currentCoroutineContext()[Job]
-                if (self != null) providerLoadJobs.remove(key, self)
+                if (self != null) {
+                    providerLoadJobs.remove(key, self)
+                    providerLoadJobs.remove(legacyKey, self)
+                }
             }
         }
         providerLoadJobs[key] = job
+        if (legacyKey != key) providerLoadJobs[legacyKey] = job
     }
 
     /** Already-loaded / stored-.cs3 instant path. True when
@@ -7880,7 +8246,7 @@ class ZaynEngine(
                 // mirror repeated: count DISTINCT urls only.
                 val playable = synchronized(foundLinks) {
                     foundLinks.filter { isPlausiblyPlayable(it) }
-                        .distinctBy { it.url }
+                        .distinctBy { linkIdentityKey(it) }
                 }
                 val playableCount = playable.size
                 if (playableCount > lastDistinctCount) {
@@ -9395,6 +9761,30 @@ class ZaynEngine(
      * below the +100 quality tier — a playable alternative always wins.
      * The FINAL order itself is unchanged.
      */
+    /** (F16) Exact playable identity of a link. */
+    private fun linkIdentityKey(link: ExtractorLink): String {
+        val headers = link.headers.entries
+            .sortedBy { it.key.lowercase() }
+            .joinToString("&") { "${it.key.lowercase()}=${it.value}" }
+        val audioTracks = link.audioTracks.joinToString(",") { it.url }
+        val drm = if (link is DrmExtractorLink) {
+            "drm:${link.uuid}:${link.licenseUrl ?: ""}:" +
+                "${link.kid ?: ""}"
+        } else {
+            link.javaClass.simpleName
+        }
+        return listOf(
+            link.url,
+            link.type.name,
+            audioFromName(link.name) ?: "",
+            link.referer,
+            headers,
+            link.extractorData ?: "",
+            audioTracks,
+            drm,
+        ).joinToString("|")
+    }
+
     private suspend fun rankLinks(
         links: List<ExtractorLink>,
         providerName: String = "",
@@ -9435,9 +9825,15 @@ class ZaynEngine(
         // emitted per quality/audio pass) inflated the ranked
         // list, the attempt budget and the probe walk, crowding
         // out real alternatives. One entry per URL, best quality.
-        val deduped = playable.groupBy { it.url }.values.map { group ->
-            group.maxByOrNull { it.quality } ?: group.first()
-        }
+        // (F16) Dedupe by exact playable identity, not URL
+        // alone: same URL with a different audio variant,
+        // headers/referer, type, extractorData, audio tracks
+        // or DRM shape is a different playable choice and must
+        // survive. Within an exact group, best quality stands.
+        val deduped = playable.groupBy { linkIdentityKey(it) }
+            .values.map { group ->
+                group.maxByOrNull { it.quality } ?: group.first()
+            }
         // (v2.1.15) Numeric preferred height, for the resolution ladder
         // below (0 = Auto/unset: no ladder, fastest-wins as before).
         val prefH = qualityValue(resPref)
@@ -10442,15 +10838,16 @@ class ZaynEngine(
         if (backgroundCollection !== bg) cancelBackgroundCollection("superseded")
         backgroundCollection = bg
         bridgeScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            var known = ap.ranked.map { it.link.url }.toSet()
+            var known = ap.ranked.map { linkIdentityKey(it.link) }.toSet()
             while (true) {
                 if (activePlay !== ap) {
                     if (backgroundCollection === bg) cancelBackgroundCollection("session-ended")
                     return@launch
                 }
                 val live = synchronized(bg.liveLinks) { bg.liveLinks.toList() }
-                val fresh = live.filter { isPlausiblyPlayable(it) && it.url !in known }
-                    .distinctBy { it.url }
+                val fresh = live.filter {
+                    isPlausiblyPlayable(it) && linkIdentityKey(it) !in known
+                }.distinctBy { linkIdentityKey(it) }
                 if (fresh.isNotEmpty()) {
                     val rankedFresh = rankLinks(
                         fresh, bg.providerName,
@@ -10460,7 +10857,7 @@ class ZaynEngine(
                     if (activePlay === ap && rankedFresh.isNotEmpty()) {
                         ap.ranked = ap.ranked + rankedFresh
                         ap.attemptCap = maxOf(ap.attemptCap, ap.ranked.size)
-                        known = ap.ranked.map { it.link.url }.toSet()
+                        known = ap.ranked.map { linkIdentityKey(it.link) }.toSet()
                         stashRanked(ap.params, ap.ranked)
                         val arr = JSONArray()
                         for ((i, r) in ap.ranked.withIndex()) arr.put(linkJson(r, i))
@@ -11779,10 +12176,35 @@ class ZaynEngine(
         // hex chars, keeping the "dl-" prefix. The old 32-bit hashCode id
         // could collide across different title+URL pairs and silently
         // overwrite the other download's entry/file.
-        val idInput = title + "|" + url + "|" + params.str("episodeData", "")
-        val idDigest = MessageDigest.getInstance("SHA-256").digest(idInput.toByteArray(Charsets.UTF_8))
-        val idHex = idDigest.joinToString("") { "%02x".format(it) }.take(16)
-        val id = "dl-$idHex"
+        // (v2.9.0 F9) Canonical identity (provider + content
+        // path + season/episode): title/host changes no longer
+        // duplicate the download. episodeData still separates
+        // episodes whose URL/season/episode are absent.
+        val seasonParam = if (params.has("season") && !params.isNull("season")) {
+            params.optInt("season")
+        } else null
+        val episodeParam = if (params.has("episode") && !params.isNull("episode")) {
+            params.optInt("episode")
+        } else null
+        val id = if (seasonParam == null && episodeParam == null &&
+            params.str("episodeData", "").isNotBlank() &&
+            params.str("episodeUrl", "").isBlank()
+        ) {
+            val idInput = ZaynLibrary.canonicalContentKey(
+                url, params.str("providerName", ""),
+            ) + "|" + params.str("episodeData", "")
+            val idDigest = MessageDigest.getInstance("SHA-256")
+                .digest(idInput.toByteArray(Charsets.UTF_8))
+            "dl-" + idDigest.joinToString("") { "%02x".format(it) }.take(16)
+        } else {
+            ZaynDownloads.canonicalDownloadId(
+                params.str("providerName", ""),
+                url,
+                seasonParam,
+                episodeParam,
+                params.str("episodeUrl", "").ifBlank { null },
+            )
+        }
         val started = downloads.start(
             id,
             link,
@@ -11871,9 +12293,15 @@ class ZaynEngine(
         val owner = store.dataOwner()
         val ownerId = owner?.str("id", "") ?: ""
         val ownerEmail = owner?.str("email", "") ?: ""
-        val same = owner != null &&
-            ((id.isNotBlank() && id == ownerId) ||
-                (email.isNotBlank() && email.lowercase() == ownerEmail))
+        // (F7) A conflicting half is NOT same: id match must not
+        // override a different email (or vice versa). A blank
+        // half matches by the other half and merge-fills.
+        val idOk = id.isBlank() || ownerId.isBlank() || id == ownerId
+        val emailOk = email.isBlank() || ownerEmail.isBlank() ||
+            email.lowercase() == ownerEmail
+        val anyMatch = (id.isNotBlank() && id == ownerId) ||
+            (email.isNotBlank() && email.lowercase() == ownerEmail)
+        val same = owner != null && idOk && emailOk && anyMatch
         if (same) {
             store.setDataOwner(id, email)
             return JSONObject().put("wiped", false)
@@ -11900,10 +12328,18 @@ class ZaynEngine(
     private fun backupExport(): JSONObject {
         // (v2.7.3) Never upload local data under a different account.
         val owner = store.dataOwner()
-        val tokenEmail = store.accountEntry("cloud")?.str("email", "") ?: ""
-        if (owner != null && tokenEmail.isNotBlank() &&
-            owner.str("email", "").isNotBlank() &&
-            owner.str("email", "") != tokenEmail.lowercase()
+        val cloudEntry = store.accountEntry("cloud")
+        val tokenEmail = cloudEntry?.str("email", "") ?: ""
+        val tokenId = cloudEntry?.str("userId", "") ?: ""
+        // (F7) Fail closed: signed in with NO owner marker, or
+        // either half conflicting, never uploads. (Login/cold
+        // start isolate sets the marker before restore/upload.)
+        if ((tokenEmail.isNotBlank() || tokenId.isNotBlank()) &&
+            (owner == null ||
+                (owner.str("email", "").isNotBlank() && tokenEmail.isNotBlank() &&
+                    owner.str("email", "") != tokenEmail.lowercase()) ||
+                (owner.str("id", "").isNotBlank() && tokenId.isNotBlank() &&
+                    owner.str("id", "") != tokenId))
         ) {
             EngineLogger.log("backup", "export refused: local data owner != signed-in account")
             return JSONObject().put("json", "").put("fileName", ZaynBackup.backupFileName())
@@ -11986,9 +12422,15 @@ class ZaynEngine(
         val curEmail = (cloudEntry?.str("email", "") ?: "").lowercase()
         val hasOwner = snapOwnerId.isNotBlank() || snapOwnerEmail.isNotBlank()
         if (hasOwner && (curId.isNotBlank() || curEmail.isNotBlank())) {
-            val same = (snapOwnerId.isNotBlank() && snapOwnerId == curId) ||
+            // (F7) Both halves must agree where both are known;
+            // one matching half never overrides a conflict.
+            val idConflict = snapOwnerId.isNotBlank() &&
+                curId.isNotBlank() && snapOwnerId != curId
+            val emailConflict = snapOwnerEmail.isNotBlank() &&
+                curEmail.isNotBlank() && snapOwnerEmail != curEmail
+            val anyMatch = (snapOwnerId.isNotBlank() && snapOwnerId == curId) ||
                 (snapOwnerEmail.isNotBlank() && snapOwnerEmail == curEmail)
-            if (!same) {
+            if (idConflict || emailConflict || !anyMatch) {
                 EngineLogger.log("backup", "restore refused: snapshot belongs to a different account")
                 return err("account_mismatch", "This backup belongs to a different account and cannot be restored here")
             }
@@ -12080,6 +12522,25 @@ class ZaynEngine(
                             RepositoryManager.canonicalRepoUrl(url)
                     }
                 ) {
+                    // (v2.9.0) Existing repo: merge/heal from the
+                    // snapshot instead of skipping — a placeholder
+                    // local record takes the snapshot's real
+                    // name/photo/original link, and the merge
+                    // guard never downgrades good local metadata.
+                    try {
+                        RepositoryManager.addRepository(
+                            RepositoryData(
+                                r.strOrNull("iconUrl"),
+                                r.str("name", ""),
+                                url,
+                                r.strOrNull("description"),
+                            ),
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        EngineLogger.log("backup", "backupImport repo heal failed: ${e.javaClass.simpleName}")
+                    }
                     restoredRepos++
                     continue
                 }
@@ -12191,6 +12652,7 @@ class ZaynEngine(
         val skipProfileData = hasProfilesDoc || profiles.count() > 1
         var settingsApplied = 0
         var settingsSkippedInvalid = 0
+        var settingsSkippedStale = 0
         if (settingsObj != null) {
             val invalidSet = (0 until invalidKeys.length()).map { invalidKeys.str(it) }.toSet()
             // (v2.1.30 provider reorder) providerOrder merges by
@@ -12227,7 +12689,27 @@ class ZaynEngine(
                     k == "providerConfigKeys" || k == "providerConfigRepos" ||
                     k == "providerConfigAt"
                 ) continue
-                if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
+                // (F1/F2) Per-setting timestamp guard: a stale
+                // snapshot must not revert a newer local change
+                // (theme/DNS/order/photo...). Incoming stamp =
+                // settingsAt[key], legacy fallback = snapshot
+                // savedAt; no local stamp = fresh device, take it.
+                val incomingAt = json.optJSONObject("settingsAt")
+                    ?.optLong(k, 0L)?.takeIf { it > 0L } ?: snapshotSavedAt
+                val localAt = store.settingChangedAt(k)
+                if (localAt > 0L && incomingAt > 0L && localAt > incomingAt) {
+                    settingsSkippedStale++
+                    continue
+                }
+                val applied = store.withoutSettingsStamp {
+                    store.setSetting(k, settingsObj.opt(k))
+                }
+                if (applied == null) {
+                    settingsApplied++
+                    if (incomingAt > 0L) {
+                        store.stampSettingChangedAt(k, incomingAt)
+                    }
+                }
             }
         }
         // (v2.8.0 sync desired-state) Lock + allowed-provider
@@ -12272,10 +12754,15 @@ class ZaynEngine(
             mergeProviderMap(
                 "zayn/provAutoOff",
                 filterAutoOffForOnProviders(json.optJSONObject("provAutoOff")),
+                snapshotSavedAt,
             )
         }
-        val provHealthMerged = mergeProviderMap("zayn/provHealth", json.optJSONObject("provHealth"))
-        val provHealthDetailMerged = mergeProviderMap("zayn/provHealthDetail", json.optJSONObject("provHealthDetail"))
+        val provHealthMerged = mergeProviderMap(
+            "zayn/provHealth", json.optJSONObject("provHealth"), snapshotSavedAt,
+        )
+        val provHealthDetailMerged = mergeProviderMap(
+            "zayn/provHealthDetail", json.optJSONObject("provHealthDetail"), snapshotSavedAt,
+        )
         val libraryMerged = if (skipProfileData) 0 else
             mergeRowMap(EngineStore.KEY_LIBRARY, json.optJSONObject("library"))
         val progressMerged = if (skipProfileData) 0 else
@@ -12283,7 +12770,11 @@ class ZaynEngine(
         val downloadsMerged = mergeRowMap(EngineStore.KEY_DOWNLOADS, json.optJSONObject("downloads"))
         // (v2.1.29 E-06) Custom sites union-merge (never delete local)
         // + remembered API names.
-        val customSitesMerged = mergeCustomSites(json.optJSONObject("customSites"))
+        val customSitesMerged = mergeCustomSites(
+            json.optJSONObject("customSites"),
+            json.optJSONObject("customSiteTombstones"),
+            snapshotSavedAt,
+        )
         val apiNamesMerged = store.mergeProviderApiNames(json.optJSONObject("providerApiNames"))
         // (v2.1.36 sub-profiles) Merge the profiles document (old
         // snapshots have none — existing data stays the first
@@ -12309,6 +12800,7 @@ class ZaynEngine(
                 .put("settingsApplied", settingsApplied)
                 .put("settingsSkippedUnknown", unknownKeys)
                 .put("settingsSkippedInvalid", settingsSkippedInvalid)
+                .put("settingsSkippedStale", settingsSkippedStale)
                 .put("provOnMerged", provOnMerged)
                 .put("provAutoOffMerged", provAutoOffMerged)
                 .put("provHealthMerged", provHealthMerged)
@@ -12399,39 +12891,120 @@ class ZaynEngine(
         }
     }
 
-    /** (v2.1.29 E-06) Union-merge custom sites per key, deduped by
-     * name+url; local sites are never removed. */
-    private fun mergeCustomSites(incoming: JSONObject?): Int {
-        if (incoming == null) return 0
+    /** (F13) Custom-site signature: repo-scoped identity. */
+    private fun customSiteSig(key: String, site: JSONObject): String =
+        key + "|" + site.str("name", "").trim().lowercase() + "|" +
+            site.str("url", "").trim().lowercase().trimEnd('/')
+
+    /**
+     * (F13) Custom sites merge with deletion tombstones: a
+     * deleted site must not resurrect from a stale snapshot,
+     * and a re-added site (addedAt after the tombstone) wins
+     * and clears it. Legacy sites without addedAt use the
+     * snapshot save time as their age bound.
+     */
+    private fun mergeCustomSites(
+        incoming: JSONObject?,
+        incomingTombstones: JSONObject? = null,
+        snapshotSavedAt: Long = 0L,
+    ): Int {
+        val tombstones = store.customSiteTombstones()
+        var tombChanged = false
+        if (incomingTombstones != null) {
+            val tk = incomingTombstones.keys()
+            while (tk.hasNext()) {
+                val k = tk.next()
+                val at = incomingTombstones.optLong(k, 0L)
+                if (at > tombstones.optLong(k, 0L)) {
+                    tombstones.put(k, at)
+                    tombChanged = true
+                }
+            }
+        }
         val current = store.customSitesMap()
         var merged = 0
-        val keys = incoming.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val inc = incoming.optJSONArray(k) ?: continue
-            val seen = HashSet<String>()
+        var changed = false
+        // Local sites deleted elsewhere (tombstone newer than
+        // their addedAt) are removed here too.
+        val localKeys = current.keys().asSequence().toList()
+        for (k in localKeys) {
+            val cur = current.optJSONArray(k) ?: continue
             val out = JSONArray()
-            val cur = current.optJSONArray(k)
-            if (cur != null) {
-                for (i in 0 until cur.length()) {
-                    val site = cur.optJSONObject(i) ?: continue
-                    val sig = site.str("name", "") + "|" + site.str("url", "")
-                    if (seen.add(sig)) out.put(site)
+            for (i in 0 until cur.length()) {
+                val site = cur.optJSONObject(i) ?: continue
+                val tombAt = tombstones.optLong(customSiteSig(k, site), 0L)
+                val addedAt = site.optLong("addedAt", 0L)
+                if (tombAt > 0L && tombAt >= addedAt && addedAt > 0L) {
+                    changed = true
+                    continue
                 }
-            }
-            for (i in 0 until inc.length()) {
-                val site = inc.optJSONObject(i) ?: continue
-                val name = site.str("name", "")
-                val url = site.str("url", "")
-                if (name.isBlank() || url.isBlank()) continue
-                if (seen.add("$name|$url")) {
-                    out.put(site)
-                    merged++
+                if (tombAt > 0L && addedAt == 0L &&
+                    snapshotSavedAt > 0L && tombAt >= snapshotSavedAt &&
+                    incoming != null
+                ) {
+                    // Legacy local row + a snapshot that knows
+                    // the deletion and does not carry the site
+                    // newer: deletion stands.
+                    val incArr = incoming.optJSONArray(k)
+                    var carried = false
+                    if (incArr != null) {
+                        for (j in 0 until incArr.length()) {
+                            val incSite = incArr.optJSONObject(j) ?: continue
+                            if (customSiteSig(k, incSite) ==
+                                customSiteSig(k, site)
+                            ) carried = true
+                        }
+                    }
+                    if (!carried) {
+                        changed = true
+                        continue
+                    }
                 }
+                out.put(site)
             }
-            current.put(k, out)
+            if (out.length() != cur.length()) current.put(k, out)
         }
-        if (merged > 0) store.setCustomSites(current)
+        if (incoming != null) {
+            val keys = incoming.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val inc = incoming.optJSONArray(k) ?: continue
+                val seen = HashSet<String>()
+                val out = JSONArray()
+                val cur = current.optJSONArray(k)
+                if (cur != null) {
+                    for (i in 0 until cur.length()) {
+                        val site = cur.optJSONObject(i) ?: continue
+                        if (seen.add(customSiteSig(k, site))) out.put(site)
+                    }
+                }
+                for (i in 0 until inc.length()) {
+                    val site = inc.optJSONObject(i) ?: continue
+                    val name = site.str("name", "")
+                    val url = site.str("url", "")
+                    if (name.isBlank() || url.isBlank()) continue
+                    val sig = customSiteSig(k, site)
+                    val tombAt = tombstones.optLong(sig, 0L)
+                    val addedAt = site.optLong("addedAt", 0L)
+                    if (tombAt > 0L) {
+                        val effectiveAdded =
+                            if (addedAt > 0L) addedAt else snapshotSavedAt
+                        if (tombAt >= effectiveAdded) continue
+                        // Re-added after deletion: wins, clears.
+                        tombstones.remove(sig)
+                        tombChanged = true
+                    }
+                    if (seen.add(sig)) {
+                        out.put(site)
+                        merged++
+                        changed = true
+                    }
+                }
+                current.put(k, out)
+            }
+        }
+        if (changed) store.setCustomSites(current)
+        if (tombChanged) store.writeCustomSiteTombstones(tombstones)
         return merged
     }
 
@@ -12483,7 +13056,27 @@ class ZaynEngine(
                     }
                 }
             }
-            val oldEntry = store.mapEntry(key, k)
+            // (F8/F9) Canonical identity on import: an old-id
+            // row from another device must merge into the same
+            // canonical row, not duplicate beside it.
+            val canonicalKey = when (key) {
+                EngineStore.KEY_LIBRARY, EngineStore.KEY_PROGRESS -> {
+                    val url = newEntry.str("url", "")
+                    val provider = newEntry.str("providerName", "")
+                        .ifBlank { newEntry.str("provider", "") }
+                    if (url.isNotBlank()) {
+                        val epSuffix = k.substringAfterLast("|ep:", "")
+                            .takeIf { it != k && it.isNotBlank() }
+                        val base = ZaynLibrary.bookmarkId(url, provider).toString()
+                        if (epSuffix != null) "$base|ep:$epSuffix" else base
+                    } else k
+                }
+                EngineStore.KEY_DOWNLOADS ->
+                    ZaynDownloads.rowCanonicalId(newEntry) ?: k
+                else -> k
+            }
+            if (canonicalKey != k) newEntry.put("id", canonicalKey)
+            val oldEntry = store.mapEntry(key, canonicalKey)
             val newAt = newEntry.optLong("updatedAt", 0L)
             val oldAt = oldEntry?.optLong("updatedAt", 0L) ?: 0L
             // (v2.1.39) A local Remove tombstone for the same content
@@ -12516,7 +13109,7 @@ class ZaynEngine(
                 if (blocked) continue
             }
             if (oldEntry == null || newAt >= oldAt) {
-                store.putMapEntry(key, k, newEntry)
+                store.putMapEntry(key, canonicalKey, newEntry)
                 merged++
             }
         }
@@ -12528,17 +13121,39 @@ class ZaynEngine(
      * provHealthDetail): backup keys overlay the existing map, keys
      * the backup does not have stay. Returns merged count.
      */
-    private fun mergeProviderMap(key: String, incoming: JSONObject?): Int {
+    private fun mergeProviderMap(
+        key: String,
+        incoming: JSONObject?,
+        snapshotSavedAt: Long = 0L,
+    ): Int {
         if (incoming == null) return 0
         val merged = JSONObject(store.readJsonMap(key).toString())
+        // (F18) Health freshness: detail rows carry updatedAtMs;
+        // a stale snapshot must not overlay newer local health /
+        // autoOff state. Legacy snapshot (no savedAt) keeps the
+        // old overlay behaviour only where no local detail is
+        // newer than the incoming detail.
+        val localDetail = if (key == "zayn/provHealthDetail") merged
+            else store.readJsonMap("zayn/provHealthDetail")
         var count = 0
         val keys = incoming.keys()
         while (keys.hasNext()) {
             val k = keys.next()
+            if (key == "zayn/provHealthDetail") {
+                val incAt = incoming.optJSONObject(k)
+                    ?.optLong("updatedAtMs", 0L) ?: 0L
+                val localAt = merged.optJSONObject(k)
+                    ?.optLong("updatedAtMs", 0L) ?: 0L
+                if (localAt > incAt && localAt > 0L) continue
+            } else if (snapshotSavedAt > 0L) {
+                val localAt = localDetail.optJSONObject(k)
+                    ?.optLong("updatedAtMs", 0L) ?: 0L
+                if (localAt > snapshotSavedAt) continue
+            }
             merged.put(k, incoming.opt(k))
             count++
         }
-        store.writeJsonMap(key, merged)
+        if (count > 0) store.writeJsonMap(key, merged)
         return count
     }
 
@@ -12834,7 +13449,63 @@ class ZaynEngine(
     private fun customSitesSet(params: JSONObject): JSONObject {
         val sites = params.optJSONObject("sites")
             ?: return err("invalid_input", "Missing sites")
-        store.setCustomSites(sites)
+        // (F13) Validate shape, diff against current under the
+        // store lock-step: removed sites write tombstones (so a
+        // stale snapshot cannot resurrect them), added sites
+        // clear tombstones and stamp addedAt. Arbitrary JSON
+        // never replaces the map blindly.
+        val now = System.currentTimeMillis()
+        val clean = JSONObject()
+        val keys = sites.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val arr = sites.optJSONArray(k) ?: continue
+            val out = JSONArray()
+            val seen = HashSet<String>()
+            for (i in 0 until arr.length()) {
+                val site = arr.optJSONObject(i) ?: continue
+                val name = site.str("name", "").trim()
+                val url = site.str("url", "").trim()
+                if (name.isBlank() || url.isBlank()) continue
+                val row = JSONObject(site.toString())
+                if (row.optLong("addedAt", 0L) <= 0L) {
+                    row.put("addedAt", now)
+                }
+                if (seen.add(customSiteSig(k, row))) out.put(row)
+            }
+            clean.put(k, out)
+        }
+        val current = store.customSitesMap()
+        val tombstones = store.customSiteTombstones()
+        var tombChanged = false
+        fun sigsOf(map: JSONObject): Set<String> {
+            val out = HashSet<String>()
+            val ks = map.keys()
+            while (ks.hasNext()) {
+                val k = ks.next()
+                val arr = map.optJSONArray(k) ?: continue
+                for (i in 0 until arr.length()) {
+                    val site = arr.optJSONObject(i) ?: continue
+                    out.add(customSiteSig(k, site))
+                }
+            }
+            return out
+        }
+        val newSigs = sigsOf(clean)
+        for (sig in sigsOf(current)) {
+            if (sig !in newSigs) {
+                tombstones.put(sig, now)
+                tombChanged = true
+            }
+        }
+        for (sig in newSigs) {
+            if (tombstones.has(sig)) {
+                tombstones.remove(sig)
+                tombChanged = true
+            }
+        }
+        store.setCustomSites(clean)
+        if (tombChanged) store.writeCustomSiteTombstones(tombstones)
         return ok(JSONObject().put("sites", store.customSitesMap()))
     }
 
