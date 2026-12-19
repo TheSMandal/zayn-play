@@ -100,7 +100,7 @@ check('CNC app dns one client', cnc.includes('directClient()') && cnc.includes('
 // duplicate legs deduped (see speed-checks.js).
 check('CNC fallback one HTTP/2 client', cnc.includes('Protocol.HTTP_2') && !cnc.includes('systemClient') && !cnc.includes('smartClient'));
 check('CNC negative 20s', cnc.includes('NEGATIVE_MS = 20_000L'));
-check('CNC cheap lane 8', te.includes('cheapTitleSemaphore = Semaphore(8)'));
+check('CNC cheap lane 32', te.includes('cheapTitleSemaphore = Semaphore(32)'));
 check('CNC cheap failure falls to Details load', !hvm.includes('isCheapTitleCard(item)) return item') && !bvm.includes('isCheapTitleCard(item)) return item'));
 check('CNC browse viewport', bvm.includes('fun prioritizeVisibleTitles') && list.includes('prioritizeVisibleTitles(visibleBlank)'));
 
