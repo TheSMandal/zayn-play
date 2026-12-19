@@ -602,6 +602,18 @@ export async function sendOtpEmail(to, code, env) {
       return { ok: false, kind: "failed", detail };
     }
   }
+  if (res.status >= 500) {
+    // (v2.9.0 F17) One retry on a transient Gmail 5xx. The code
+    // is identical, so even if the first attempt secretly
+    // landed, the duplicate mail carries the same code.
+    try {
+      const retryRes = await sendOnce(tokenRes.token);
+      if (retryRes.status === 200 || retryRes.status === 201) {
+        return { ok: true };
+      }
+      res = retryRes;
+    } catch { /* keep the original 5xx classification below */ }
+  }
   if (res.status === 200 || res.status === 201) {
     // Gmail answers 200 with { "id": "<message id>", ... }.
     return { ok: true };
@@ -837,11 +849,45 @@ async function handleOtpRequest(request, env) {
       now, now, now, now, OTP_MAX_REQUESTS_PER_HOUR)
     .first();
   if (!claimed) {
-    return errorResponse(429, "rate_limited", "Too many code requests. Please try again later.");
+    // (v2.9.0 F17) Honest retry moment: the hour window's end,
+    // not a bare "try again later" the user must guess at.
+    const win = await env.DB.prepare(
+      "SELECT window_start FROM otp_codes WHERE email = ?",
+    ).bind(email).first();
+    const retryAfter = win && win.window_start
+      ? Math.max(1, win.window_start + 3600 - nowSeconds())
+      : 3600;
+    return new Response(
+      JSON.stringify({
+        error: "rate_limited",
+        message: "Too many code requests. Please try again later.",
+        retry_after: retryAfter,
+      }),
+      {
+        status: 429,
+        headers: {
+          "Content-Type": "application/json",
+          "Retry-After": String(retryAfter),
+        },
+      },
+    );
   }
 
   const mailResult = await sendOtpEmail(email, code, env);
   if (!mailResult.ok) {
+    // (v2.9.0 F17) A code that never reached the inbox must not
+    // burn one of the 5 hourly requests: refund this claim
+    // (guarded on the same code generation, so a newer request
+    // is never refunded by an older failure). The user can
+    // retry at once instead of being locked out by our outage.
+    try {
+      await env.DB.prepare(
+        `UPDATE otp_codes
+         SET request_count = CASE WHEN request_count > 0
+           THEN request_count - 1 ELSE 0 END
+         WHERE email = ? AND code_hash = ?`,
+      ).bind(email, codeHash).run();
+    } catch { /* refund is best-effort; the error below stands */ }
     // The code row stays usable for a retry; the client only learns the
     // email could not be sent — the code itself is never returned.
     if (mailResult.kind === "not_configured" || mailResult.kind === "invalid_grant") {
@@ -1058,6 +1104,9 @@ async function handleOtpVerify(request, env) {
 }
 
 // GET /sync — returns the user's stored snapshot VERBATIM (raw body text).
+// (v2.9.0 F1) Carries a strong ETag (SHA-256 of the stored text):
+// the client's conditional pull finally gets its 304, and the
+// same ETag is the If-Match precondition token for POST /sync.
 async function handleSyncGet(request, env) {
   const { session, response } = await requireAuth(request, env);
   if (!session) return response;
@@ -1069,15 +1118,38 @@ async function handleSyncGet(request, env) {
   if (!row) {
     return errorResponse(404, "no_backup", "No backup found for this user.");
   }
+  const etag = '"' + (await sha256Hex(row.snapshot)) + '"';
+  const ifNoneMatch = request.headers.get("If-None-Match") || "";
+  if (ifNoneMatch === etag || ifNoneMatch === "*") {
+    return new Response(null, {
+      status: 304,
+      headers: { ETag: etag, "Cache-Control": "no-store" },
+    });
+  }
   // Byte-for-byte return: the stored text is sent as-is, never re-parsed.
   return new Response(row.snapshot, {
     status: 200,
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ETag: etag,
+      "Cache-Control": "no-store",
+    },
   });
 }
 
 // POST /sync — stores the raw request body text VERBATIM. The JSON is NOT
-// parsed or re-serialised, so read-back is byte-equal (test requirement).
+// re-serialised, so read-back is byte-equal (test requirement). It IS
+// parsed once for validation + preconditions (v2.9.0 F1/F4):
+//  - an empty / non-object / format-less body is refused instead of
+//    overwriting the account snapshot with nothing;
+//  - If-Match: "<etag>" (the snapshot the client pulled before
+//    pushing) must still be current, else 412 sync_conflict with
+//    the current ETag — a stale device can no longer silently
+//    overwrite newer account state;
+//  - If-None-Match: * asserts no snapshot exists yet (first upload);
+//  - without a precondition, a snapshot whose savedAt is far older
+//    than the stored one is refused as stale (old clients must
+//    pull first instead of clobbering).
 async function handleSyncPost(request, env) {
   const { session, response } = await requireAuth(request, env);
   if (!session) return response;
@@ -1085,8 +1157,97 @@ async function handleSyncPost(request, env) {
   if (!snapshot) {
     return errorResponse(400, "empty_snapshot", "The sync snapshot body must not be empty.");
   }
-  if (new TextEncoder().encode(snapshot).length > MAX_SNAPSHOT_BYTES) {
-    return errorResponse(413, "snapshot_too_large", "The sync snapshot exceeds 1900 KB.");
+  const byteLen = new TextEncoder().encode(snapshot).length;
+  if (byteLen > MAX_SNAPSHOT_BYTES) {
+    return jsonResponse(413, {
+      error: "snapshot_too_large",
+      message: "The sync snapshot exceeds 1900 KB.",
+      size_bytes: byteLen,
+      limit_bytes: MAX_SNAPSHOT_BYTES,
+    });
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(snapshot);
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+      typeof parsed.format !== "string" ||
+      !parsed.format.startsWith("zaynplay-backup-") ||
+      !parsed.settings || typeof parsed.settings !== "object") {
+    return errorResponse(400, "invalid_snapshot",
+      "The sync snapshot is not a Zayn Play backup.");
+  }
+  const existing = await env.DB.prepare(
+    "SELECT snapshot FROM backups WHERE user_id = ?",
+  )
+    .bind(session.userId)
+    .first();
+  const currentEtag = existing
+    ? '"' + (await sha256Hex(existing.snapshot)) + '"'
+    : null;
+  const ifMatch = request.headers.get("If-Match") || "";
+  const ifNoneMatch = request.headers.get("If-None-Match") || "";
+  if (ifMatch && ifMatch !== currentEtag) {
+    return new Response(
+      JSON.stringify({
+        error: "sync_conflict",
+        message: "The account snapshot changed on another device. Pull first, then push.",
+        etag: currentEtag,
+      }),
+      {
+        status: 412,
+        headers: {
+          "Content-Type": "application/json",
+          ...(currentEtag ? { ETag: currentEtag } : {}),
+        },
+      },
+    );
+  }
+  if (ifNoneMatch === "*" && existing) {
+    return new Response(
+      JSON.stringify({
+        error: "sync_conflict",
+        message: "An account snapshot already exists. Pull first, then push.",
+        etag: currentEtag,
+      }),
+      {
+        status: 412,
+        headers: {
+          "Content-Type": "application/json",
+          ETag: currentEtag,
+        },
+      },
+    );
+  }
+  if (!ifMatch && existing) {
+    // No precondition: refuse a clearly stale snapshot (saved
+    // more than 5 minutes before the stored one). Clock skew
+    // inside that window still passes; a device that never
+    // pulled the newer state does not.
+    let currentSavedAt = 0;
+    try {
+      currentSavedAt = Number(JSON.parse(existing.snapshot).savedAt) || 0;
+    } catch { currentSavedAt = 0; }
+    const incomingSavedAt = Number(parsed.savedAt) || 0;
+    if (currentSavedAt > 0 && incomingSavedAt > 0 &&
+        incomingSavedAt < currentSavedAt - 5 * 60 * 1000) {
+      return new Response(
+        JSON.stringify({
+          error: "stale_snapshot",
+          message: "This snapshot is older than the account snapshot. Pull first, then push.",
+          etag: currentEtag,
+        }),
+        {
+          status: 409,
+          headers: {
+            "Content-Type": "application/json",
+            ETag: currentEtag,
+          },
+        },
+      );
+    }
   }
   const now = nowSeconds();
   await env.DB.prepare(
@@ -1095,7 +1256,14 @@ async function handleSyncPost(request, env) {
   )
     .bind(session.userId, snapshot, now)
     .run();
-  return jsonResponse(200, { ok: true, updated_at: now });
+  const etag = '"' + (await sha256Hex(snapshot)) + '"';
+  return new Response(
+    JSON.stringify({ ok: true, updated_at: now, etag }),
+    {
+      status: 200,
+      headers: { "Content-Type": "application/json", ETag: etag },
+    },
+  );
 }
 
 // GET /me — profile, including the public photo URL when a photo exists.
@@ -1785,6 +1953,19 @@ function detailSettings(settings) {
 // the path segment that names the repo (parent of repo.json),
 // never an invented provider/repo title. The real name replaces
 // it as soon as the user's app syncs.
+// (v2.9.0) Display form of a repo link: the original raw link,
+// reverse-derived from a jsDelivr identity spelling. Identity
+// matching keeps using repoIdentityNorm; only display changes.
+export function displayRepoUrl(rawUrl) {
+  const u = String(rawUrl || "").trim();
+  const m = u.match(
+    /^https:\/\/cdn\.jsdelivr\.net\/gh\/([^/]+)\/([^/@]+)@([^/]+)\/(.+)$/i);
+  if (m && !/\.json$/i.test(m[3])) {
+    return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}/${m[4]}`;
+  }
+  return u;
+}
+
 function repoDisplayName(url) {
   const clean = String(url || "").trim().replace(/\/+$/, "");
   const parts = clean.split("/").filter(Boolean);
@@ -2069,7 +2250,7 @@ export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
   if (Array.isArray(manifest)) {
     const providers = [];
     collect(manifest, providers, new Set());
-    return { name: "", description: "", providers };
+    return { name: "", description: "", iconUrl: "", providers };
   }
   const lists = detailArr(detailObj(manifest).pluginLists)
     .filter((v) => typeof v === "string" && v.trim())
@@ -2087,9 +2268,14 @@ export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
     if (Array.isArray(list)) collect(list, providers, seen);
     if (providers.length >= MANIFEST_MAX_PROVIDERS) break;
   }
+  const rawIcon = detailStr(detailObj(manifest).iconUrl, 500).trim();
   return {
     name: detailStr(detailObj(manifest).name, 200).trim(),
     description: detailStr(detailObj(manifest).description, 300).trim(),
+    // (v2.9.0) Manifest photo rides too (https only) so the
+    // admin card shows the real repo icon, never a placeholder
+    // tile for a repo whose manifest was fetched.
+    iconUrl: /^https:\/\//i.test(rawIcon) ? rawIcon : "",
     providers,
   };
 }
@@ -2136,14 +2322,16 @@ export async function injectManifestProviders(
     const existing = snapshotRepos.get(norm);
     const placeholderName = !existing ||
       !detailStr(existing.name, 200).trim() ||
-      detailStr(existing.name, 200).trim() === repoDisplayName(url);
+      detailStr(existing.name, 200).trim() === repoDisplayName(url) ||
+      !detailStr(existing.iconUrl, 500).trim();
     if (!needy.length && !placeholderName) continue;
     jobs.push((async () => {
       const manifest = await fetchRepoManifestProviders(url, fetchImpl);
       if (!manifest) return;
-      if (manifest.name || manifest.description) {
+      if (manifest.name || manifest.description || manifest.iconUrl) {
         info[norm] = {
           name: manifest.name, description: manifest.description,
+          iconUrl: manifest.iconUrl || "",
         };
       }
       for (const holder of needy) {
@@ -2385,6 +2573,9 @@ async function handleAdminUserDetail(request, env) {
       if (info.description && !detailStr(repo.description, 300).trim()) {
         repo.description = info.description;
       }
+      if (info.iconUrl && !detailStr(repo.iconUrl, 500).trim()) {
+        repo.iconUrl = info.iconUrl;
+      }
     }
   } catch (err) {
     // Detail must never fail because of the overlay, but never
@@ -2467,7 +2658,8 @@ async function handleAdminUserDetail(request, env) {
       return {
         id: repoIdsByUrl[detailStr(repo.url, 500)] || "",
         name: detailStr(repo.name, 200),
-        url: detailStr(repo.url, 500),
+        url: displayRepoUrl(detailStr(repo.url, 500)),
+        icon_url: detailStr(repo.iconUrl, 500),
         description: detailStr(repo.description, 300),
       };
     }).filter((r, i, arr) => (r.name || r.url) &&
@@ -3177,6 +3369,153 @@ if(token){ loadStats(); }
 }
 
 // ---------------------------------------------------------------------------
+// (v2.9.0) Public update-manifest mirror: GET /app/update.json
+//
+// The app reads update metadata from the GitHub release asset
+// update.json first (no REST API quota), then the atom feed,
+// then this mirror. The Worker fetches the same fixed release
+// asset server-side, validates the schema, keeps the last-good
+// copy in D1 (only ever replaced by an equal-or-newer
+// versionCode), and serves it with ETag/cache headers. Upstream
+// failure serves last-good; with no last-good it is an honest
+// 502 — never a fabricated "up to date". No auth: the manifest
+// is public release metadata, and the app re-validates it
+// strictly (package/tag/version/assets/pinned URLs/SHA-256)
+// before trusting a byte of it.
+// ---------------------------------------------------------------------------
+
+const UPDATE_MANIFEST_UPSTREAM =
+  "https://github.com/TheSMandal/zayn-play/releases/latest/download/update.json";
+const UPDATE_ASSET_ABIS =
+  ["arm64-v8a", "armeabi-v7a", "x86_64", "x86", "universal"];
+
+export function validateUpdateManifest(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  if (obj.schemaVersion !== 1) return null;
+  if (obj.packageName !== "app.netlify.zaynplay") return null;
+  const version = typeof obj.version === "string" ? obj.version : "";
+  const m = version.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return null;
+  if (obj.tag !== `v${version}`) return null;
+  const derived = Number(m[1]) * 1000 + Number(m[2]) * 100 + Number(m[3]);
+  if (!Number.isInteger(obj.versionCode) || obj.versionCode !== derived) {
+    return null;
+  }
+  if (typeof obj.changelog !== "string" || obj.changelog.length > 20000) {
+    return null;
+  }
+  if (!Array.isArray(obj.assets) ||
+      obj.assets.length !== UPDATE_ASSET_ABIS.length) return null;
+  const seen = new Set();
+  for (const asset of obj.assets) {
+    if (!asset || typeof asset !== "object") return null;
+    if (!UPDATE_ASSET_ABIS.includes(asset.abi) || seen.has(asset.abi)) {
+      return null;
+    }
+    seen.add(asset.abi);
+    const name = `ZaynPlay-${version}-${asset.abi}.apk`;
+    if (asset.name !== name) return null;
+    const url = "https://github.com/TheSMandal/zayn-play/releases/" +
+      `download/v${version}/${name}`;
+    if (asset.url !== url) return null;
+    if (!Number.isInteger(asset.size) || asset.size <= 0 ||
+        asset.size > 250 * 1024 * 1024) return null;
+    if (typeof asset.sha256 !== "string" ||
+        !/^[0-9a-fA-F]{64}$/.test(asset.sha256)) return null;
+  }
+  return obj;
+}
+
+async function sha256HexText(text) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function handleAppUpdateJson(request, env) {
+  let stored = null;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS update_manifest (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         version_code INTEGER NOT NULL,
+         body TEXT NOT NULL,
+         etag TEXT NOT NULL,
+         fetched_at INTEGER NOT NULL
+       )`).run();
+    stored = await env.DB.prepare(
+      "SELECT version_code, body, etag FROM update_manifest WHERE id = 1",
+    ).first();
+  } catch {
+    stored = null;
+  }
+
+  let fresh = null;
+  try {
+    const upstream = await fetch(UPDATE_MANIFEST_UPSTREAM, {
+      headers: {
+        "Accept": "application/json",
+        "User-Agent": "ZaynPlay-UpdateMirror/1",
+      },
+      redirect: "follow",
+    });
+    if (upstream.ok) {
+      const text = await upstream.text();
+      if (text.length <= 512 * 1024) {
+        const parsed = validateUpdateManifest(JSON.parse(text));
+        if (parsed) fresh = { body: text, versionCode: parsed.versionCode };
+      }
+    }
+  } catch {
+    fresh = null;
+  }
+
+  let serve = null;
+  if (fresh && (!stored || fresh.versionCode >= Number(stored.version_code))) {
+    const etag = `"${await sha256HexText(fresh.body)}"`;
+    serve = { body: fresh.body, etag };
+    try {
+      await env.DB.prepare(
+        `INSERT INTO update_manifest (id, version_code, body, etag, fetched_at)
+         VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           version_code = excluded.version_code,
+           body = excluded.body,
+           etag = excluded.etag,
+           fetched_at = excluded.fetched_at
+         WHERE excluded.version_code >= update_manifest.version_code`,
+      ).bind(
+        fresh.versionCode, fresh.body, etag,
+        Math.floor(Date.now() / 1000),
+      ).run();
+    } catch {
+      // Serving the validated fresh copy stands even if the
+      // last-good write failed.
+    }
+  } else if (stored && typeof stored.body === "string" && stored.body) {
+    // Upstream failed or answered older than last-good
+    // (anti-rollback): serve last-good.
+    serve = { body: stored.body, etag: stored.etag || `"${await sha256HexText(stored.body)}"` };
+  }
+
+  if (!serve) {
+    return errorResponse(502, "update_manifest_unavailable",
+      "Update info is temporarily unavailable.");
+  }
+  const ifNoneMatch = request.headers.get("If-None-Match") || "";
+  const headers = {
+    "Content-Type": "application/json",
+    "ETag": serve.etag,
+    "Cache-Control": "public, max-age=300",
+  };
+  if (ifNoneMatch && ifNoneMatch === serve.etag) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(serve.body, { status: 200, headers });
+}
+
+// ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
 
@@ -3189,6 +3528,10 @@ export default {
 
       if (method === "GET" && path === "/") {
         return jsonResponse(200, { ok: true, service: "zayn-play-api" });
+      }
+      // (v2.9.0) Public update-manifest mirror (no auth).
+      if (method === "GET" && path === "/app/update.json") {
+        return await handleAppUpdateJson(request, env);
       }
       // NOTE: `return await` (not bare `return`) on every handler — a bare
       // return of a rejected promise escapes this try/catch in an async
