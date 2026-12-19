@@ -727,6 +727,23 @@ class ZaynUpdater(
         expectedApkSha256: String? = null,
     ): JSONObject {
         if (url.isBlank()) return JSONObject().put("started", false)
+        // (security/play-protect-audit) The update APK may only come
+        // from this project's official GitHub release assets over
+        // HTTPS. The SHA-256 + signing-certificate verification
+        // below already rejects wrong bytes; this allowlist stops
+        // the download leg itself from ever fetching an APK from
+        // anywhere else, even if a stored record was tampered with.
+        val updateUri = try { Uri.parse(url) } catch (e: Exception) { null }
+        val updateHost = updateUri?.host?.lowercase()
+        if (updateUri?.scheme?.lowercase() != "https" ||
+            (updateHost != "github.com" &&
+                updateHost != "objects.githubusercontent.com" &&
+                updateHost != "release-assets.githubusercontent.com")
+        ) {
+            EngineLogger.log("updater", "refused update URL outside official GitHub release hosts")
+            return JSONObject().put("started", false)
+                .put("error", "verification_failed:insecure_url")
+        }
         if (!ensureInstallPermission()) {
             return JSONObject().put("started", false).put("error", "install_permission")
         }
@@ -758,6 +775,14 @@ class ZaynUpdater(
         // The checkUpdate gate above normally prevents such a record
         // from existing; this is the enforcement point for
         // direct/legacy callers.
+        // (security/play-protect-audit) Fail closed for APK assets
+        // too: with neither the asset digest nor the APK hash there
+        // is no hash check at all, so refuse instead of relying on
+        // the certificate check alone.
+        if (!isZip && expSha == null && expApkSha == null) {
+            EngineLogger.log("updater", "APK download refused: no SHA-256 in release metadata")
+            return JSONObject().put("started", false).put("error", "missing_apk_hash")
+        }
         if (isZip && expApkSha == null) {
             EngineLogger.log("updater", "ZIP download refused: no APK SHA-256 in release body")
             return JSONObject().put("started", false).put("error", "missing_zip_hash")
@@ -880,7 +905,10 @@ class ZaynUpdater(
                 val apkErr = verifyApk(
                     apkFile,
                     expectedSize = expSize,
-                    expectedSha256 = expSha,
+                    // Asset digest, else the APK hash line: one of
+                    // the two is guaranteed present by the
+                    // fail-closed check above.
+                    expectedSha256 = expSha ?: expApkSha,
                     expectedVersionCode = expVc,
                     requireNewer = true,
                 )
