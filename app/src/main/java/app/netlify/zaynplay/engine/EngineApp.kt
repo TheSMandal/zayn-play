@@ -86,6 +86,8 @@ object EngineApp {
         private set
 
     fun dnsStringToInt(dns: String): Int = when (dns) {
+        // (v2.8.9) 9 = Smart DNS Automatic (per-host).
+        "automatic" -> 9
         "google" -> 1
         "cloudflare" -> 2
         "adguard" -> 4
