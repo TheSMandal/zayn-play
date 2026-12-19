@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -143,8 +144,23 @@ object RepositoryManager {
      * SAME repo whether or not fetching goes through jsDelivr — the old
      * proxy gate let the same repo mint two ids on a default install). */
     fun convertRawGitUrl(url: String): String {
-        if (!EngineApp.jsdelivrProxy) return url
-        return convertRawGitUrlAlways(url)
+        if (EngineApp.jsdelivrProxy) return convertRawGitUrlAlways(url)
+        // Stored repo URLs are the jsDelivr IDENTITY form; with
+        // the proxy OFF the fetch must go back to raw GitHub,
+        // otherwise the toggle never actually turns off for
+        // the manifest/plugin-list leg.
+        val prefix = "https://cdn.jsdelivr.net/gh/"
+        if (!url.startsWith(prefix)) return url
+        val rest = url.removePrefix(prefix)
+        val parts = rest.split("/", limit = 3)
+        if (parts.size < 2) return url
+        val repoBranch = parts[1]
+        val at = repoBranch.indexOf('@')
+        if (at <= 0) return url
+        val repo = repoBranch.substring(0, at)
+        val branch = repoBranch.substring(at + 1)
+        val path = if (parts.size == 3) "/${parts[2]}" else ""
+        return "https://raw.githubusercontent.com/${parts[0]}/$repo/$branch$path"
     }
 
     /** Identity form of convertRawGitUrl: raw -> jsDelivr regardless of
@@ -212,7 +228,7 @@ object RepositoryManager {
     }
 
     suspend fun parseRepoUrl(url: String): String? {
-        var input = url.trim()
+        var input = url.trim().trim('\uFEFF', '\u200B', '\u200C', '\u200D')
         // The cs.repo / cloudstreamrepo payload lives IN the query
         // string, which canonicalisation strips — so this branch is
         // extracted from the raw input first. Every other branch below
@@ -232,8 +248,26 @@ object RepositoryManager {
                 // normalization as a plain paste, so
                 // cloudstreamrepo://github.com/owner/repo and
                 // cs.repo/?raw.githubusercontent.com/... work.
-                return canonicalRepoUrl(normalizeRepoInputUrl(inner))
+                return validatedRepoUrl(canonicalRepoUrl(normalizeRepoInputUrl(inner)))
             }
+        }
+        // A pasted redirector link is the same identity as its bare
+        // shortcode. Resolve it instead of storing cutt.ly/py.md as a
+        // second repo identity for the same manifest.
+        val redirector = Regex(
+            "(?i)^https?://(?:www\\.)?(cutt\\.ly|py\\.md)/([A-Za-z0-9_-]+)/?$"
+        ).find(input)
+        if (redirector != null) {
+            val code = redirector.groupValues[2]
+            input = if (redirector.groupValues[1].equals("py.md", true)) "!$code" else code
+        }
+        // Keyboards can insert a space inside an unknown shortcode.
+        // Shortcodes themselves never contain whitespace, so only a
+        // whitespace-stripped value that is exactly shortcode-shaped
+        // takes this path; URLs are untouched.
+        val compact = input.filterNot { it.isWhitespace() }
+        if (compact != input && compact.matches("^[a-zA-Z0-9!_-]+$".toRegex())) {
+            input = compact
         }
         // (repo-fix-2 §9) Canonicalise BEFORE branching: scheme/host
         // case, trailing slashes, query/fragment and default ports are
@@ -253,49 +287,197 @@ object RepositoryManager {
             throw RepoUrlException("repo_url_malformed", "That raw link has no branch — use the full Raw link including the branch")
         }
         return if (fixedUrl.contains("^https?://".toRegex())) {
-            fixedUrl
+            validatedRepoUrl(fixedUrl)
         } else if (fixedUrl.matches("^[a-zA-Z0-9!_-]+$".toRegex())) {
-            // (repo-fix-3 A8) The shortcode leg distinguishes "the
-            // redirector did not answer" from "unknown shortcode": a
-            // transport failure on the redirector GET (timeout / DNS /
-            // TLS — all IOExceptions) throws RepoUrlException
-            // ("shortcode_unreachable") so repoAdd reports it verbatim
-            // instead of collapsing it to repo_not_found; a redirector
-            // answer with no (or an invalid) Location still returns
-            // null -> repo_not_found. The old safeAsync swallowed
-            // EVERY throw — including coroutine cancellation — to null.
-            // repo_url_not_raw / repo_url_malformed above are untouched.
-            val isPy = fixedUrl.startsWith("!")
-            val shortUrl = if (isPy) "https://py.md/${fixedUrl.removePrefix("!")}" else "https://cutt.ly/$fixedUrl"
+            resolveShortcode(fixedUrl)
+        } else null
+    }
+
+    /** Manifest identity must be fetchable over HTTPS. Known public
+     * hosts are upgraded from http; any other http manifest is
+     * rejected accurately instead of being stored as a dead repo. */
+    private fun validatedRepoUrl(url: String): String {
+        if (!url.startsWith("http://", ignoreCase = true)) return url
+        val host = url.substringAfter("://").substringBefore("/").lowercase()
+        if (host in setOf(
+                "github.com", "www.github.com", "raw.githubusercontent.com",
+                "cdn.jsdelivr.net", "cutt.ly", "www.cutt.ly", "py.md", "www.py.md",
+            )
+        ) {
+            return "https://" + url.substringAfter("://")
+        }
+        throw RepoUrlException(
+            "repo_url_not_https",
+            "That repository link is not HTTPS — use the secure Raw link"
+        )
+    }
+
+    private data class ShortcodeAttempt(
+        val location: String?,
+        val status: Int?,
+        val transportFailed: Boolean,
+    )
+
+    /** Exact code first, so a legitimate mixed-case alias always
+     * wins. Cutt.ly aliases are case-sensitive (live-verified:
+     * zaynplay -> 301, Zaynplay/ZaynPlay/ZAYNPLAY -> 404), while a
+     * phone keyboard can capitalise the first letter. Only after a
+     * definitive not-found do we try first-letter-lowercase, then
+     * all-lowercase. */
+    private fun shortcodeCandidates(code: String): List<String> {
+        val body = code.removePrefix("!")
+        val prefix = if (code.startsWith("!")) "!" else ""
+        val firstLower = if (body.isEmpty()) body else
+            body.first().lowercaseChar() + body.drop(1)
+        return listOf(code, prefix + firstLower, prefix + body.lowercase())
+            .distinct()
+    }
+
+    // Worst case 6+5 + 4+5 + 4+5 = 29 s, inside the engine's
+    // 35 s repo-add cap, so a case rescue is never cut off.
+    private suspend fun resolveShortcode(code: String): String? {
+        val candidates = shortcodeCandidates(code)
+        for ((index, candidate) in candidates.withIndex()) {
+            val isPy = candidate.startsWith("!")
+            val bare = candidate.removePrefix("!")
+            val shortUrl = if (isPy) "https://py.md/$bare" else "https://cutt.ly/$bare"
             val invalidPrefix = if (isPy) "https://py.md/404" else "https://cutt.ly/404"
             val homeUrl = if (isPy) "https://py.md" else "https://cutt.ly"
-            // (v2.8.6 repo-add fix) One GET with no call timeout
-            // used to decide the whole add: a single slow or
-            // dropped redirector answer failed a valid shortcode
-            // with "try again" (owner report). Retry once on a
-            // transport failure or a missing Location, 15 s per
-            // attempt; repoAdd's cap (35 s) covers both attempts.
-            var location: String? = null
-            var lastIo: java.io.IOException? = null
-            for (attempt in 1..2) {
+
+            fun usableLocation(raw: String?): String? {
+                if (raw.isNullOrBlank()) return null
+                val absolute = try {
+                    java.net.URI(shortUrl).resolve(raw.trim()).toString()
+                } catch (_: Exception) {
+                    return null
+                }
+                if (absolute.startsWith(invalidPrefix) ||
+                    absolute.removeSuffix("/") == homeUrl
+                ) return null
+                return validatedRepoUrl(
+                    canonicalRepoUrl(normalizeRepoInputUrl(absolute))
+                )
+            }
+
+            val primary = shortcodeAttempt(shortUrl, fallbackClient = false,
+                timeoutSeconds = if (index == 0) 6 else 4)
+            usableLocation(primary.location)?.let {
+                EngineLogger.log(
+                    "repo",
+                    "shortcode resolved status=${primary.status} " +
+                        "caseFallback=${index > 0} fallbackClient=false"
+                )
+                return it
+            }
+            if (primary.status == 404 || primary.status == 410 ||
+                primary.location?.startsWith(invalidPrefix) == true ||
+                primary.location?.removeSuffix("/") == homeUrl
+            ) {
+                EngineLogger.log(
+                    "repo",
+                    "shortcode not found status=${primary.status} " +
+                        "caseFallback=${index > 0}"
+                )
+                continue
+            }
+
+            // Transport failure, challenge/rate-limit/5xx, or a
+            // redirect answer with no Location is NOT proof that the
+            // code is unknown. One plain-client retry bypasses the
+            // selected DoH and CloudflareKiller for this public
+            // redirector only; TLS still authenticates the host and
+            // the final manifest still uses the normal client/DNS.
+            val fallback = shortcodeAttempt(shortUrl, fallbackClient = true,
+                timeoutSeconds = 5)
+            usableLocation(fallback.location)?.let {
+                EngineLogger.log(
+                    "repo",
+                    "shortcode resolved status=${fallback.status} " +
+                        "caseFallback=${index > 0} fallbackClient=true"
+                )
+                return it
+            }
+            if (fallback.status == 404 || fallback.status == 410 ||
+                fallback.location?.startsWith(invalidPrefix) == true ||
+                fallback.location?.removeSuffix("/") == homeUrl
+            ) continue
+            EngineLogger.log(
+                "repo",
+                "shortcode unreachable primaryStatus=${primary.status} " +
+                    "primaryTransport=${primary.transportFailed} " +
+                    "fallbackStatus=${fallback.status} " +
+                    "fallbackTransport=${fallback.transportFailed}"
+            )
+            throw RepoUrlException(
+                "shortcode_unreachable",
+                "The shortcode service did not answer — check your connection and try again"
+            )
+        }
+        return null
+    }
+
+    private suspend fun shortcodeAttempt(
+        shortUrl: String,
+        fallbackClient: Boolean,
+        timeoutSeconds: Long,
+    ): ShortcodeAttempt {
+        return try {
+            if (!fallbackClient) {
+                val response = app.get(
+                    shortUrl,
+                    headers = mapOf(
+                        "Accept" to "text/html,application/xhtml+xml"
+                    ),
+                    allowRedirects = false,
+                    timeout = timeoutSeconds,
+                )
                 try {
-                    val response = app.get(
-                        shortUrl, allowRedirects = false, timeout = 15
+                    ShortcodeAttempt(
+                        location = response.headers["Location"],
+                        status = response.code,
+                        transportFailed = false,
                     )
-                    location = response.headers["Location"]
-                    if (location != null) break
-                } catch (e: java.io.IOException) {
-                    logError(e)
-                    lastIo = e
+                } finally {
+                    try { response.okhttpResponse.close() } catch (_: Exception) { }
+                }
+            } else {
+                withContext(Dispatchers.IO) {
+                    val client = app.baseClient.newBuilder().apply {
+                        interceptors().clear()
+                        networkInterceptors().clear()
+                        dns(okhttp3.Dns.SYSTEM)
+                        followRedirects(false)
+                        followSslRedirects(false)
+                        cache(null)
+                        callTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                        connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                        readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                        writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                    }.build()
+                    val request = okhttp3.Request.Builder()
+                        .url(shortUrl)
+                        .header("Accept", "text/html,application/xhtml+xml")
+                        .header(
+                            "User-Agent",
+                            com.lagradost.cloudstream3.USER_AGENT
+                        )
+                        .get()
+                        .build()
+                    client.newCall(request).execute().use { response ->
+                        ShortcodeAttempt(
+                            location = response.header("Location"),
+                            status = response.code,
+                            transportFailed = false,
+                        )
+                    }
                 }
             }
-            if (location == null && lastIo != null) {
-                throw RepoUrlException("shortcode_unreachable", "The shortcode service did not answer — check your connection and try again")
-            }
-            val url = location
-            if (url == null || url.startsWith(invalidPrefix) || url.removeSuffix("/") == homeUrl) null
-            else canonicalRepoUrl(normalizeRepoInputUrl(url))
-        } else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.io.IOException) {
+            logError(e)
+            ShortcodeAttempt(null, null, transportFailed = true)
+        }
     }
 
     /** True for a jsDelivr URL whose @-segment is a filename, not a
@@ -469,7 +651,7 @@ object RepositoryManager {
      * read timeout would have let it through; the live repo's
      * plugins.json is 9,953 B (~6 s at the screenshot's 1.7 KB/s),
      * so it is unaffected. */
-    private suspend fun fetchText(url: String): String {
+    private suspend fun fetchText(url: String, forceNetwork: Boolean = false): String {
         // (security/play-protect-audit) A repo manifest decides which
         // plugin code this app downloads and runs, so it must arrive
         // over HTTPS. A plain-http repo URL is refused, not fetched:
@@ -480,7 +662,21 @@ object RepositoryManager {
             throw RepoLoadException(RepoLoadError.NETWORK)
         }
         val response = try {
-            app.get(fetchUrl, cacheTime = 15, cacheUnit = TimeUnit.MINUTES, timeout = 30)
+            if (forceNetwork) {
+                // (plugin-auto round) A forced manifest refresh
+                // (manual / auto plugin-update check) must bypass
+                // the HTTP cache too, not only the 15-min repo
+                // cache: a just-published plugin update was
+                // invisible until the cached manifest aged out.
+                app.custom(
+                    "GET",
+                    fetchUrl,
+                    timeout = 30,
+                    cacheControlOverride = okhttp3.CacheControl.FORCE_NETWORK,
+                )
+            } else {
+                app.get(fetchUrl, cacheTime = 15, cacheUnit = TimeUnit.MINUTES, timeout = 30)
+            }
         } catch (e: java.io.IOException) {
             throw RepoLoadException(RepoLoadError.NETWORK, cause = e)
         }
@@ -506,7 +702,7 @@ object RepositoryManager {
 
     private suspend fun fetchRepository(url: String, forceRefresh: Boolean): Repository {
         if (!forceRefresh) cachedRepo(url)?.let { return it.repo }
-        val text = fetchText(url)
+        val text = fetchText(url, forceNetwork = forceRefresh)
         // kotlinx first (fields now have defaults, v0.2.1-d), Jackson fallback.
         val repo = try {
             AppUtils.parseJson<Repository>(text)
@@ -525,8 +721,11 @@ object RepositoryManager {
         return repo
     }
 
-    private suspend fun parsePlugins(pluginUrls: String): List<SitePlugin> {
-        val text = fetchText(pluginUrls)
+    private suspend fun parsePlugins(
+        pluginUrls: String,
+        forceNetwork: Boolean = false,
+    ): List<SitePlugin> {
+        val text = fetchText(pluginUrls, forceNetwork)
         // (v0.2.1-c) Decode element-by-element: one bad plugin entry used
         // to throw and emptyList() the WHOLE repo. Bad entries are skipped,
         // good ones kept. A non-empty list with zero decodable entries is a
@@ -632,7 +831,7 @@ object RepositoryManager {
             // updated — a deleted repo is never resurrected here.
             syncStoredRepoMetadata(repositoryData.url, repo)
             val list = repo.pluginLists.amap { url ->
-                parsePlugins(url).map {
+                parsePlugins(url, forceNetwork = forceRefresh).map {
                     PluginWrapper(repo, repositoryData, it)
                 }
             }.flatten()
