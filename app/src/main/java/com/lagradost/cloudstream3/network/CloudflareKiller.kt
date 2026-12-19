@@ -151,13 +151,22 @@ class CloudflareKiller : Interceptor {
         // front of it closed/discarded the responses its solver
         // reads and blocked legs in WebView solves, same proven
         // mechanism as the CNC mirror hosts above. Pass its
-        // proven host through untouched in every phase. Other
-        // own-solver family members (CineVood, MovieLinkBD,
-        // Nepu, AnimeWorldIndia, Multimovies) have no hostname
-        // proven in this codebase, so none is invented here.
+        // proven host through untouched in every phase.
+        // (repo-fix round) MovieLinkBD hostname family now
+        // proven from its plugin dex + live checks
+        // (movielinkbd.com landing, rotating *.movielinkbd.*
+        // catalogue, own Turnstile/human-verify solver): the
+        // base killer double-solved its challenge (25 s WebView
+        // solve, global lock) in front of the plugin's own
+        // verify — "keeps loading, never loads". Pass the
+        // proven family through untouched, same as mlsbd.co.
+        // Other own-solver members still have no proven
+        // hostname, so none is invented for them.
         if (reqHost == "net89.cc" || reqHost.endsWith(".net89.cc") ||
             reqHost == "imgcdn.kim" || reqHost.endsWith(".imgcdn.kim") ||
-            reqHost == "mlsbd.co" || reqHost.endsWith(".mlsbd.co")
+            reqHost == "mlsbd.co" || reqHost.endsWith(".mlsbd.co") ||
+            reqHost.startsWith("movielinkbd.") ||
+            reqHost.contains(".movielinkbd.")
         ) {
             return@runBlocking chain.proceed(request)
         }
