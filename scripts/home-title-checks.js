@@ -37,7 +37,7 @@ check('details retry clears attempts', bvm.includes('fun retryDetails()') && bvm
 const pm = read('app/src/main/java/com/lagradost/cloudstream3/plugins/PluginManager.kt');
 const repo = read('app/src/main/java/app/netlify/zaynplay/engine/APIRepository.kt');
 const ze = read('app/src/main/java/app/netlify/zaynplay/engine/ZaynEngine.kt');
-check('movielinkbd activity context allowlist', pm.includes('"MLSBDProvider", "MovieLinkBDProvider"'));
+check('movielinkbd activity context allowlist', pm.includes('"movielinkbd"'));
 check('own-solver cap scoped by name', repo.includes('OWN_SOLVER_NAMES = setOf("MovieLinkBD", "MLSBD")'));
 check('other providers keep 30/35 caps', repo.includes('LOAD_CAP_MS = 35_000L') && repo.includes('MAIN_PAGE_CAP_MS = 30_000L'));
 check('dispatch caps scoped', ze.includes('OWN_SOLVER_NAMES) 165_000 else 45_000'));
