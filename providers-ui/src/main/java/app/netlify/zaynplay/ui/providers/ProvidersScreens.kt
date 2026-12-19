@@ -755,5 +755,12 @@ fun testChipsText(res: ProviderTestResult, bn: Boolean): String {
     val content = if (res.content) "✓ ${ProvidersStrings.chipContent(bn)}" else "✗ ${ProvidersStrings.chipContent(bn)}"
     val video = if (res.video) "✓ ${ProvidersStrings.chipVideo(bn)}" else "✗ ${ProvidersStrings.chipVideo(bn)}"
     val reason = if (res.passed) "" else ProvidersStrings.testReasonText(res.error ?: res.detail)
-    return "$load  $content  $video$reason"
+    // (v2.8.9) Verdict + stage + detail, same chip line style.
+    val verdict = res.verdict.takeIf { it.isNotBlank() }
+        ?.let { "  $it" } ?: ""
+    val stage = res.stage.takeIf { it.isNotBlank() && it != "done" }
+        ?.let { " ($it)" } ?: ""
+    val detail = res.detail?.takeIf { it.isNotBlank() && !res.passed }
+        ?.let { " — $it" } ?: ""
+    return "$load  $content  $video$verdict$stage$reason$detail"
 }
