@@ -6126,16 +6126,27 @@ class ZaynEngine(
                 else if (started.contains(key)) "timed_out" else "not_attempted"
             reason == "error" || reason == "timed_out" || reason == "not_attempted" || reason == "unresolved"
         }
+        // (engineering audit) When results are already in hand, do
+        // not re-hit providers that just consumed the full first
+        // pass (timed_out) and cap the retry wait: finished results
+        // must not be held hostage by hanging providers.
+        val hasResults = byKey.values.any { it.second != null }
+        val effectiveRetryKeys = if (hasResults) {
+            retryKeys.filter { (repoId, name) ->
+                val done = byKey["$repoId|$name"]
+                done != null && done.third != "timed_out"
+            }
+        } else retryKeys
         // (v2.1.29 E-25) Overall budget: first pass + retry fit ~145 s.
-        val retryBudgetMs = (145_000L - searchMs()).coerceIn(0L, 60_000L)
-        if (retryKeys.isNotEmpty() && retryBudgetMs > 5_000) {
-            EngineLogger.log("bridge", "search fan-out retrying ${retryKeys.size} providers")
+        val retryBudgetMs = (145_000L - searchMs()).coerceIn(0L, if (hasResults) 20_000L else 60_000L)
+        if (effectiveRetryKeys.isNotEmpty() && retryBudgetMs > 5_000) {
+            EngineLogger.log("bridge", "search fan-out retrying ${effectiveRetryKeys.size} providers")
             var retryDeferreds: List<Deferred<Triple<String, Pair<SearchResponseList, String>?, String?>>> = emptyList()
             try {
                 withTimeout(retryBudgetMs) {
                     coroutineScope {
                         val sem = Semaphore(8)
-                        val jobs = retryKeys.map { (repoId, name) ->
+                        val jobs = effectiveRetryKeys.map { (repoId, name) ->
                             async<Triple<String, Pair<SearchResponseList, String>?, String?>> { searchOne(repoId, name, sem, started) }
                         }
                         retryDeferreds = jobs
@@ -8600,7 +8611,7 @@ class ZaynEngine(
         // before play, and mirrors past 8 rank by score/arrival
         // and are still probed in the retry walk. A single
         // candidate needs no measurement.
-        val top = scored.sortedByDescending { it.second.first }.take(8).map { it.first }
+        val top = scored.sortedByDescending { it.second.first }.take(5).map { it.first } // (engineering audit) dispatcher caps 5/host; 8 queued inside their own timeout
         val ttfb = if (mirror || !measureSpeed || top.size <= 1) emptyMap() else measureTtfb(top)
         val ranked = scored.map { (link, scoreAudio) ->
             RankedLink(link, scoreAudio.first, ttfb[link], scoreAudio.second)
