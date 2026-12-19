@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- (security/play-protect-audit) Explicit form of the targetSdk 34
+     defaults: no cleartext traffic anywhere, and only system CA
+     anchors are trusted (user-installed CAs are not). Declaring it
+     changes no behaviour; it makes the policy auditable in the APK. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
