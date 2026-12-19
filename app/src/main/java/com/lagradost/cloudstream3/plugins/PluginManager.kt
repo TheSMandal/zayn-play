@@ -49,6 +49,8 @@ import com.lagradost.cloudstream3.utils.txt
 import dalvik.system.InMemoryDexClassLoader
 import dalvik.system.PathClassLoader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -648,8 +650,12 @@ object PluginManager {
     suspend fun ___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(context: Context) {
         assertNonRecursiveCallstack()
 
-        // Load all plugins as fast as possible!
+        // Load plugins fast, but cap concurrency: each load holds
+        // whole dex bytes in RAM; unbounded parallel load spikes
+        // memory/CPU at boot and starves the first feed.
+        val loadGate = Semaphore(4)
         (getPluginsOnline()).toList().amap { pluginData ->
+          loadGate.withPermit {
             withPluginFileLock(File(pluginData.filePath)) {
                 loadPlugin(
                     context,
@@ -657,6 +663,7 @@ object PluginManager {
                     pluginData
                 )
             }
+          }
         }
         loadedOnlinePlugins = true
         // (v2.6.2) Batch done: deferred registration fires
