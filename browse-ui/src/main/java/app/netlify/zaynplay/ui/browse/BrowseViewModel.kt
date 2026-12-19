@@ -2024,6 +2024,15 @@ class BrowseViewModel(
         }
     }
 
+    /** (v2.9.5) Player exit restores the exact stack captured when
+     * playback started, without re-entering/reloading its top page.
+     * This prevents a stale Search root that changed underneath the
+     * player from becoming the Back destination. */
+    fun restorePlayerReturnStack(stack: List<BrowseDestination>) {
+        if (stack.isEmpty() || _uiState.value.backStack == stack) return
+        _uiState.update { it.copy(backStack = stack.takeLast(MAX_BACK_STACK)) }
+    }
+
     /** Pops one step; returns false when already at the root (caller exits). */
     fun popBack(): Boolean {
         val stack = _uiState.value.backStack
