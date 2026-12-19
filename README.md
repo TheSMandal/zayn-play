@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.9.0-00C2A8.svg" alt="Version 2.9.0" />
+  <img src="https://img.shields.io/badge/version-2.9.1-00C2A8.svg" alt="Version 2.9.1" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,18 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.9.1
+
+- Titles now load reliably under posters on Home, browse,
+  search and related-content sections, including providers
+  that send posters before their titles.
+- If the quick title lookup does not answer, the app now
+  automatically uses the same full details route that opens
+  when you tap a title, so names no longer stay blank.
+- Saved titles are kept reliably on the device and shown
+  again instantly when you return.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.9.0
 
 - Update checks are far more reliable: the app now reads a
@@ -137,24 +149,3 @@ official website, and check the hash matches the release notes.
   pass/partial/fail results.
 - New Automatic DNS option in Settings, plus instant
   loading and stability improvements throughout.
-
-## What's new in v2.8.8
-
-- Much faster, instant loading everywhere: Home content,
-  posters and titles, provider switching, Details, server
-  search and the Download options all appear sooner.
-- Posters and titles now load together reliably on every
-  provider, including multi-provider packs and their
-  sub-providers, without waiting or scrolling away.
-- Providers and sub-providers update automatically in the
-  background when you are not watching, so fixes arrive
-  without manual updates; your ON/OFF choices are kept.
-- Adding a repository by shortcode or link is faster and
-  more reliable, with clearer messages if something is wrong.
-- MovieLinkBD loading verified and improved.
-- Theme: Dark and Light modes polished; the app can follow
-  your phone's automatic Dark/Light setting.
-- Downloads are more reliable: interrupted downloads resume
-  safely, and sign-in with email code is more dependable.
-- Smaller, lighter app with the same design and features,
-  plus stability and bug fixes throughout.
