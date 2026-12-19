@@ -239,9 +239,17 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         ) {
             ProvidersPrimaryButton(
                 pal,
+                if (state.refreshChecking) ProvidersStrings.refreshing(bn)
+                else ProvidersStrings.refresh(bn),
+                enabled = !state.refreshChecking && !state.updateChecking && state.repos.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+                tileColors = ZaynTiles.update,
+            ) { vm.runRepoRefresh() }
+            ProvidersPrimaryButton(
+                pal,
                 if (state.updateChecking) ProvidersStrings.updating(bn)
                 else ProvidersStrings.update(bn),
-                enabled = !state.updateChecking && state.repos.isNotEmpty(),
+                enabled = !state.updateChecking && !state.refreshChecking && state.repos.isNotEmpty(),
                 modifier = Modifier.weight(1f),
                 tileColors = ZaynTiles.update,
             ) { vm.runPluginUpdateCheck() }
@@ -567,15 +575,28 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
         } else {
             // (v2.9.4) Visible Refresh inside the repo too.
             item(key = "refresh") {
-                ProvidersPrimaryButton(
-                    pal,
-                    if (state.updateChecking) ProvidersStrings.updating(bn)
-                    else ProvidersStrings.update(bn),
-                    enabled = !state.updateChecking,
+                Row(
                     modifier = Modifier.fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 4.dp),
-                    tileColors = ZaynTiles.update,
-                ) { vm.runPluginUpdateCheck() }
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ProvidersPrimaryButton(
+                        pal,
+                        if (state.refreshChecking) ProvidersStrings.refreshing(bn)
+                        else ProvidersStrings.refresh(bn),
+                        enabled = !state.refreshChecking && !state.updateChecking,
+                        modifier = Modifier.weight(1f),
+                        tileColors = ZaynTiles.update,
+                    ) { vm.runRepoRefresh() }
+                    ProvidersPrimaryButton(
+                        pal,
+                        if (state.updateChecking) ProvidersStrings.updating(bn)
+                        else ProvidersStrings.update(bn),
+                        enabled = !state.updateChecking && !state.refreshChecking,
+                        modifier = Modifier.weight(1f),
+                        tileColors = ZaynTiles.update,
+                    ) { vm.runPluginUpdateCheck() }
+                }
             }
             // All providers ON / OFF — whole repo, any filter.
             item(key = "all-toggle") {
