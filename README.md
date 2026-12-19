@@ -108,6 +108,11 @@ official website, and check the hash matches the release notes.
 - Fixed pages suddenly jumping to Search while
   scrolling: a background account sync now refreshes
   data in place and never changes the page you are on.
+- Providers Refresh and Update are now clearly
+  separate: Refresh reloads the provider list (new
+  providers appear, removed ones disappear), Update
+  downloads newer versions of your ON plugins. Each
+  has its own colour, progress and result.
 - Stability and bug fixes throughout.
 
 ## What's new in v2.9.5
