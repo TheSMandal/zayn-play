@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.browse
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -458,7 +460,7 @@ fun GenreChip(pal: BrowsePalette, text: String, quality: Boolean = false, onClic
             }
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = text, color = pal.ink,
+                text = ZaynI18n.t(text), color = pal.ink,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -919,7 +921,7 @@ fun ListFooter(
             TextButton(onClick = onLoadMore, modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(999.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(999.dp))) {
                 ZaynGlyphIcon(ZaynGlyph.UPDATE, ZaynTiles.update.first, size = 19.dp)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "Retry", color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(text = ZaynI18n.t("Retry"), color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
             return
         }
