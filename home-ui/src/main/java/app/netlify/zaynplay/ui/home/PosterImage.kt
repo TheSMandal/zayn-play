@@ -1371,7 +1371,7 @@ fun PosterImage(
     // the main thread during composition. Cache per URL+size.
     val current = remember(rawBitmap, centerIconContent, url, targetMaxPx) {
         if (rawBitmap != null && centerIconContent) {
-            centeredIconCache.getOrPut("$url@$targetMaxPx") { centerIconBitmap(rawBitmap) }
+            synchronized(centeredIconCache) { centeredIconCache.getOrPut("$url@$targetMaxPx") { centerIconBitmap(rawBitmap) } }
         } else rawBitmap
     }
     // (v2.2.6) Priority heroes (Home/Details) paint at full
@@ -1467,7 +1467,10 @@ fun BlankTitleSkeleton(color: Color, modifier: Modifier = Modifier) {
  * Full-bleed icons (content already fills the frame, e.g. a
  * gradient app icon) are returned untouched.
  */
-private val centeredIconCache = ConcurrentHashMap<String, ImageBitmap>()
+// (engineering audit) Bounded: was an unbounded map that only grew.
+private val centeredIconCache = object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 128
+}
 
 private fun centerIconBitmap(source: ImageBitmap): ImageBitmap {
     return try {
