@@ -344,6 +344,16 @@ fun DetailsScreen(
         kotlinx.coroutines.delay(700L)
         revealed = true
     }
+    // (repo-fix round, owner 22:17) Even with no known title/
+    // poster, the full-page skeleton must not hold for the whole
+    // load: reveal the real layout (honest section skeletons)
+    // after a brief 1.5 s together-wait, then real data fills in
+    // place. Bounded load + Retry owns the failure path.
+    LaunchedEffect(details.item.id) {
+        if (revealed) return@LaunchedEffect
+        kotlinx.coroutines.delay(1_500L)
+        revealed = true
+    }
     // (v2.2.9 owner order: Details FIRST, then server) Only
     // once the page has revealed together may the CNC mirror
     // warm start; download polling likewise waits for reveal
@@ -1499,7 +1509,7 @@ fun DetailsScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 when {
-                    sheet.loading -> Text(
+                    sheet.loading && sheet.options.isEmpty() -> Text(
                         text = BrowseStrings.dlLoadingLinks(bnDl),
                         color = pal.ink, fontSize = 14.sp,
                         modifier = Modifier.padding(vertical = 18.dp),
