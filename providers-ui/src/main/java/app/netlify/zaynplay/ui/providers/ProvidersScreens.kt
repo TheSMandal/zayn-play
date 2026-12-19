@@ -300,6 +300,13 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         if (icon != null) {
                             PosterImage(
                                 url = icon, contentDescription = repo.name,
+                                // (phase3 fresh-account) Repo photo is a
+                                // 54dp icon, not a poster: priority icon
+                                // lane + icon-size decode, so it never
+                                // queues behind a fresh Home rail of
+                                // posters showing the dark placeholder.
+                                targetMaxPx = 192,
+                                priority = true,
                                 modifier = Modifier.size(54.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(pal.gradientChipBrush(), RoundedCornerShape(14.dp))
