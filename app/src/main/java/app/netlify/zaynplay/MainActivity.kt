@@ -62,6 +62,7 @@ import app.netlify.zaynplay.engine.EngineStore
 import app.netlify.zaynplay.engine.ZaynCrashHandler
 import app.netlify.zaynplay.engine.ZaynLogRedactor
 import app.netlify.zaynplay.engine.ZaynBackupScheduler
+import app.netlify.zaynplay.engine.ZaynCloud
 import app.netlify.zaynplay.engine.ZaynDownloads
 import app.netlify.zaynplay.engine.ZaynEngine
 import app.netlify.zaynplay.engine.ZaynPrefsStore
@@ -536,7 +537,7 @@ class MainActivity : AppCompatActivity() {
         // (v2.5.2) Posters honour the same CloudStream DNS mode.
         CncTitleResolver.init(this)
         CncTitleResolver.batchFetcher = { itemsJson ->
-            app.netlify.zaynplay.engine.ZaynCloud(engineStore).cncTitles(itemsJson)
+            ZaynCloud(engineStore).cncTitles(itemsJson)
         }
         PosterLoader.setDnsMode(EngineApp.dnsMode)
         // (v0.2.6) Host-compat: plugins read the live activity via
