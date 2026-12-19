@@ -54,7 +54,9 @@ check('catalog-stale-apply-rejected', vm.includes('if (seq < catalogSeq.get()) r
 check('dead-repo-keeps-last-good-rows', vm.includes('providersByRepo[id]?.let { byRepo[id] = it }'));
 check('sync-busy-guards',
   vm.includes('deletingRepos.add(repoId)') &&
-  vm.indexOf('togglingKeys = it.togglingKeys + key') < vm.indexOf('val job = viewModelScope.launch'));
+  vm.indexOf('togglingKeys = it.togglingKeys + key') <
+    vm.indexOf('val job = viewModelScope.launch',
+      vm.indexOf('togglingKeys = it.togglingKeys + key')));
 check('worker-mirror-forms',
   worker.includes('redirector') && worker.includes('cs\\.repo') && worker.includes('known.includes(host)'));
 const apiRepo = read('app/src/main/java/app/netlify/zaynplay/engine/APIRepository.kt');
