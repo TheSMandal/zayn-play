@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 /**
  * (Phase 5B native Player) Player UI strings, copied VERBATIM from
  * NuvioMobile's composeResources strings.xml (GPL-3.0, see the attribution
@@ -11,147 +13,147 @@ package app.netlify.zaynplay.ui.player
  * Nuvio source: composeApp/src/commonMain/composeResources/values/strings.xml
  */
 internal object PlayerStrings {
-    const val RESIZE_FIT = "Fit"
-    const val RESIZE_FILL = "Fill"
-    const val RESIZE_ZOOM = "Zoom"
-    const val RESIZE_STRETCH = "Stretch"
-    const val SEEK_BACK_10 = "Seek backward 10 seconds"
-    const val SEEK_FORWARD_10 = "Seek forward 10 seconds"
-    const val BRIGHTNESS = "Brightness"
-    const val VOLUME = "Volume"
-    const val MUTED = "Muted"
-    const val LOCK_CONTROLS = "Lock player controls"
-    const val UNLOCK_CONTROLS = "Unlock player controls"
-    const val TAP_TO_UNLOCK = "Tap to unlock"
-    const val CLOSE_PLAYER = "Close player"
-    const val SUBS = "Subs"
-    const val AUDIO = "Audio"
-    const val AUTO = "Auto"
-    const val SOURCES = "Sources"
-    const val EPISODES = "Episodes"
-    const val CHAPTERS = "Chapters"
-    const val SPEED = "Playback speed"
-    const val SUBTITLES = "Subtitles"
-    const val PLAYBACK_ERROR = "Playback error"
-    const val GO_BACK = "Go back"
-    const val RETRY = "Retry"
-    const val YOURE_WATCHING = "You're watching"
-    const val PANEL_SOURCES = "Sources"
-    const val PANEL_EPISODES = "Episodes"
-    const val PANEL_STREAMS = "Streams"
-    const val PLAYING = "Playing"
-    const val NONE = "None"
-    const val BUILT_IN = "Built-in"
-    const val FETCH_SUBTITLES = "Tap to fetch subtitles"
-    const val LANGUAGES = "Languages"
-    const val STYLE = "Style"
-    const val SUBTITLE_DELAY = "Subtitle Delay"
-    const val RESET = "Reset"
-    const val AUTO_SYNC = "Auto Sync"
-    const val CAPTURE = "Capture"
-    const val RELOAD = "Reload"
-    const val LOADING_LINES = "Loading subtitle lines..."
-    const val NO_SUBTITLE_LINES_FOUND = "No subtitle lines found"
-    const val SELECT_ADDON_SUBTITLE_FIRST = "Select an addon subtitle first"
-    const val NO_EPISODES_AVAILABLE = "No episodes available"
-    const val SHOW_ELAPSED_TIME = "Show elapsed time"
-    const val SHOW_REMAINING_TIME = "Show remaining time"
-    const val MORE_ACTIONS = "More controls"
-    const val FEWER_ACTIONS = "Fewer controls"
-    const val DOWNLOADED = "Downloaded"
-    const val TBA = "TBA"
-    const val PAUSE = "Pause"
-    const val PLAY = "Play"
-    const val SEEK_POSITION = "Playback position"
-    const val SKIP = "Skip"
-    const val SKIP_INTRO = "Skip Intro"
-    const val SKIP_OUTRO = "Skip Outro"
-    const val SKIP_RECAP = "Skip Recap"
-    const val SKIP_MOVIE_CREDITS = "Skip Credits"
-    const val SKIP_TO_POST_CREDITS = "Skip to Post-Credits"
-    const val NEXT_EPISODE = "Next Episode"
-    const val NEXT_EPISODE_FINDING_SOURCE = "Finding source…"
-    const val NEXT_EPISODE_THUMBNAIL = "Next episode thumbnail"
-    const val NEXT_EPISODE_UNAIRED = "Unaired"
-    const val LOADING_STARTING = "Starting stream…"
-    const val LOADING_BUFFERING = "Buffering…"
-    const val LOADING_SUBTITLES = "Fetching subtitles…"
-    const val SUBMIT_INTRO = "Submit Intro"
-    const val OPEN_EXTERNAL_PLAYER = "Open in external player"
-    const val VIDEO_SETTINGS = "Video settings"
-    const val SWITCH_ENGINE = "Switch player engine"
-    const val STREAM_INFO = "Stream info"
-    const val CLOSE = "Close"
-    const val BACK = "Back"
-    const val SWITCH = "Switch"
-    const val CANCEL = "Cancel"
-    const val ENGINE_SWITCH_MESSAGE = "The video will reload from where you are."
-    const val SECTION_SOURCE = "SOURCE"
-    const val SECTION_VIDEO = "VIDEO"
-    const val SECTION_AUDIO = "AUDIO"
-    const val SECTION_SUBTITLE = "SUBTITLE"
-    const val INFO_PLAYER_ENGINE = "Player Engine"
-    const val INFO_SERVER = "Server"
-    const val INFO_CODEC = "Codec"
-    const val INFO_RESOLUTION = "Resolution"
-    const val INFO_FRAME_RATE = "Frame Rate"
-    const val INFO_BITRATE = "Bitrate"
-    const val INFO_CHANNELS = "Channels"
-    const val INFO_SAMPLE_RATE = "Sample Rate"
-    const val INFO_LANGUAGE = "Language"
-    const val INFO_NAME = "Name"
-    const val INFO_SOURCE = "Source"
-    const val SUBTITLE_SOURCE_ADDON = "Addon"
-    const val SUBTITLE_SOURCE_EMBEDDED = "Embedded"
-    const val LANGUAGE_UNKNOWN = "Unknown"
-    const val FORCED = "Forced"
-    const val ADDONS = "Addons"
-    const val SEASON = "Season %1\$d"
-    const val SPECIALS = "Specials"
-    const val RESET_APPEARANCE = "Reset appearance"
-    const val UNKNOWN = "Unknown"
+    val RESIZE_FIT: String get() = ZaynI18n.t("Fit")
+    val RESIZE_FILL: String get() = ZaynI18n.t("Fill")
+    val RESIZE_ZOOM: String get() = ZaynI18n.t("Zoom")
+    val RESIZE_STRETCH: String get() = ZaynI18n.t("Stretch")
+    val SEEK_BACK_10: String get() = ZaynI18n.t("Seek backward 10 seconds")
+    val SEEK_FORWARD_10: String get() = ZaynI18n.t("Seek forward 10 seconds")
+    val BRIGHTNESS: String get() = ZaynI18n.t("Brightness")
+    val VOLUME: String get() = ZaynI18n.t("Volume")
+    val MUTED: String get() = ZaynI18n.t("Muted")
+    val LOCK_CONTROLS: String get() = ZaynI18n.t("Lock player controls")
+    val UNLOCK_CONTROLS: String get() = ZaynI18n.t("Unlock player controls")
+    val TAP_TO_UNLOCK: String get() = ZaynI18n.t("Tap to unlock")
+    val CLOSE_PLAYER: String get() = ZaynI18n.t("Close player")
+    val SUBS: String get() = ZaynI18n.t("Subs")
+    val AUDIO: String get() = ZaynI18n.t("Audio")
+    val AUTO: String get() = ZaynI18n.t("Auto")
+    val SOURCES: String get() = ZaynI18n.t("Sources")
+    val EPISODES: String get() = ZaynI18n.t("Episodes")
+    val CHAPTERS: String get() = ZaynI18n.t("Chapters")
+    val SPEED: String get() = ZaynI18n.t("Playback speed")
+    val SUBTITLES: String get() = ZaynI18n.t("Subtitles")
+    val PLAYBACK_ERROR: String get() = ZaynI18n.t("Playback error")
+    val GO_BACK: String get() = ZaynI18n.t("Go back")
+    val RETRY: String get() = ZaynI18n.t("Retry")
+    val YOURE_WATCHING: String get() = ZaynI18n.t("You're watching")
+    val PANEL_SOURCES: String get() = ZaynI18n.t("Sources")
+    val PANEL_EPISODES: String get() = ZaynI18n.t("Episodes")
+    val PANEL_STREAMS: String get() = ZaynI18n.t("Streams")
+    val PLAYING: String get() = ZaynI18n.t("Playing")
+    val NONE: String get() = ZaynI18n.t("None")
+    val BUILT_IN: String get() = ZaynI18n.t("Built-in")
+    val FETCH_SUBTITLES: String get() = ZaynI18n.t("Tap to fetch subtitles")
+    val LANGUAGES: String get() = ZaynI18n.t("Languages")
+    val STYLE: String get() = ZaynI18n.t("Style")
+    val SUBTITLE_DELAY: String get() = ZaynI18n.t("Subtitle Delay")
+    val RESET: String get() = ZaynI18n.t("Reset")
+    val AUTO_SYNC: String get() = ZaynI18n.t("Auto Sync")
+    val CAPTURE: String get() = ZaynI18n.t("Capture")
+    val RELOAD: String get() = ZaynI18n.t("Reload")
+    val LOADING_LINES: String get() = ZaynI18n.t("Loading subtitle lines...")
+    val NO_SUBTITLE_LINES_FOUND: String get() = ZaynI18n.t("No subtitle lines found")
+    val SELECT_ADDON_SUBTITLE_FIRST: String get() = ZaynI18n.t("Select an addon subtitle first")
+    val NO_EPISODES_AVAILABLE: String get() = ZaynI18n.t("No episodes available")
+    val SHOW_ELAPSED_TIME: String get() = ZaynI18n.t("Show elapsed time")
+    val SHOW_REMAINING_TIME: String get() = ZaynI18n.t("Show remaining time")
+    val MORE_ACTIONS: String get() = ZaynI18n.t("More controls")
+    val FEWER_ACTIONS: String get() = ZaynI18n.t("Fewer controls")
+    val DOWNLOADED: String get() = ZaynI18n.t("Downloaded")
+    val TBA: String get() = ZaynI18n.t("TBA")
+    val PAUSE: String get() = ZaynI18n.t("Pause")
+    val PLAY: String get() = ZaynI18n.t("Play")
+    val SEEK_POSITION: String get() = ZaynI18n.t("Playback position")
+    val SKIP: String get() = ZaynI18n.t("Skip")
+    val SKIP_INTRO: String get() = ZaynI18n.t("Skip Intro")
+    val SKIP_OUTRO: String get() = ZaynI18n.t("Skip Outro")
+    val SKIP_RECAP: String get() = ZaynI18n.t("Skip Recap")
+    val SKIP_MOVIE_CREDITS: String get() = ZaynI18n.t("Skip Credits")
+    val SKIP_TO_POST_CREDITS: String get() = ZaynI18n.t("Skip to Post-Credits")
+    val NEXT_EPISODE: String get() = ZaynI18n.t("Next Episode")
+    val NEXT_EPISODE_FINDING_SOURCE: String get() = ZaynI18n.t("Finding source…")
+    val NEXT_EPISODE_THUMBNAIL: String get() = ZaynI18n.t("Next episode thumbnail")
+    val NEXT_EPISODE_UNAIRED: String get() = ZaynI18n.t("Unaired")
+    val LOADING_STARTING: String get() = ZaynI18n.t("Starting stream…")
+    val LOADING_BUFFERING: String get() = ZaynI18n.t("Buffering…")
+    val LOADING_SUBTITLES: String get() = ZaynI18n.t("Fetching subtitles…")
+    val SUBMIT_INTRO: String get() = ZaynI18n.t("Submit Intro")
+    val OPEN_EXTERNAL_PLAYER: String get() = ZaynI18n.t("Open in external player")
+    val VIDEO_SETTINGS: String get() = ZaynI18n.t("Video settings")
+    val SWITCH_ENGINE: String get() = ZaynI18n.t("Switch player engine")
+    val STREAM_INFO: String get() = ZaynI18n.t("Stream info")
+    val CLOSE: String get() = ZaynI18n.t("Close")
+    val BACK: String get() = ZaynI18n.t("Back")
+    val SWITCH: String get() = ZaynI18n.t("Switch")
+    val CANCEL: String get() = ZaynI18n.t("Cancel")
+    val ENGINE_SWITCH_MESSAGE: String get() = ZaynI18n.t("The video will reload from where you are.")
+    val SECTION_SOURCE: String get() = ZaynI18n.t("SOURCE")
+    val SECTION_VIDEO: String get() = ZaynI18n.t("VIDEO")
+    val SECTION_AUDIO: String get() = ZaynI18n.t("AUDIO")
+    val SECTION_SUBTITLE: String get() = ZaynI18n.t("SUBTITLE")
+    val INFO_PLAYER_ENGINE: String get() = ZaynI18n.t("Player Engine")
+    val INFO_SERVER: String get() = ZaynI18n.t("Server")
+    val INFO_CODEC: String get() = ZaynI18n.t("Codec")
+    val INFO_RESOLUTION: String get() = ZaynI18n.t("Resolution")
+    val INFO_FRAME_RATE: String get() = ZaynI18n.t("Frame Rate")
+    val INFO_BITRATE: String get() = ZaynI18n.t("Bitrate")
+    val INFO_CHANNELS: String get() = ZaynI18n.t("Channels")
+    val INFO_SAMPLE_RATE: String get() = ZaynI18n.t("Sample Rate")
+    val INFO_LANGUAGE: String get() = ZaynI18n.t("Language")
+    val INFO_NAME: String get() = ZaynI18n.t("Name")
+    val INFO_SOURCE: String get() = ZaynI18n.t("Source")
+    val SUBTITLE_SOURCE_ADDON: String get() = ZaynI18n.t("Addon")
+    val SUBTITLE_SOURCE_EMBEDDED: String get() = ZaynI18n.t("Embedded")
+    val LANGUAGE_UNKNOWN: String get() = ZaynI18n.t("Unknown")
+    val FORCED: String get() = ZaynI18n.t("Forced")
+    val ADDONS: String get() = ZaynI18n.t("Addons")
+    val SEASON: String get() = ZaynI18n.t("Season %1\$d")
+    val SPECIALS: String get() = ZaynI18n.t("Specials")
+    val RESET_APPEARANCE: String get() = ZaynI18n.t("Reset appearance")
+    val UNKNOWN: String get() = ZaynI18n.t("Unknown")
     // Zayn-only wording (no Nuvio source): empty state of the Sources panel
     // while no last-play-params feed exists.
-    const val NO_SOURCES = "No sources"
-    const val NO_SOURCES_DESCRIPTION = "Sources are not available for this stream yet."
-    const val NO_CHAPTERS = "No chapters"
-    const val NO_STREAM_INFO = "No stream info available"
-    const val INFO_QUALITY = "Quality"
-    const val INFO_AUDIO = "Audio"
-    const val OFF = "Off"
-    const val SUBTITLE_STYLE = "Subtitle style"
-    const val SEARCH_SUBTITLES = "Search subtitles"
-    const val SUBTITLE_DELAY_DECREASE = "Decrease subtitle delay"
-    const val SUBTITLE_DELAY_INCREASE = "Increase subtitle delay"
-    const val SUBTITLE_DELAY_NONE = "No delay"
-    const val SUBTITLE_APPEARANCE = "Appearance"
-    const val FONT_SMALL = "Small"
-    const val FONT_MEDIUM = "Medium"
-    const val FONT_LARGE = "Large"
-    const val BOLD = "Bold"
-    const val ON = "On"
-    const val DISMISS = "Dismiss"
-    const val NEXT_EPISODE_SEARCHING = "Finding the next episode…"
-    const val NEXT_EPISODE_UP_NEXT = "Up next"
-    const val PLAY_NEXT_EPISODE = "Play next episode"
+    val NO_SOURCES: String get() = ZaynI18n.t("No sources")
+    val NO_SOURCES_DESCRIPTION: String get() = ZaynI18n.t("Sources are not available for this stream yet.")
+    val NO_CHAPTERS: String get() = ZaynI18n.t("No chapters")
+    val NO_STREAM_INFO: String get() = ZaynI18n.t("No stream info available")
+    val INFO_QUALITY: String get() = ZaynI18n.t("Quality")
+    val INFO_AUDIO: String get() = ZaynI18n.t("Audio")
+    val OFF: String get() = ZaynI18n.t("Off")
+    val SUBTITLE_STYLE: String get() = ZaynI18n.t("Subtitle style")
+    val SEARCH_SUBTITLES: String get() = ZaynI18n.t("Search subtitles")
+    val SUBTITLE_DELAY_DECREASE: String get() = ZaynI18n.t("Decrease subtitle delay")
+    val SUBTITLE_DELAY_INCREASE: String get() = ZaynI18n.t("Increase subtitle delay")
+    val SUBTITLE_DELAY_NONE: String get() = ZaynI18n.t("No delay")
+    val SUBTITLE_APPEARANCE: String get() = ZaynI18n.t("Appearance")
+    val FONT_SMALL: String get() = ZaynI18n.t("Small")
+    val FONT_MEDIUM: String get() = ZaynI18n.t("Medium")
+    val FONT_LARGE: String get() = ZaynI18n.t("Large")
+    val BOLD: String get() = ZaynI18n.t("Bold")
+    val ON: String get() = ZaynI18n.t("On")
+    val DISMISS: String get() = ZaynI18n.t("Dismiss")
+    val NEXT_EPISODE_SEARCHING: String get() = ZaynI18n.t("Finding the next episode…")
+    val NEXT_EPISODE_UP_NEXT: String get() = ZaynI18n.t("Up next")
+    val PLAY_NEXT_EPISODE: String get() = ZaynI18n.t("Play next episode")
 
     fun episodeTitleFormat(season: Int, episode: Int, title: String): String =
         "S$season E$episode • $title"
 
     fun episodeCodeFull(season: Int, episode: Int): String = "S$season E$episode"
     fun episodeCodeEpisodeOnly(episode: Int): String = "E$episode"
-    fun panelChapters(count: Int): String = "Chapters ($count)"
-    fun chapterNumber(number: Int): String = "Chapter $number"
-    fun chapterRemaining(time: String): String = "$time left"
-    fun trackNumber(index: Int): String = "Track ${index + 1}"
-    fun brightnessLevel(percent: String): String = "Brightness $percent"
-    fun volumeLevel(percent: String): String = "Volume $percent"
+    fun panelChapters(count: Int): String = ZaynI18n.t("Chapters (\$count)", null, "count" to count)
+    fun chapterNumber(number: Int): String = ZaynI18n.t("Chapter \$number", null, "number" to number)
+    fun chapterRemaining(time: String): String = ZaynI18n.t("\$time left", null, "time" to time)
+    fun trackNumber(index: Int): String = ZaynI18n.t("Track \$arg0", null, "arg0" to (index + 1))
+    fun brightnessLevel(percent: String): String = ZaynI18n.t("Brightness \$percent", null, "percent" to percent)
+    fun volumeLevel(percent: String): String = ZaynI18n.t("Volume \$percent", null, "percent" to percent)
     fun seekFeedbackForward(seconds: Long): String = "+${seconds}s"
     fun seekFeedbackBackward(seconds: Long): String = "-${seconds}s"
     fun nextEpisodePlayingViaCountdown(source: String, seconds: Int): String =
-        "Playing via $source in ${seconds}s…"
+        ZaynI18n.t("Playing via \$source in \$secondss…", null, "source" to source, "seconds" to seconds)
 
-    fun engineSwitchTitle(engineLabel: String): String = "Switch to $engineLabel?"
+    fun engineSwitchTitle(engineLabel: String): String = ZaynI18n.t("Switch to \$engineLabel?", null, "engineLabel" to engineLabel)
 
     /**
      * (v2.1.29 seek-error) The real reason under the "Playback error"
@@ -160,41 +162,41 @@ internal object PlayerStrings {
      * English (the other 9 languages have no player tables yet).
      */
     fun playbackErrorReason(errorClass: String?, bengali: Boolean): String =
-        if (bengali) {
-            when (errorClass) {
-                "NETWORK", "NETWORK_TIMEOUT", "STALLED", "PLAYBACK_INTERRUPTED" ->
-                    "নেটওয়ার্ক সমস্যার কারণে ভিডিওটি চলতে পারল না। সংযোগ দেখে আবার চেষ্টা করো।"
-                "MANIFEST_AUTH", "LINK_EXPIRED" ->
-                    "এই সার্ভারের লিংকটির মেয়াদ শেষ হয়ে গেছে। আবার চেষ্টা করলে নতুন লিংক আসবে।"
-                "RATE_LIMITED" ->
-                    "সার্ভারটি এখন অনেক বেশি অনুরোধ পাচ্ছে। একটু পরে আবার চেষ্টা করো।"
-                "SOURCE_NOT_FOUND", "MANIFEST_HTTP" ->
-                    "এই সার্ভার থেকে ভিডিওটি পাওয়া যাচ্ছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।"
-                "DECODE_ERROR", "UNSUPPORTED_FORMAT" ->
-                    "এই ভিডিওর ফরম্যাটটি এই ফোনে চলছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।"
-                "DRM_ERROR" -> "এই ভিডিওটি DRM-সুরক্ষিত, তাই চালানো যাচ্ছে না।"
-                "MANIFEST_MALFORMED" ->
-                    "এই সার্ভারের স্ট্রিমটি ঠিকমতো পড়া যাচ্ছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।"
-                else -> "ভিডিওটি চালানো গেল না। আবার চেষ্টা করে দেখো।"
-            }
-        } else {
-            when (errorClass) {
-                "NETWORK", "NETWORK_TIMEOUT", "STALLED", "PLAYBACK_INTERRUPTED" ->
-                    "The video could not load because of a network problem. Check your connection and retry."
-                "MANIFEST_AUTH", "LINK_EXPIRED" ->
-                    "This server link has expired. Retry to get a fresh link."
-                "RATE_LIMITED" ->
-                    "This server is receiving too many requests right now. Please wait a little and retry."
-                "SOURCE_NOT_FOUND", "MANIFEST_HTTP" ->
-                    "This server could not provide the video. Retry to try another server."
-                "DECODE_ERROR", "UNSUPPORTED_FORMAT" ->
-                    "This video format cannot play on this phone. Retry to try another server."
-                "DRM_ERROR" -> "This video is DRM-protected and cannot be played."
-                "MANIFEST_MALFORMED" ->
-                    "This server's stream could not be read. Retry to try another server."
-                else -> "The video could not be played. Please retry."
-            }
+        when (errorClass) {
+            "NETWORK", "NETWORK_TIMEOUT", "STALLED", "PLAYBACK_INTERRUPTED" -> ZaynI18n.t(
+                "The video could not load because of a network problem. Check your connection and retry.",
+                "নেটওয়ার্ক সমস্যার কারণে ভিডিওটি চলতে পারল না। সংযোগ দেখে আবার চেষ্টা করো।",
+            )
+            "MANIFEST_AUTH", "LINK_EXPIRED" -> ZaynI18n.t(
+                "This server link has expired. Retry to get a fresh link.",
+                "এই সার্ভারের লিংকটির মেয়াদ শেষ হয়ে গেছে। আবার চেষ্টা করলে নতুন লিংক আসবে।",
+            )
+            "RATE_LIMITED" -> ZaynI18n.t(
+                "This server is receiving too many requests right now. Please wait a little and retry.",
+                "সার্ভারটি এখন অনেক বেশি অনুরোধ পাচ্ছে। একটু পরে আবার চেষ্টা করো।",
+            )
+            "SOURCE_NOT_FOUND", "MANIFEST_HTTP" -> ZaynI18n.t(
+                "This server could not provide the video. Retry to try another server.",
+                "এই সার্ভার থেকে ভিডিওটি পাওয়া যাচ্ছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।",
+            )
+            "DECODE_ERROR", "UNSUPPORTED_FORMAT" -> ZaynI18n.t(
+                "This video format cannot play on this phone. Retry to try another server.",
+                "এই ভিডিওর ফরম্যাটটি এই ফোনে চলছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।",
+            )
+            "DRM_ERROR" -> ZaynI18n.t(
+                "This video is DRM-protected and cannot be played.",
+                "এই ভিডিওটি DRM-সুরক্ষিত, তাই চালানো যাচ্ছে না।",
+            )
+            "MANIFEST_MALFORMED" -> ZaynI18n.t(
+                "This server's stream could not be read. Retry to try another server.",
+                "এই সার্ভারের স্ট্রিমটি ঠিকমতো পড়া যাচ্ছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।",
+            )
+            else -> ZaynI18n.t(
+                "The video could not be played. Please retry.",
+                "ভিডিওটি চালানো গেল না। আবার চেষ্টা করে দেখো।",
+            )
         }
+
 }
 
 /** Subtitle delay label, e.g. "+0.5s" / "-1.5s" (Nuvio SubtitleStylePanel). */
