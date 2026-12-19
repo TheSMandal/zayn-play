@@ -300,6 +300,8 @@ object PosterLoader {
 
     private fun clearMemCache() {
         synchronized(memCache) { memCache.clear(); memIndex.clear(); memBytes = 0L }
+        // (ultimate opt) Icon cache also evicts under memory pressure.
+        synchronized(centeredIconCache) { centeredIconCache.clear() }
     }
 
     /** D9: evict the in-memory cache under memory pressure. */
@@ -329,16 +331,41 @@ object PosterLoader {
      * honoured exactly, like CloudStream. */
     private class PosterCachedDns(private val primary: Dns) : Dns {
         private val cache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
+        // Per-host single-flight without holding a lock across
+        // the lookup: one poster host pays one DoH round-trip,
+        // unrelated hosts never queue behind each other (the
+        // 64-stripe lock shape serialised colliding hosts and
+        // held fetch-lane permits while waiting).
+        private val inFlight = ConcurrentHashMap<
+            String, java.util.concurrent.CompletableFuture<List<InetAddress>>>()
 
         override fun lookup(hostname: String): List<InetAddress> {
-            val now = System.currentTimeMillis()
             cache[hostname]?.let { (ips, ts) ->
-                if (now - ts < DNS_CACHE_MS) return ips
+                if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
             }
-            val ips = primary.lookup(hostname)
-                .ifEmpty { throw UnknownHostException(hostname) }
-            cache[hostname] = ips to now
-            return ips
+            val mine = java.util.concurrent.CompletableFuture<List<InetAddress>>()
+            val existing = inFlight.putIfAbsent(hostname, mine)
+            if (existing != null) {
+                return try {
+                    existing.get()
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    throw (e.cause as? UnknownHostException)
+                        ?: UnknownHostException(hostname).initCause(e.cause)
+                }
+            }
+            try {
+                val ips = primary.lookup(hostname)
+                    .ifEmpty { throw UnknownHostException(hostname) }
+                if (cache.size > 512) cache.clear()
+                cache[hostname] = ips to System.currentTimeMillis()
+                mine.complete(ips)
+                return ips
+            } catch (t: Throwable) {
+                mine.completeExceptionally(t)
+                throw t
+            } finally {
+                inFlight.remove(hostname, mine)
+            }
         }
 
         fun evict(hostname: String) {
@@ -1347,7 +1374,7 @@ fun PosterImage(
     // D10: one retry after ~0.7 s (transient network/CDN hiccup;
     // the old 3 s wait left a grey card long after the CDN healed).
     var retryTick by remember(url, headersKey) { mutableStateOf(0) }
-    LaunchedEffect(url, retryTick, headersKey) {
+    LaunchedEffect(url, retryTick, headersKey, targetMaxPx, priority) {
         // (v2.1.28 Fix 3) No bitmap=null reset: a cached poster stays
         // painted while the (re)load runs — no placeholder flicker.
         if (bitmap != null && retryTick == 0) return@LaunchedEffect
