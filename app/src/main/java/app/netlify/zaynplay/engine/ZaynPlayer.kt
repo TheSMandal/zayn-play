@@ -91,13 +91,17 @@ import org.json.JSONObject
  * quality/audio labels come from the picked link.
  */
 class ZaynPlayer(
-    private val context: Context,
+    context: Context,
     private val onEvent: (type: String, data: JSONObject) -> Unit,
     // (v1.0.29) Screen-on callback: MainActivity sets/clears
     // FLAG_KEEP_SCREEN_ON on the activity window while a video is
     // playing. Default no-op so the player stays usable standalone.
     private val onPlayingChanged: (Boolean) -> Unit = {},
 ) {
+    // (ultimate opt) Application context only: holding the Activity
+    // pinned the whole view hierarchy across recreates. All uses
+    // (cacheDir, services, resolver, NEW_TASK intents) are app-safe.
+    private val context: Context = context.applicationContext
     /** (v2.1.72 SonyLIV) DRM material carried from a provider's
      *  DrmExtractorLink, mirroring upstream CloudStream's
      *  DrmMetadata: ClearKey kid/key/kty for a local callback, or a
