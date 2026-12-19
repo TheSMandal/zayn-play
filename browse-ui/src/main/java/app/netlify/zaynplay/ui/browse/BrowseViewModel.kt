@@ -407,7 +407,7 @@ class BrowseViewModel(
     }
 
     private fun mergeHeal(base: HomeItem, healed: HomeItem): HomeItem = base.copy(
-        title = if (base.title.isBlank() && healed.title.isNotBlank()) healed.title else base.title,
+        title = if ((base.title.isBlank() || base.title.trim().equals("Untitled", true) || base.title.trim().equals("null", true)) && healed.title.isNotBlank()) healed.title else base.title,
         poster = if (base.poster.isBlank() && healed.poster.isNotBlank()) healed.poster else base.poster,
         backgroundPoster = if (base.backgroundPoster.isBlank() && healed.backgroundPoster.isNotBlank()) healed.backgroundPoster else base.backgroundPoster,
         posterHeaders = if (base.poster.isBlank() && healed.poster.isNotBlank() &&
@@ -435,10 +435,16 @@ class BrowseViewModel(
         val isCncBlank = item.title.isBlank() &&
             CncTitleResolver.isCheapTitleCard(item)
         if (isCncBlank) {
-            val raced = withTimeoutOrNull(12_000L) {
-                CncTitleResolver.titleFor(item, priority)
+            val raced = withTimeoutOrNull(9_000L) {
+                CncTitleResolver.titleFor(item, priority, force = true)
             } ?: ""
-            if (raced.isNotBlank()) return item.copy(title = raced)
+            // (v2.9.5) No Details dependency for CNC titles:
+            // a race miss used to hold this cheap-lane slot
+            // through 25 s + 10 s Details loads, starving
+            // every card behind it (owner: titles only after
+            // Details+back). Return blank fast; the queue
+            // retries the race in <=3 s until it lands.
+            return if (raced.isNotBlank()) item.copy(title = raced) else item
         }
         val first = TitleEnricher.withDetailsPermit(priority) {
             withTimeoutOrNull(25_000L) { detailsHealFor(item, item.providerName) }
@@ -1742,7 +1748,31 @@ class BrowseViewModel(
         // screenful only. The old first-24 priority stole the
         // visible lane from Home's on-screen cards whenever a
         // Browse list/search derived in the background.
-        val priority = candidates.filter { it.title.isBlank() }.take(12)
+        val priority = candidates.filter { it.title.isBlank() }.take(48)
+        // (v2.9.5) Whole-list bulk titles first (see Home).
+        val bulkTargets = candidates
+            .filter { CncTitleResolver.isCheapTitleCard(it) }
+            .distinctBy { it.id }
+        if (bulkTargets.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    CncTitleResolver.bulkTitles(bulkTargets, priority = true) { item, t ->
+                        val healedItem = item.copy(title = t)
+                        saveHealed(healedItem)
+                        if (healedItem.apiName.isNotBlank() &&
+                            healedItem.apiName != healedItem.providerName
+                        ) {
+                            saveHealed(healedItem.copy(providerName = healedItem.apiName))
+                        }
+                        applyTitleToState(healedItem)
+                        TitleEnricher.publishHealed(healedItem)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                }
+            }
+        }
         titleEnricher.enqueue(candidates, priorityItems = priority)
         // (v2.8.9) Browse promotion: first-screen blanks jump
         // the queue front like Home's viewport cards instead
@@ -3458,8 +3488,23 @@ class BrowseViewModel(
                 // Shared with any background prefetch of this card;
                 // 45 s bound inside fetchDetailsShared.
                 val data = fetchDetailsShared(healedItem)
-                if (_uiState.value.details?.item?.id != healedItem.id) return@launch
                 val parsedRaw = parseDetails(healedItem, data)
+                // (v2.9.5) Proven title heals even if user
+                // backed out during load — never discard it.
+                if (parsedRaw.item.title.isNotBlank()) {
+                    saveHealed(parsedRaw.item, parsedRaw.syn)
+                    if (parsedRaw.item.apiName.isNotBlank() &&
+                        parsedRaw.item.apiName != parsedRaw.item.providerName
+                    ) {
+                        saveHealed(
+                            parsedRaw.item.copy(providerName = parsedRaw.item.apiName),
+                            parsedRaw.syn,
+                        )
+                    }
+                    applyTitleToState(parsedRaw.item)
+                    TitleEnricher.publishHealed(parsedRaw.item)
+                }
+                if (_uiState.value.details?.item?.id != healedItem.id) return@launch
                 // (v2.2.7) Season is preselected BEFORE publish
                 // (parseDetails); only a real user/cached choice
                 // (never the initial "all") overrides it, so the
@@ -3584,8 +3629,8 @@ class BrowseViewModel(
         val plot = cleanNull(d.str("plot", ""))
         val rating = if (d.isNull("rating")) base.rating else d.optDouble("rating").takeIf { !it.isNaN() }
         val year = if (d.isNull("year")) base.year else cleanNull(d.str("year", base.year))
-        var title = base.title
-        if (title.isBlank() && cleanNull(d.str("title", "")).isNotBlank()) title = cleanNull(d.str("title", ""))
+        var title = cleanNull(base.title)
+        if (title.isBlank()) title = titleFromDetailsJson(d)
         // (v2.1.34) Details poster is real metadata too: fill a blank
         // feed poster from it (never overwrite a real feed poster).
         val poster = item.poster.ifBlank { cleanField(d, "poster") }
