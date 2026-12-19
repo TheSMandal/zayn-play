@@ -284,6 +284,7 @@ class BrowseViewModel(
     private val downloadInFlight = Collections.synchronizedSet(mutableSetOf<String>())
     private var detailsDownloadPollJob: Job? = null
     private var seasonDownloadJob: Job? = null
+    private var movieSheetJob: Job? = null
     private var listJob: Job? = null
     private var libraryJob: Job? = null
     // (v2.1.24 B4) Atomic: incremented and read from Dispatchers.IO jobs —
@@ -3974,6 +3975,18 @@ class BrowseViewModel(
         }
         val dlKey = "${item.url}|${item.providerName}|$key"
         if (!downloadInFlight.add(dlKey)) return true
+        // Instant honest queued paint on tap; refresh replaces
+        // it with the real row, failure removes it below.
+        val optimisticId = downloadIdFor(episodeDownloadTitle(item, ep), item.url, ep.data)
+        _uiState.update { st ->
+            if (st.details?.item?.url != item.url) st
+            else st.copy(
+                episodeDownloads = st.episodeDownloads + (key to EpisodeDownloadState(
+                    id = optimisticId, status = "queued", pct = 0,
+                    downloadedBytes = 0L, totalBytes = -1L,
+                )),
+            )
+        }
         return try {
             val params = JSONObject()
                 .put("title", episodeDownloadTitle(item, ep))
@@ -3984,6 +3997,7 @@ class BrowseViewModel(
                 .put("poster", ep.posterUrl.ifBlank { item.poster })
                 .put("episodeData", ep.data)
                 .put("episodeName", ep.name)
+            if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
             ep.season?.let { params.put("season", it) }
             ep.episode?.let { params.put("episode", it) }
             callData("downloadStart", params)
@@ -3997,6 +4011,12 @@ class BrowseViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            _uiState.update { st ->
+                val cur = st.episodeDownloads[key]
+                if (cur?.id == optimisticId && cur.status == "queued") {
+                    st.copy(episodeDownloads = st.episodeDownloads - key)
+                } else st
+            }
             if (toast) {
                 showToast(e.message?.ifBlank { null } ?: BrowseStrings.DOWNLOAD_FAILED)
             }
@@ -4124,32 +4144,66 @@ class BrowseViewModel(
             return
         }
         _uiState.update { it.copy(movieDownloadSheet = MovieDownloadSheetUi(loading = true)) }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val data = callData(
-                    "links",
-                    JSONObject()
-                        .put("url", item.url)
-                        .put("providerName", item.providerName)
-                        .put("title", item.title),
-                )
-                val arr = data.optJSONArray("links") ?: JSONArray()
-                val options = mutableListOf<DownloadLinkOption>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val type = o.str("type", "")
-                    // Same honest refusals as downloadStart.
-                    if (type == "TORRENT" || type == "MAGNET" || type == "DASH") continue
-                    val source = o.str("source", "").ifBlank { item.providerName }
-                    val quality = o.optInt("quality", 0)
-                    val label = o.str("qualityLabel", "")
-                        .ifBlank { if (quality > 0) "${quality}p" else "Auto" }
-                    val opt = DownloadLinkOption(source, quality, label)
-                    if (opt !in options) options.add(opt)
+        movieSheetJob?.cancel()
+        movieSheetJob = viewModelScope.launch(Dispatchers.IO) {
+            // Stream usable options as servers arrive: poll the
+            // engine snapshot while the full collection runs, so
+            // the sheet is usable at once instead of after the
+            // whole loadLinks + grace. Selection is preserved.
+            val poller = launch {
+                while (true) {
+                    delay(400L)
+                    val partial = try {
+                        callData(
+                            "linksPartial",
+                            JSONObject()
+                                .put("url", item.url)
+                                .put("providerName", item.providerName)
+                                .put("title", item.title),
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    } ?: continue
+                    val opts = parseDownloadOptions(partial, item.providerName)
+                    if (opts.isEmpty()) continue
+                    _uiState.update { st ->
+                        val sheet = st.movieDownloadSheet ?: return@update st
+                        if (!sheet.loading || sheet.starting) return@update st
+                        val keepSource = sheet.selectedSource
+                            .takeIf { src -> opts.any { it.source == src } }
+                            ?: opts.first().source
+                        val keepQuality = sheet.selectedQuality
+                            .takeIf { q -> opts.any { it.source == keepSource && it.quality == q } }
+                            ?: opts.filter { it.source == keepSource }.maxOf { it.quality }
+                        st.copy(
+                            movieDownloadSheet = sheet.copy(
+                                options = opts,
+                                selectedSource = keepSource,
+                                selectedQuality = keepQuality,
+                            ),
+                        )
+                    }
                 }
+            }
+            try {
+                val params = JSONObject()
+                    .put("url", item.url)
+                    .put("providerName", item.providerName)
+                    .put("title", item.title)
+                    .put("streamOptions", true)
+                // Known Details data: skip the duplicate provider
+                // load() the engine otherwise repeats.
+                if (details.data.isNotBlank()) params.put("data", details.data)
+                if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
+                val data = callData("links", params)
+                val options = parseDownloadOptions(data, item.providerName)
                 if (options.isEmpty()) {
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { st ->
+                        val cur = st.movieDownloadSheet
+                        if (cur == null || cur.starting) st
+                        else st.copy(
                             movieDownloadSheet = MovieDownloadSheetUi(
                                 loading = false,
                                 error = BrowseStrings.dlNoLinks(isBengali()),
@@ -4158,23 +4212,30 @@ class BrowseViewModel(
                     }
                     return@launch
                 }
-                val firstSource = options.first().source
-                val bestQuality = options.filter { it.source == firstSource }
-                    .maxOf { it.quality }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { st ->
+                    val sheet = st.movieDownloadSheet
+                    if (sheet == null || sheet.starting) return@update st
+                    val keepSource = sheet?.selectedSource
+                        ?.takeIf { src -> options.any { it.source == src } }
+                        ?: options.first().source
+                    val keepQuality = sheet?.selectedQuality
+                        ?.takeIf { q -> options.any { it.source == keepSource && it.quality == q } }
+                        ?: options.filter { it.source == keepSource }.maxOf { it.quality }
+                    st.copy(
                         movieDownloadSheet = MovieDownloadSheetUi(
                             loading = false, options = options,
-                            selectedSource = firstSource,
-                            selectedQuality = bestQuality,
+                            selectedSource = keepSource,
+                            selectedQuality = keepQuality,
                         ),
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
+                _uiState.update { st ->
+                    val cur = st.movieDownloadSheet
+                    if (cur == null || cur.starting) st
+                    else st.copy(
                         movieDownloadSheet = MovieDownloadSheetUi(
                             loading = false,
                             error = e.message?.ifBlank { null }
@@ -4182,8 +4243,31 @@ class BrowseViewModel(
                         ),
                     )
                 }
+            } finally {
+                poller.cancel()
             }
         }
+    }
+
+    private fun parseDownloadOptions(
+        data: JSONObject,
+        fallbackSource: String,
+    ): List<DownloadLinkOption> {
+        val arr = data.optJSONArray("links") ?: JSONArray()
+        val options = mutableListOf<DownloadLinkOption>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val type = o.str("type", "")
+            // Same honest refusals as downloadStart.
+            if (type == "TORRENT" || type == "MAGNET" || type == "DASH") continue
+            val source = o.str("source", "").ifBlank { fallbackSource }
+            val quality = o.optInt("quality", 0)
+            val label = o.str("qualityLabel", "")
+                .ifBlank { if (quality > 0) "${quality}p" else "Auto" }
+            val opt = DownloadLinkOption(source, quality, label)
+            if (opt !in options) options.add(opt)
+        }
+        return options
     }
 
     fun selectMovieDownloadSource(source: String) {
@@ -4207,6 +4291,7 @@ class BrowseViewModel(
     }
 
     fun closeMovieDownloadSheet() {
+        movieSheetJob?.cancel()
         _uiState.update { it.copy(movieDownloadSheet = null) }
     }
 
@@ -4218,6 +4303,7 @@ class BrowseViewModel(
         _uiState.update {
             it.copy(movieDownloadSheet = sheet.copy(starting = true))
         }
+        movieSheetJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val qualityLabel = sheet.options.firstOrNull {
@@ -4231,6 +4317,8 @@ class BrowseViewModel(
                     .put("providerName", item.providerName)
                     .put("poster", item.poster)
                     .put("server", sheet.selectedSource)
+                if (details.data.isNotBlank()) params.put("data", details.data)
+                if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
                 if (qualityLabel.isNotBlank() && qualityLabel != "Auto") {
                     params.put("quality", qualityLabel)
                 }
