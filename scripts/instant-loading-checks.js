@@ -48,5 +48,8 @@ check('providers-blank-root-restores-list',
 check('home-skeleton-while-providers-loading',
   read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/HomeScreen.kt')
     .includes('state.feedLoading || state.providersLoading'));
+check('providers-profile-reset-keeps-root',
+  read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersViewModel.kt')
+    .includes('wasInProviders) listOf(ProvidersDestination.List)'));
 console.log(`\n${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
