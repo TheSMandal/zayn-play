@@ -65,6 +65,7 @@ const LOGO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAYAAAD0eNT6AACKbElEQVR4nO2
 const R2_PUBLIC_BASE = "https://zayn-play-photos.r2.dev";
 
 const GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
 
 const OTP_TTL_SECONDS = 600; // 10 minutes
 const OTP_MAX_REQUESTS_PER_HOUR = 5;
