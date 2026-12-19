@@ -330,12 +330,12 @@ class BrowseViewModel(
     // dedupes, and retries failures with backoff.
     private val titleEnricher = TitleEnricher(
         scope = viewModelScope,
-        fetchHeal = { item ->
+        fetchHeal = { item, priority ->
             val fromStore = applyHealed(item)
             if (fromStore.title.isNotBlank() && fromStore.poster.isNotBlank()) {
                 fromStore
             } else {
-                mergeHeal(fromStore, fetchDetailsHeal(item))
+                mergeHeal(fromStore, fetchDetailsHeal(item, priority))
             }
         },
         onHealed = { healedItem ->
@@ -406,13 +406,13 @@ class BrowseViewModel(
      * MainAPI name the engine resolves/loads under), retry ONCE
      * under apiName before giving the queue a blank to retry.
      */
-    private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
+    private suspend fun fetchDetailsHeal(item: HomeItem, priority: Boolean = false): HomeItem {
         // (v2.8.9) CNC inners: real title from the plugin's own
         // backend first (~0.5 s, post.php) instead of a full
         // provider load() per blank card. Non-CNC cards return
         // "" instantly and take the exact old path.
         if (item.title.isBlank()) {
-            val cncTitle = withTimeoutOrNull(12_000L) { CncTitleResolver.titleFor(item) } ?: ""
+            val cncTitle = withTimeoutOrNull(12_000L) { CncTitleResolver.titleFor(item, priority) } ?: ""
             if (cncTitle.isNotBlank()) {
                 return item.copy(title = cncTitle)
             }
