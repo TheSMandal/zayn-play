@@ -530,8 +530,10 @@ export async function getGmailAccessToken(env, forceRefresh = false) {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: params.toString(),
     });
-  } catch {
-    return { error: "token_failed" };
+  } catch (e) {
+    const detail = `token_fetch:${String((e && e.message) || e).replace(/[^\x20-\x7E]/g, "").slice(0, 120)}`;
+    console.error("gmail token fetch failed", detail);
+    return { error: "token_failed", detail };
   }
   let data = null;
   try {
@@ -577,8 +579,10 @@ export async function sendOtpEmail(to, code, env) {
   let res;
   try {
     res = await sendOnce(tokenRes.token);
-  } catch {
-    return { ok: false, kind: "failed" };
+  } catch (e) {
+    const detail = `send_fetch:${String((e && e.message) || e).replace(/[^\x20-\x7E]/g, "").slice(0, 120)}`;
+    console.error("gmail send fetch failed", detail);
+    return { ok: false, kind: "failed", detail };
   }
   if (res.status === 401) {
     // The access token may have expired between the cache check and the
@@ -591,8 +595,10 @@ export async function sendOtpEmail(to, code, env) {
     }
     try {
       res = await sendOnce(retryToken.token);
-    } catch {
-      return { ok: false, kind: "failed" };
+    } catch (e) {
+      const detail = `send_fetch_retry:${String((e && e.message) || e).replace(/[^\x20-\x7E]/g, "").slice(0, 120)}`;
+      console.error("gmail send fetch failed", detail);
+      return { ok: false, kind: "failed", detail };
     }
   }
   if (res.status === 200 || res.status === 201) {
