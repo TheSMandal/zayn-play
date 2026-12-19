@@ -1182,7 +1182,7 @@ object RepositoryManager {
             if (!response.isSuccessful) {
                 val code = "http_${response.code}"
                 lastDownloadError = code
-                EngineLogger.log("download", "HTTP ${response.code} for ${file.name} ($pluginUrl)")
+                EngineLogger.log("download", "HTTP ${response.code} for ${file.name}")
                 return PluginDownloadResult.Err(code, "Server returned HTTP ${response.code}")
             }
             val body = response.okhttpResponse.body
