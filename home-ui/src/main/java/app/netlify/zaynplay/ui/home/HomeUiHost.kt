@@ -11,6 +11,6 @@ import androidx.compose.ui.platform.ComposeView
  */
 object HomeUiHost {
     fun attach(composeView: ComposeView, viewModel: HomeViewModel) {
-        composeView.setContent { HomeScreen(viewModel) }
+        composeView.setContent { ZaynDirection { HomeScreen(viewModel) } }
     }
 }
