@@ -2985,7 +2985,7 @@ class ZaynEngine(
             // (repo fix §4) A re-add under another spelling merges
             // instead of duplicating. Log both spellings + the hash so
             // a future "chinte pare na" report can be checked, not guessed.
-            EngineLogger.log("bridge", "repoAdd already installed ${existing.name} resolvedUrl=$url storedUrl=${existing.url} id=${repoId(existing.url)}")
+            EngineLogger.log("bridge", "repoAdd already installed ${existing.name} resolvedHost=${runCatching { java.net.URI(url).host }.getOrNull() ?: "?"} id=${repoId(existing.url)}")
             // (v2.1.38 profile provider delete) Re-adding a repo this
             // profile deleted brings it back in this profile.
             clearRepoTombstone(existing.url)
@@ -3021,7 +3021,7 @@ class ZaynEngine(
             return err("unknown", "Could not save that repository")
         }
         clearRepoTombstone(url)
-        EngineLogger.log("bridge", "repoAdd installed ${repo.name} url=$url id=${repoId(url)}")
+        EngineLogger.log("bridge", "repoAdd installed ${repo.name} host=${runCatching { java.net.URI(url).host }.getOrNull() ?: "?"} id=${repoId(url)}")
         // (v2.1.38 profile provider leak) New repo belongs to the
         // profile that added it: hide it in every other profile.
         // Snapshot restore passes isolate=false — bundle hiddenRepos
@@ -3347,7 +3347,7 @@ class ZaynEngine(
                 val movedOk = try {
                     PluginManager.migrateRepoFolder(activity, old.url, canonical.url)
                 } catch (e: Exception) {
-                    EngineLogger.log("repo-migrate", "move folder ${old.url} -> ${canonical.url} threw ${e.javaClass.simpleName}")
+                    EngineLogger.log("repo-migrate", "move folder for repo ${repoId(canonical.url)} threw ${e.javaClass.simpleName}")
                     false
                 }
                 if (!movedOk) {
@@ -12296,11 +12296,14 @@ class ZaynEngine(
         // (F7) A conflicting half is NOT same: id match must not
         // override a different email (or vice versa). A blank
         // half matches by the other half and merge-fills.
-        val idOk = id.isBlank() || ownerId.isBlank() || id == ownerId
+        fun ownerMatches(stored: String, plain: String): Boolean =
+            stored.isNotBlank() && plain.isNotBlank() &&
+                (stored == plain || stored == "sha256:" + ZaynBackup.ownerHash(plain))
+        val idOk = id.isBlank() || ownerId.isBlank() || ownerMatches(ownerId, id)
         val emailOk = email.isBlank() || ownerEmail.isBlank() ||
-            email.lowercase() == ownerEmail
-        val anyMatch = (id.isNotBlank() && id == ownerId) ||
-            (email.isNotBlank() && email.lowercase() == ownerEmail)
+            ownerMatches(ownerEmail, email.lowercase())
+        val anyMatch = ownerMatches(ownerId, id) ||
+            ownerMatches(ownerEmail, email.lowercase())
         val same = owner != null && idOk && emailOk && anyMatch
         if (same) {
             store.setDataOwner(id, email)
@@ -12337,9 +12340,11 @@ class ZaynEngine(
         if ((tokenEmail.isNotBlank() || tokenId.isNotBlank()) &&
             (owner == null ||
                 (owner.str("email", "").isNotBlank() && tokenEmail.isNotBlank() &&
-                    owner.str("email", "") != tokenEmail.lowercase()) ||
+                    owner.str("email", "") != tokenEmail.lowercase() &&
+                    owner.str("email", "") != "sha256:" + ZaynBackup.ownerHash(tokenEmail.lowercase())) ||
                 (owner.str("id", "").isNotBlank() && tokenId.isNotBlank() &&
-                    owner.str("id", "") != tokenId))
+                    owner.str("id", "") != tokenId &&
+                    owner.str("id", "") != "sha256:" + ZaynBackup.ownerHash(tokenId)))
         ) {
             EngineLogger.log("backup", "export refused: local data owner != signed-in account")
             return JSONObject().put("json", "").put("fileName", ZaynBackup.backupFileName())
@@ -12417,19 +12422,30 @@ class ZaynEngine(
         // refused while signed in.
         val snapOwnerId = json.str("ownerId", "")
         val snapOwnerEmail = json.str("ownerEmail", "").lowercase()
+        val snapOwnerIdHash = json.str("ownerIdHash", "")
+        val snapOwnerEmailHash = json.str("ownerEmailHash", "")
         val cloudEntry = store.accountEntry("cloud")
         val curId = cloudEntry?.str("userId", "") ?: ""
         val curEmail = (cloudEntry?.str("email", "") ?: "").lowercase()
-        val hasOwner = snapOwnerId.isNotBlank() || snapOwnerEmail.isNotBlank()
+        val hasOwner = snapOwnerId.isNotBlank() || snapOwnerEmail.isNotBlank() ||
+            snapOwnerIdHash.isNotBlank() || snapOwnerEmailHash.isNotBlank()
         if (hasOwner && (curId.isNotBlank() || curEmail.isNotBlank())) {
             // (F7) Both halves must agree where both are known;
             // one matching half never overrides a conflict.
-            val idConflict = snapOwnerId.isNotBlank() &&
-                curId.isNotBlank() && snapOwnerId != curId
-            val emailConflict = snapOwnerEmail.isNotBlank() &&
-                curEmail.isNotBlank() && snapOwnerEmail != curEmail
+            val idConflict = curId.isNotBlank() &&
+                ((snapOwnerId.isNotBlank() && snapOwnerId != curId) ||
+                    (snapOwnerIdHash.isNotBlank() &&
+                        snapOwnerIdHash != ZaynBackup.ownerHash(curId)))
+            val emailConflict = curEmail.isNotBlank() &&
+                ((snapOwnerEmail.isNotBlank() && snapOwnerEmail != curEmail) ||
+                    (snapOwnerEmailHash.isNotBlank() &&
+                        snapOwnerEmailHash != ZaynBackup.ownerHash(curEmail)))
             val anyMatch = (snapOwnerId.isNotBlank() && snapOwnerId == curId) ||
-                (snapOwnerEmail.isNotBlank() && snapOwnerEmail == curEmail)
+                (snapOwnerEmail.isNotBlank() && snapOwnerEmail == curEmail) ||
+                (snapOwnerIdHash.isNotBlank() &&
+                    snapOwnerIdHash == ZaynBackup.ownerHash(curId)) ||
+                (snapOwnerEmailHash.isNotBlank() &&
+                    snapOwnerEmailHash == ZaynBackup.ownerHash(curEmail))
             if (idConflict || emailConflict || !anyMatch) {
                 EngineLogger.log("backup", "restore refused: snapshot belongs to a different account")
                 return err("account_mismatch", "This backup belongs to a different account and cannot be restored here")
@@ -12442,7 +12458,16 @@ class ZaynEngine(
         // Tag local data with its owner so a later different-account
         // sign-in wipes it first (signed-out file restore included).
         when {
-            hasOwner -> store.setDataOwner(snapOwnerId, snapOwnerEmail)
+            curEmail.isNotBlank() || curId.isNotBlank() ->
+                store.setDataOwner(curId, curEmail)
+            hasOwner -> store.setDataOwner(
+                snapOwnerId.ifBlank {
+                    if (snapOwnerIdHash.isBlank()) "" else "sha256:$snapOwnerIdHash"
+                },
+                snapOwnerEmail.ifBlank {
+                    if (snapOwnerEmailHash.isBlank()) "" else "sha256:$snapOwnerEmailHash"
+                },
+            )
             source == "cloud" && curEmail.isNotBlank() -> store.setDataOwner(curId, curEmail)
             curEmail.isBlank() -> store.setDataOwner("unknown", "unknown@local")
         }
