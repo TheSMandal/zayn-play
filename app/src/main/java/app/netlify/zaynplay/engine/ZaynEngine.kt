@@ -6369,7 +6369,7 @@ class ZaynEngine(
         // still replies (the M.call timeout reply path).
         val _detailsT0 = System.currentTimeMillis()
         val loaded = try {
-            withTimeout(minOf(APIRepository.getTimeout(api.loadTimeoutMs), 120_000)) { APIRepository(api).load(url) }
+            withTimeout(APIRepository.getTimeoutCapped(api.loadTimeoutMs, APIRepository.LOAD_CAP_MS)) { APIRepository(api).load(url) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
