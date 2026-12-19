@@ -43,9 +43,9 @@ check('sim: old sequential-leg queue takes minutes for 334 cards', oldSim.doneMs
 check('sim: raced legs heal 334 cards in <60s', newSim.doneMs < 60_000);
 check('resolver batch coalesces 40', cnc.includes('batchTitle') && cnc.includes('ordered.take(40)'));
 check('resolver one client no leg race', !cnc.includes('legs()') && cnc.includes('Protocol.HTTP_2'));
-check('resolver dispatcher bounded 32', cnc.includes('maxRequestsPerHost = DIRECT_CONCURRENCY') && cnc.includes('DIRECT_CONCURRENCY = 32'));
-check('home cheap wait 12s not 4s', hvm.includes('CncTitleResolver.titleFor(item, priority)'));
-check('browse cheap wait 12s not 4s', bvm.includes('CncTitleResolver.titleFor(item, priority)'));
+check('resolver dispatcher bounded 16', cnc.includes('maxRequestsPerHost = DIRECT_CONCURRENCY') && cnc.includes('DIRECT_CONCURRENCY = 16'));
+check('home cheap wait 9s race', hvm.includes('CncTitleResolver.titleFor(item, priority, force = true)'));
+check('browse cheap wait 9s race', bvm.includes('CncTitleResolver.titleFor(item, priority, force = true)'));
 check('warm delay 50ms', bvm.includes('delay(50L)') && !bvm.includes('delay(500L)'));
 
 // --- Playback 404 simulation ---
