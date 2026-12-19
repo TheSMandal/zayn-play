@@ -1432,6 +1432,10 @@ class ZaynDownloads(
             val segId: ResumeLogic.SegId,
             var etag: String? = null, var lastModified: String? = null,
             var expectedTotal: Long = -1,
+            // Cached once at completion/reuse-check: recomputing
+            // for every completed segment on every segment
+            // completion was O(n^2) file reads+hashes under lock.
+            var headTailSha: String = "",
         )
         val out = StringBuilder()
         val tasks = mutableListOf<HlsTask>()
@@ -1561,6 +1565,7 @@ class ZaynDownloads(
                     (old.optLong("expectedTotal", -1) <= 0 ||
                         task.file.length() == old.optLong("expectedTotal")) &&
                     headTailSha(task.file) == old.optString("headTailSha")
+                if (okComplete) task.headTailSha = old.optString("headTailSha")
                 if (!okComplete) task.file.delete()
             }
             task.etag = old?.optString("etag")?.ifBlank { null }
@@ -1578,7 +1583,7 @@ class ZaynDownloads(
                     .put("bytes", if (complete) t.file.length() else 0L)
                     .put("expectedTotal", t.expectedTotal)
                     .put("etag", t.etag ?: "").put("lastModified", t.lastModified ?: "")
-                    .put("headTailSha", if (complete) headTailSha(t.file) else ""))
+                    .put("headTailSha", if (complete) t.headTailSha else ""))
             }
             val tmp = File(dir, ".zayn-hls-manifest.json.tmp")
             tmp.writeText(JSONObject().put("structureFp", structureFp).put("tasks", arr).toString())
@@ -1677,6 +1682,8 @@ class ZaynDownloads(
                                 report(force = true)
                                 return@withPermit
                             }
+                            // Hash outside the lock, once.
+                            task.headTailSha = headTailSha(task.file)
                             synchronized(lock) {
                                 inflight.remove(task.file.name)
                                 try { writeManifest() } catch (e: Exception) { }
