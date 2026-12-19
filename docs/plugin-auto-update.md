@@ -134,8 +134,32 @@ button.
 
 ## CI / APK
 
-Filled in after the CI run (see the owner report
-`plugin-auto-update-report.md` delivered with the APKs).
+- Code tip `44ae13ecbb05dbbd975a5d235bcb718534885a3e`
+  (14 small Contents-API commits on
+  `engineering/phase-3-apk-optimization`).
+- CI run `50520596989`: success. Artifact `17322389377`,
+  five APKs.
+- Badging (all 5): `app.netlify.zaynplay`, versionCode 2807,
+  versionName `2.8.7-phase3-plugin-auto-test`, minSdk 26,
+  targetSdk 34, label Zayn Play, launchable MainActivity.
+  Native code: universal arm64-v8a+armeabi-v7a+x86+x86_64;
+  splits single-ABI each.
+- Permissions identical to the previous TEST build; no
+  POST_NOTIFICATIONS.
+- Signing cert DER fingerprint (all 5):
+  `2671b2dde354cb29cdbba3199596614ceed26e8c7b8c993548ca4fa2c0c75b44`
+  — same key as v2.8.7.
+- Sizes / SHA-256: universal 52,279,000 B
+  `e72a9242501acacb0f862fe3cc1a072fc92e99c35ea56e5604e40d228d9bb688`;
+  arm64-v8a 27,846,186 B
+  `125420c9a2c7fc04f2131f6004f425d55859a4ef25a976e203953ae2b6becd00`;
+  armeabi-v7a 26,596,858 B
+  `30abe53bc543e43e98978bd68bcc22317b80d6b36e0a267327965d548db65639`;
+  x86 28,949,262 B
+  `c652a1e19fdcdf212b4d46e5886e2858418dd0393c682fbd120840b397a88b00`;
+  x86_64 29,208,482 B
+  `1fa8d595e054bdb4b1a7e0918b4ead57f9c59723456226c0826f40f0da6e6658`.
+- Main `d5fd7624` verified untouched after push + CI.
 
 ## Owner checklist (phone proof still required)
 
