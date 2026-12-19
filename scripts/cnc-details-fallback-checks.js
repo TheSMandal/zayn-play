@@ -21,7 +21,7 @@ async function heal(card,cheap,details){let t=await cheap(card);if(t)return{...c
  check('home no cheap early return',!hvm.includes('isCheapTitleCard(item)) return item'));
  check('browse no cheap early return',!bvm.includes('isCheapTitleCard(item)) return item'));
  check('cheap capped 12s home+browse',(hvm+bvm).split('withTimeoutOrNull(12_000L)').length-1>=2);
- check('details fallback bounded semaphore',te.includes('detailsFallbackSemaphore = Semaphore(8)')&&hvm.includes('detailsFallbackSemaphore.withPermit')&&bvm.includes('detailsFallbackSemaphore.withPermit'));
+ check('details fallback bounded semaphore',te.includes('detailsFallbackSemaphore = Semaphore(8)')&&hvm.includes('withDetailsPermit')&&bvm.includes('withDetailsPermit'));
  check('cheap attempt budget includes details',te.includes('cheap -> 60_000L'));
  check('visible promotion home+browse',hvm.includes('promoteVisible(items)')&&bvm.includes('promoteVisible(items)'));
  check('search/list enrichment scheduled',bvm.split('scheduleTitleEnrichment(').length>8);
