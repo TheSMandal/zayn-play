@@ -53,6 +53,10 @@ check('selected re-derived live', ze.includes('fun selectedNow()'));
 check('recheck inside permit defers', ze.includes('"deferred"') &&
   ze.includes('outcome == "deferred"'));
 check('manual update still present', ze.includes('"pluginUpdateCheck"'));
+check('auto never reloads selected plugin', ze.includes('Auto path never reloads the SELECTED plugin'));
+check('manifest phase yields (auto)', ze.includes('manifest phase also yields'));
+check('silent refresh keeps selected tab', hvm.includes('silentApplySeq') &&
+  hvm.includes('loadProvidersLocal(silent = true)'));
 
 // Poster paint path untouched by enrichment/update.
 check('home card poster from item.poster', hs.includes('PosterImage(') && hs.includes('item.poster'));
