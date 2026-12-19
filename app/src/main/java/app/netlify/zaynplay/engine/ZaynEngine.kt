@@ -2845,15 +2845,18 @@ class ZaynEngine(
     private suspend fun repoAddLocked(input: String, isolate: Boolean = true): JSONObject {
         if (input.isBlank()) return err("invalid_input", "Enter a repository link or code")
         val url = try {
-            // (v2.3.2 repo instant add) Cap the shortcode leg at
-            // 10 s: parseRepoUrl's redirector GET had no call
-            // timeout, so a stalled shortcode service held the
-            // whole add spinning. URL pastes resolve locally and
-            // never wait. Timeout on a shortcode-shaped input is
-            // the same honest error as an unreachable redirector.
+            // (v2.3.2 repo instant add) Cap the shortcode leg so
+            // a stalled shortcode service cannot hold the whole
+            // add spinning. URL pastes resolve locally and never
+            // wait. (v2.8.6) The cap is 35 s, not 10 s: the
+            // shortcode leg now retries once at 15 s per attempt,
+            // and the old 10 s cap killed valid shortcodes on a
+            // slow first answer ("try again" — owner report).
+            // Timeout on a shortcode-shaped input is the same
+            // honest error as an unreachable redirector.
             // "" sentinel = parse answered "not found"; null =
-            // the 10 s cap fired (only the shortcode leg can).
-            val parsed = withTimeoutOrNull(10_000) {
+            // the 35 s cap fired (only the shortcode leg can).
+            val parsed = withTimeoutOrNull(35_000) {
                 RepositoryManager.parseRepoUrl(input.trim()) ?: ""
             }
             if (parsed == null && input.trim().matches(Regex("^[a-zA-Z0-9!_-]+$"))) {
