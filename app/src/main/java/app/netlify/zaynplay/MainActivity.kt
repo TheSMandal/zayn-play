@@ -55,6 +55,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.netlify.zaynplay.engine.EngineApp
+import app.netlify.zaynplay.ui.home.CncTitleResolver
 import app.netlify.zaynplay.ui.home.PosterLoader
 import app.netlify.zaynplay.engine.EngineLogger
 import app.netlify.zaynplay.engine.EngineStore
@@ -533,6 +534,7 @@ class MainActivity : AppCompatActivity() {
         engineStore = EngineStore(this)
         EngineApp.init(this, engineStore)
         // (v2.5.2) Posters honour the same CloudStream DNS mode.
+        CncTitleResolver.init(this)
         PosterLoader.setDnsMode(EngineApp.dnsMode)
         // (v0.2.6) Host-compat: plugins read the live activity via
         // CommonActivity.INSTANCE.getActivity() (e.g. Cloudflare
@@ -646,6 +648,18 @@ class MainActivity : AppCompatActivity() {
         zaynPlayer.setTextureView(playerSurface)
         zaynDownloads = ZaynDownloads(this, engineStore) { type, data -> pushEngineEvent(type, data) }
         zaynEngine = ZaynEngine(this, engineStore, zaynPlayer, zaynDownloads, engineScope, { type, data -> pushEngineEvent(type, data) })
+        // (v2.9.0) Repo metadata landed (add fill / heal): push the
+        // account snapshot with the real name/photo/original link,
+        // not the placeholder the add-time debounce exported.
+        zaynEngine.onRepoMetadataFilled = {
+            accountViewModel?.scheduleCloudBackup()
+        }
+        // (v2.9.0) Boot heal for placeholder repo records (name/
+        // photo never filled): one bounded background attempt per
+        // such repo; failure leaves the record untouched.
+        engineScope.launch {
+            try { zaynEngine.healPlaceholderRepos() } catch (e: Exception) { }
+        }
         // (v1.0.18 P17-20) (Re-)schedule the auto-backup once per
         // launch from the stored backupFreq/backupFolder.
         ZaynBackupScheduler.schedule(this, engineStore)
@@ -3424,8 +3438,16 @@ class MainActivity : AppCompatActivity() {
                 val reply = zaynEngine.call("appUpdateCheck", JSONObject().put("manual", false), null)
                 if (!reply.optBoolean("ok", false)) null else reply.optJSONObject("data")
             }.getOrNull() ?: return
+            // (v2.9.0) A failed check (rate limit / network /
+            // backoff) is NOT "no update": it must never clear a
+            // pending popup or its snooze. Only a successful
+            // no-update answer clears, and only while update
+            // notifications are still on.
+            if (data.str("error", "").isNotBlank()) return
             if (!data.optBoolean("updateAvailable", false)) {
+                if (!updateNotificationsEnabled()) return
                 withContext(Dispatchers.Main) {
+                    if (!updateNotificationsEnabled()) return@withContext
                     pendingUpdatePopupVersion = null
                     pendingUpdatePopupChangelog = ""
                     pendingUpdatePopupRecord = null
@@ -3435,7 +3457,9 @@ class MainActivity : AppCompatActivity() {
             val version = data.str("version", data.str("latestVersion", "")).trim()
             if (version.isBlank()) return
             val changelog = ZaynUpdater.cleanChangelog(data.str("changelog", ""))
+            if (!updateNotificationsEnabled()) return
             withContext(Dispatchers.Main) {
+                if (!updateNotificationsEnabled()) return@withContext
                 if (pendingUpdatePopupVersion != version) {
                     // A newer version than the snoozed one pops now.
                     updatePopupSnoozedUntilMs = 0L
@@ -3458,6 +3482,7 @@ class MainActivity : AppCompatActivity() {
      * this version within the last hour. Pending is kept, so the
      * hourly repeat needs no new check result. */
     private fun tryShowPendingUpdatePopup() {
+        if (!updateNotificationsEnabled()) return
         if (bannedShowing) return
         if (splashOverlay?.visibility == View.VISIBLE) return
         if (System.currentTimeMillis() < updatePopupSnoozedUntilMs) return
