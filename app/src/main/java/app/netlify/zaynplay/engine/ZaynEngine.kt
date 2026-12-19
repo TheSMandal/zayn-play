@@ -6721,6 +6721,20 @@ class ZaynEngine(
         for (repo in RepositoryManager.getRepositories()) {
             val id = repoId(repo.url)
             if (id in hidden) continue
+            // Auto sweep manifest phase also yields: a feed/
+            // Details/play starting mid-sweep pauses manifest
+            // network until idle (manual tap proceeds).
+            if (!manual) {
+                while (TitleEnricher.playbackActive ||
+                    TitleEnricher.isForegroundBusy() ||
+                    TitleEnricher.isForegroundFeedActive()
+                ) {
+                    if (!store.getSettingBoolean("plugAutoUpd", true)) {
+                        return result(false) { put("skippedAutoCheck", true) }
+                    }
+                    delay(5_000L)
+                }
+            }
             // Force manifest: bypass repo cache AND HTTP cache
             // (RepositoryManager.fetchText forceNetwork) so a
             // just-published update is seen now, not in 15 min.
@@ -6829,6 +6843,19 @@ class ZaynEngine(
                 deferredList.put(p.name)
                 anyRetryableFailure = true
                 continue
+            }
+            // Auto path never reloads the SELECTED plugin: the
+            // user may be reading its Home feed with no feed
+            // token active, and unload/reload breaks in-flight
+            // title/Details calls. It updates on manual Update,
+            // or automatically once another provider is selected.
+            if (!manual) {
+                val savedNow = store.getSettingString("savedProvider", "")
+                if (cand.selected || cand.onNames.any { savedNow == "$id|$it" }) {
+                    deferredList.put(p.name)
+                    anyRetryableFailure = true
+                    continue
+                }
             }
             // Yield to the user: never download/reload ANY
             // plugin under playback, a details/play tap, or a
