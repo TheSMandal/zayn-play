@@ -1927,50 +1927,66 @@ function manifestFetchUrl(rawUrl) {
 // never read. One retry on a transport failure or a missing
 // Location. Failure returns "" — no invented rows, ever.
 async function resolveShortcodeUrl(code, fetchImpl) {
+  // Exact code first: cutt.ly aliases are case-sensitive, so a
+  // legitimate mixed-case alias must win. Only a definitive
+  // not-found tries first-letter-lowercase, then all-lowercase —
+  // the same rescue as the app for keyboard capitalisation.
   const isPy = code.startsWith("!");
-  const shortUrl = isPy
-    ? `https://py.md/${code.slice(1)}` : `https://cutt.ly/${code}`;
-  const invalidPrefix = isPy ? "https://py.md/404" : "https://cutt.ly/404";
-  const homeUrl = isPy ? "https://py.md" : "https://cutt.ly";
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const controller = typeof AbortController !== "undefined"
-      ? new AbortController() : null;
-    const timer = controller
-      ? setTimeout(() => { try { controller.abort(); } catch { /* done */ } },
-          MANIFEST_TIMEOUT_MS)
-      : null;
-    try {
-      const res = await fetchImpl(shortUrl, {
-        headers: {
-          accept: "text/html,application/xhtml+xml",
-          // cutt.ly answers the redirect for browser/app agents;
-          // a bare worker agent can get an interstitial instead.
-          "user-agent": "Mozilla/5.0 (Linux; Android 13) " +
-            "AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/120.0 Mobile Safari/537.36",
-        },
-        redirect: "manual",
-        signal: controller ? controller.signal : undefined,
-      });
-      const location = res && res.headers &&
-        typeof res.headers.get === "function"
-        ? res.headers.get("location") : null;
+  const body = isPy ? code.slice(1) : code;
+  const prefix = isPy ? "!" : "";
+  const candidates = [...new Set([
+    code,
+    prefix + (body ? body[0].toLowerCase() + body.slice(1) : body),
+    prefix + body.toLowerCase(),
+  ])];
+  for (const candidate of candidates) {
+    const candidateIsPy = candidate.startsWith("!");
+    const shortUrl = candidateIsPy
+      ? `https://py.md/${candidate.slice(1)}` : `https://cutt.ly/${candidate}`;
+    const invalidPrefix = candidateIsPy ? "https://py.md/404" : "https://cutt.ly/404";
+    const homeUrl = candidateIsPy ? "https://py.md" : "https://cutt.ly";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = typeof AbortController !== "undefined"
+        ? new AbortController() : null;
+      const timer = controller
+        ? setTimeout(() => { try { controller.abort(); } catch { /* done */ } },
+            MANIFEST_TIMEOUT_MS)
+        : null;
       try {
-        if (res && res.body && typeof res.body.cancel === "function") {
-          await res.body.cancel();
-        }
-      } catch { /* body already gone */ }
-      if (!location) continue;
-      let target;
-      try { target = new URL(location, shortUrl).toString(); }
-      catch { return ""; }
-      if (target.startsWith(invalidPrefix) ||
-          target.replace(/\/+$/, "") === homeUrl) return "";
-      return manifestFetchUrl(target);
-    } catch {
-      // Transport failure: one retry, then honest "".
-    } finally {
-      if (timer) clearTimeout(timer);
+        const res = await fetchImpl(shortUrl, {
+          headers: {
+            accept: "text/html,application/xhtml+xml",
+            // cutt.ly answers the redirect for browser/app agents;
+            // a bare worker agent can get an interstitial instead.
+            "user-agent": "Mozilla/5.0 (Linux; Android 13) " +
+              "AppleWebKit/537.36 (KHTML, like Gecko) " +
+              "Chrome/120.0 Mobile Safari/537.36",
+          },
+          redirect: "manual",
+          signal: controller ? controller.signal : undefined,
+        });
+        const location = res && res.headers &&
+          typeof res.headers.get === "function"
+          ? res.headers.get("location") : null;
+        const status = res && typeof res.status === "number" ? res.status : null;
+        try {
+          if (res && res.body && typeof res.body.cancel === "function") {
+            await res.body.cancel();
+          }
+        } catch { /* body already gone */ }
+        if (status === 404 || status === 410) break;
+        if (!location) continue;
+        let target;
+        try { target = new URL(location, shortUrl).toString(); }
+        catch { return ""; }
+        if (target.startsWith(invalidPrefix) ||
+            target.replace(/\/+$/, "") === homeUrl) break;
+        return manifestFetchUrl(target);
+      } catch {
+        // Transport failure: one retry, then honest "".
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
   }
   return "";
