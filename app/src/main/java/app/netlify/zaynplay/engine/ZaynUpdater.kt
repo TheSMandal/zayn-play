@@ -853,6 +853,17 @@ class ZaynUpdater(
                         if (n < 0) break
                         out.write(buf, 0, n)
                         written += n
+                        // (final-opt) Abort during the stream when
+                        // the body outgrows the release asset's
+                        // declared size: the post-loop size check
+                        // cannot stop a wrong/endless body from
+                        // filling storage first. The catch below
+                        // deletes the partial.
+                        if (expSize > 0 && written > expSize) {
+                            throw java.io.IOException(
+                                "update download exceeded expected size ($written > $expSize bytes)",
+                            )
+                        }
                         val now = System.currentTimeMillis()
                         if (now - lastReport >= 500) {
                             lastReport = now
@@ -949,6 +960,16 @@ class ZaynUpdater(
             apkFile.delete()
             throw e
         } catch (e: Exception) {
+            // (final-opt) A failed download must not leave its
+            // partial behind (the cancellation path already
+            // deletes; a plain I/O failure did not, so a truncated
+            // APK/ZIP sat in cacheDir until the next attempt's
+            // stale-file sweep). Verification failures above return
+            // before this catch and delete their own file; a
+            // verified APK is never deleted here because every
+            // post-verification path returns, not throws.
+            file.delete()
+            if (isZip) apkFile.delete()
             EngineLogger.log("updater", "download failed")
             JSONObject().put("started", false).put("error", "download_failed")
         }
