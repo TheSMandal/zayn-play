@@ -72,6 +72,40 @@ object ProvidersStrings {
     fun addRepoPlaceholder(bn: Boolean) = tr("repo.json URL বা শর্টকোড", "Enter a repo link or shortcode…", bn)
     fun add(bn: Boolean) = tr("যোগ করুন", "Add", bn)
     fun repoAddFailed(bn: Boolean) = tr("রিপো যোগ করা যায়নি — আবার চেষ্টা করুন", "Could not add the repo — try again", bn)
+    fun addingRepository(bn: Boolean) = tr("রিপো যোগ হচ্ছে…", "Adding repository…", bn)
+    fun repoAddError(bn: Boolean, code: String?): String = when (code) {
+        "repo_not_found" -> tr(
+            "এই শর্টকোড বা রিপো পাওয়া যায়নি — বানান দেখে আবার চেষ্টা করুন",
+            "That shortcode or repository was not found — check it and try again",
+            bn,
+        )
+        "shortcode_unreachable" -> tr(
+            "শর্টকোড সার্ভিস উত্তর দিচ্ছে না — ইন্টারনেট দেখে আবার চেষ্টা করুন",
+            "The shortcode service did not answer — check your connection and try again",
+            bn,
+        )
+        "providers_locked" -> tr(
+            "এই অ্যাকাউন্টে প্রোভাইডার বন্ধ রাখা আছে",
+            "Providers are locked for this account",
+            bn,
+        )
+        "repo_url_not_raw" -> tr(
+            "এটা GitHub ওয়েব পেজের লিংক — Raw লিংক বা শর্টকোড দিন",
+            "That is a GitHub web-page link — use its Raw link or a shortcode",
+            bn,
+        )
+        "repo_url_malformed" -> tr(
+            "Raw লিংকটি অসম্পূর্ণ — branch-সহ পুরো লিংক দিন",
+            "That Raw link is incomplete — use the full link including its branch",
+            bn,
+        )
+        "repo_url_not_https" -> tr(
+            "রিপোর লিংকটি HTTPS নয় — নিরাপদ Raw লিংক দিন",
+            "That repository link is not HTTPS — use the secure Raw link",
+            bn,
+        )
+        else -> repoAddFailed(bn)
+    }
 
     // ---- plugin auto-update + update check (HTML:13072, 14501-14522, 11452-11469) ----
     fun plugAutoUpd(bn: Boolean) = tr("প্লাগিন নিজে থেকে আপডেট", "Plugins update themselves", bn)
