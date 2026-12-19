@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.browse
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -376,7 +378,7 @@ fun DetailsScreen(
     // hero and Play below it never moves).
     val runtimeText = formatRuntimeMin(details.durationMin)
     val statusText = when {
-        details.comingSoon -> "Coming Soon"
+        details.comingSoon -> ZaynI18n.t("Coming Soon")
         details.showStatus.isNotBlank() &&
             !details.showStatus.equals("null", ignoreCase = true) -> details.showStatus
         else -> ""
@@ -882,7 +884,7 @@ fun DetailsScreen(
                             )
                             Spacer(modifier = Modifier.width(7.dp))
                             Text(
-                                text = "Plan to Watch",
+                                text = ZaynI18n.t("Plan to Watch"),
                                 color = if (isPtw) pal.onGradient else pal.ink,
                                 fontSize = 15.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1014,8 +1016,7 @@ fun DetailsScreen(
                                             seasonUi.total, seasonUi.currentLabel, bnDl,
                                         )
                                         doneN == visibleEpisodes.size && doneN > 0 ->
-                                            if (bnDl) "সব এপিসোড ডাউনলোড হয়েছে ✓"
-                                            else "All episodes downloaded ✓"
+                                            ZaynI18n.t("All episodes downloaded ✓", "সব এপিসোড ডাউনলোড হয়েছে ✓")
                                         currentIdx >= 0 -> {
                                             val ep = visibleEpisodes[currentIdx]
                                             val se = listOfNotNull(
@@ -1026,31 +1027,22 @@ fun DetailsScreen(
                                                 states[currentIdx]?.pct ?: 0, bnDl,
                                             ) + if (se.isNotBlank()) " • $se" else ""
                                         }
-                                        else -> if (bnDl) {
-                                            "এক ট্যাপে পুরো সিজন ডাউনলোড করুন"
-                                        } else {
-                                            "Download the whole season in one tap"
-                                        }
+                                        else -> ZaynI18n.t("Download the whole season in one tap", "এক ট্যাপে পুরো সিজন ডাউনলোড করুন")
                                     },
                                     color = pal.ink, fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = if (bnDl) {
-                                        "হয়েছে $doneN/${visibleEpisodes.size} • চলছে $dlN • অপেক্ষা $waitN" +
-                                            if (failN > 0) " • ব্যর্থ $failN" else ""
-                                    } else {
-                                        "Done $doneN/${visibleEpisodes.size} • Downloading $dlN • Waiting $waitN" +
-                                            if (failN > 0) " • Failed $failN" else ""
-                                    },
+                                    text = ZaynI18n.t("Done \$doneN/\$arg0 • Downloading \$dlN • Waiting \$waitN", "হয়েছে \$doneN/\$arg0 • চলছে \$dlN • অপেক্ষা \$waitN", "doneN" to doneN, "arg0" to visibleEpisodes.size, "dlN" to dlN, "waitN" to waitN) +
+                                        if (failN > 0) ZaynI18n.t(" • Failed \$failN", " • ব্যর্থ \$failN", "failN" to failN) else "",
                                     color = pal.ink2, fontSize = 12.sp,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
                             if (seasonUi?.active == true) {
                                 Text(
-                                    text = if (bnDl) "থামান" else "Stop",
+                                    text = ZaynI18n.t("Stop", "থামান"),
                                     color = pal.ink, fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
@@ -1248,7 +1240,7 @@ fun DetailsScreen(
                             ZaynIconTile(glyph, tile, size = 24.dp)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = label.uppercase(),
+                                text = ZaynI18n.t(label).uppercase(),
                                 color = pal.ink2, fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp,
                             )
@@ -1420,7 +1412,7 @@ fun DetailsScreen(
                     ZaynIconTile(ZaynGlyph.USERS, ZaynTiles.profiles)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Cast",
+                        text = ZaynI18n.t("Cast"),
                         style = gradHeadingStyle(pal, 16.sp, FontWeight.Bold),
                     )
                 }
@@ -1537,7 +1529,7 @@ fun DetailsScreen(
                                     .padding(horizontal = 20.dp, vertical = 13.dp),
                             )
                             Text(
-                                text = if (bnDl) "বন্ধ করুন" else "Close",
+                                text = ZaynI18n.t("Close", "বন্ধ করুন"),
                                 color = pal.ink, fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
