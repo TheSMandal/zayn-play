@@ -387,7 +387,7 @@ internal fun ZaynPlayerScreen(
                     metrics = runtime.metrics,
                     horizontalSafePadding = horizontalSafePadding,
                     onUnlock = { runtime.unlockPlayerControls() },
-                    showOpeningOverlay = openingGateActive,
+                    showOpeningOverlay = openingGateActive && runtime.stageVisible,
                     backdropArtwork = runtime.artworkUrl,
                     logo = null,
                     title = runtime.title,
