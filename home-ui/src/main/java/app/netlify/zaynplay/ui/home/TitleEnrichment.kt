@@ -104,11 +104,15 @@ class TitleEnricher(
         private const val CONCURRENCY = 4
         /** The one shared budget both instances drain through. */
         private val sharedSemaphore = Semaphore(CONCURRENCY)
+        /** Visible-title lane while a feed refresh runs: at most
+         * 2 title probes compete with section fan-out; the rest
+         * park without holding the shared budget. */
+        private val feedTitleSemaphore = Semaphore(2)
         private const val ATTEMPT_TIMEOUT_MS = 12_000L
         /** Drain in chunks so a newer screen's blanks (enqueued at
          * the front) are not stuck behind a previous provider's
          * whole feed. */
-        private const val DRAIN_CHUNK = 24
+        private const val DRAIN_CHUNK = CONCURRENCY
         private const val MAX_ROUNDS = 3
         private const val RETRY_WINDOW_MS = 5 * 60_000L
         /** Safety bound on queued blanks; oldest dropped past this. */
@@ -265,9 +269,13 @@ class TitleEnricher(
     /** Id -> rounds attempted in the current cycle. */
     private val rounds = ConcurrentHashMap<String, Int>()
     private var worker: Job? = null
+    private val priorityKeys = mutableSetOf<String>()
+    private val retryJobs = mutableSetOf<Job>()
+    private fun itemKey(item: HomeItem): String =
+        "${item.apiName.ifBlank { item.providerName }}|${item.url}".ifBlank { item.id }
 
     /** Queue every blank-titled candidate not already queued/in flight/resting. */
-    fun enqueue(candidates: List<HomeItem>) {
+    fun enqueue(candidates: List<HomeItem>, priorityCount: Int = 0) {
         val now = System.currentTimeMillis()
         // (stability audit) Bound the attempt bookkeeping: a failed
         // id kept its lastAttemptAt entry forever (only success /
@@ -316,7 +324,6 @@ class TitleEnricher(
             val needsHeal = mutableListOf<HomeItem>()
             val seenBlank = HashSet<String>()
             for (item in candidates) {
-                if (needsHeal.size >= 96) break
                 // A literal "Untitled"/"null" from a provider is
                 // blank, not real — it must enrich too.
                 val blankTitle = item.title.isBlank() ||
@@ -330,33 +337,57 @@ class TitleEnricher(
                 // blanks even when all were already queued, so
                 // blank #97+ on a big feed was never enqueued
                 // until a later derive happened to re-present it.
-                val alreadyKnown = pending.containsKey(item.id) ||
-                    item.id in inFlight ||
-                    (lastAttemptAt[item.id]?.let { now - it < RETRY_WINDOW_MS } == true) ||
+                val key = itemKey(item)
+                val alreadyKnown = pending.containsKey(key) ||
+                    key in inFlight ||
+                    (lastAttemptAt[key]?.let { now - it < RETRY_WINDOW_MS } == true) ||
                     cooldownKeys(item).any { (cooldownUntil[it] ?: 0L) > now }
                 if ((blankTitle || blankPoster) && !alreadyKnown &&
                     item.url.isNotBlank() && item.providerName.isNotBlank() &&
-                    seenBlank.add(item.id.ifBlank { "${item.providerName}|${item.url}" })
+                    seenBlank.add(key)
                 ) {
                     needsHeal.add(item)
                 }
             }
-            for (item in needsHeal) {
-                if (pending.containsKey(item.id) || item.id in inFlight) continue
-                val last = lastAttemptAt[item.id]
+            // Blank titles (visible skeletons) before poster-only
+            // blanks, stable within each tier.
+            val ordered = needsHeal.sortedBy {
+                if (it.title.isBlank() || it.title.trim().equals("Untitled", true) ||
+                    it.title.trim().equals("null", true)) 0 else 1
+            }
+            if (priorityCount > 0) {
+                ordered.take(priorityCount).forEach { priorityKeys.add(itemKey(it)) }
+                if (priorityKeys.size > 512) {
+                    val keep = ordered.map { itemKey(it) }.toSet() + pending.keys
+                    priorityKeys.retainAll(keep)
+                }
+            }
+            for (item in ordered) {
+                val key = itemKey(item)
+                if (pending.containsKey(key) || key in inFlight) continue
+                val last = lastAttemptAt[key]
                 if (last != null && now - last < RETRY_WINDOW_MS) continue
-                // Shared cooldown (success/failure, either VM,
-                // any id form of the same card).
                 if (cooldownKeys(item).any { (cooldownUntil[it] ?: 0L) > now }) continue
                 fresh.add(item)
                 added = true
             }
-            if (fresh.isNotEmpty()) {
-                val merged = LinkedHashMap<String, HomeItem>()
-                for (item in fresh) merged[item.id] = item
-                for ((k, v) in pending) if (k !in merged) merged[k] = v
+            // Candidate order is authoritative: re-prioritise
+            // already-pending cards to this screen's order instead
+            // of letting each new partial section leapfrog the
+            // cards already on screen. Old entries not presented
+            // here keep their order at the tail.
+            val merged = LinkedHashMap<String, HomeItem>()
+            for (item in ordered) {
+                val key = itemKey(item)
+                val existing = pending[key]
+                if (existing != null) merged[key] = existing
+                else if (fresh.any { itemKey(it) == key }) merged[key] = item
+            }
+            for ((k, v) in pending) if (k !in merged) merged[k] = v
+            if (merged.keys.toList() != pending.keys.toList() || fresh.isNotEmpty()) {
                 pending.clear()
                 pending.putAll(merged)
+                added = true
             }
             while (pending.size > MAX_PENDING) {
                 // Front = newest screen; drop from the tail (oldest).
@@ -369,7 +400,10 @@ class TitleEnricher(
 
     /** (v2.2.0 profile isolation) Drop queued blanks on switch. */
     fun clearPending() {
-        synchronized(lock) { pending.clear(); inFlight.clear() }
+        synchronized(lock) {
+            pending.clear(); inFlight.clear(); priorityKeys.clear()
+            retryJobs.forEach { it.cancel() }; retryJobs.clear()
+        }
         worker?.cancel(); worker = null
     }
 
@@ -409,18 +443,14 @@ class TitleEnricher(
                     return
                 }
                 val items = pending.values.take(DRAIN_CHUNK)
-                for (item in items) pending.remove(item.id)
-                inFlight.addAll(items.map { it.id })
+                for (item in items) pending.remove(itemKey(item))
+                inFlight.addAll(items.map { itemKey(it) })
                 items
             }
             try {
                 coroutineScope {
                     batch.map { item ->
-                        async {
-                            // Global budget: both enrichers together
-                            // never exceed CONCURRENCY in flight.
-                            sharedSemaphore.withPermit { attempt(item) }
-                        }
+                        async { attempt(item) }
                     }.forEach { it.await() }
                 }
             } finally {
@@ -429,62 +459,60 @@ class TitleEnricher(
                 // there) used to skip this, leaving every id in the
                 // batch in inFlight forever — those titles could
                 // never be enqueued again for the session.
-                synchronized(lock) { inFlight.removeAll(batch.map { it.id }.toSet()) }
+                synchronized(lock) { inFlight.removeAll(batch.map { itemKey(it) }.toSet()) }
             }
         }
     }
 
     private suspend fun attempt(item: HomeItem) {
-        // Foreground pause gate: park (holding the shared permit,
-        // so no other enrichment attempt starts either) while a
-        // details/play the user tapped is in flight. (v2.6.3)
-        // Attempts already fetching when the note landed are
-        // cancelled via cancelInFlightEnrichment and re-queued.
+        val key = itemKey(item)
+        val isPriority = synchronized(lock) { key in priorityKeys }
+        // Park BEFORE taking the shared permit. Details/play park
+        // every probe; a feed refresh parks only non-visible
+        // probes — visible titles use the bounded 2-wide lane so
+        // posters never sit with skeleton names for the whole
+        // (possibly minutes-long) section fan-out.
         while (true) {
             val remaining = foregroundBusyUntilMs - System.currentTimeMillis()
-            // (v2.6.2) Park during a foreground feed load too:
-            // the feed the user is waiting on owns the host
-            // budget; healing resumes the moment it settles.
-            if (remaining <= 0L && !playbackActive &&
-                !isForegroundFeedActive()
-            ) break
+            val feedPark = isForegroundFeedActive() && !isPriority
+            if (remaining <= 0L && !playbackActive && !feedPark) break
             delay(remaining.coerceIn(50L, 500L))
         }
-        lastAttemptAt[item.id] = System.currentTimeMillis()
+        lastAttemptAt[key] = System.currentTimeMillis()
         var seqAtFetch = enrichmentCancelSeq.get()
         val healed = try {
-            // (v2.6.3) Fetch under a child Job handle that
-            // foreground entry can cancel WITHOUT cancelling
-            // this attempt's own async job (cancelling that
-            // would make drain()'s await throw and strand the
-            // rest of the batch). Parent cancellation still
-            // propagates into the child.
             seqAtFetch = enrichmentCancelSeq.get()
             val fetchHandle = Job(currentCoroutineContext()[Job])
             inFlightAttemptJobs.add(fetchHandle)
             try {
-                withContext(fetchHandle) {
-                    withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { fetchHeal(item) }
+                val timeoutMs = if (isPriority) 25_000L else ATTEMPT_TIMEOUT_MS
+                if (isForegroundFeedActive() && isPriority) {
+                    feedTitleSemaphore.withPermit {
+                        sharedSemaphore.withPermit {
+                            withContext(fetchHandle) {
+                                withTimeoutOrNull(timeoutMs) { fetchHeal(item) }
+                            }
+                        }
+                    }
+                } else {
+                    sharedSemaphore.withPermit {
+                        withContext(fetchHandle) {
+                            withTimeoutOrNull(timeoutMs) { fetchHeal(item) }
+                        }
+                    }
                 }
             } finally {
                 inFlightAttemptJobs.remove(fetchHandle)
             }
         } catch (e: CancellationException) {
-            // (v2.6.3) Foreground-cancelled fetch: re-queue
-            // the card at the front (never strand it blank /
-            // resting) and return normally — batch and worker
-            // survive, next attempts park behind the
-            // foreground gate. Real teardown (own job
-            // cancelled: profile switch / worker cancel)
-            // still propagates and never re-queues.
             if (enrichmentCancelSeq.get() != seqAtFetch &&
                 currentCoroutineContext()[Job]?.isCancelled != true
             ) {
-                lastAttemptAt.remove(item.id)
+                lastAttemptAt.remove(key)
                 synchronized(lock) {
-                    if (!pending.containsKey(item.id)) {
+                    if (!pending.containsKey(key)) {
                         val merged = LinkedHashMap<String, HomeItem>()
-                        merged[item.id] = item
+                        merged[key] = item
                         merged.putAll(pending)
                         pending.clear()
                         pending.putAll(merged)
@@ -514,63 +542,72 @@ class TitleEnricher(
             item.poster.trim().equals("null", ignoreCase = true)
         val titleHealed = titleWasBlank && healedTitle.isNotBlank()
         val posterHealed = posterWasBlank && healedPoster.isNotBlank()
+        val fullyHealed = (!titleWasBlank || titleHealed) &&
+            (!posterWasBlank || posterHealed)
         if (titleHealed || posterHealed) {
-            rounds.remove(item.id)
-            lastAttemptAt.remove(item.id)
+            if (fullyHealed) {
+                rounds.remove(key)
+                lastAttemptAt.remove(key)
+                synchronized(lock) { priorityKeys.remove(key) }
+            }
             // Success cooldown: a stale blank copy re-presented by a
             // later derive (or the other VM, whose healed map may
             // not have re-read the store yet) must not immediately
             // re-probe this item. The heal is in the store; the
             // next derive/store re-read paints it without network.
-            noteCooldown(item, RETRY_WINDOW_MS)
+            if (fullyHealed) noteCooldown(item, RETRY_WINDOW_MS)
+            val updated = item.copy(
+                title = if (titleHealed) healedTitle else item.title,
+                poster = if (posterHealed) healedPoster else item.poster,
+                posterHeaders = if (posterHealed &&
+                    healed != null && healed.posterHeaders.isNotEmpty()
+                ) healed.posterHeaders else item.posterHeaders,
+            )
             try {
-                onHealed(
-                    item.copy(
-                        title = if (titleHealed) healedTitle else item.title,
-                        poster = if (posterHealed) healedPoster else item.poster,
-                        posterHeaders = if (posterHealed &&
-                            healed != null && healed.posterHeaders.isNotEmpty()
-                        ) healed.posterHeaders else item.posterHeaders,
-                    ),
-                )
+                onHealed(updated)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Painting/persisting one heal never blocks the queue.
             }
+            if (fullyHealed) return
+            // Partial heal painted; retry only the still-blank
+            // field with the updated item (no 5-minute rest).
+            scheduleRetry(updated, key, isPriority)
             return
         }
-        // Failed or genuinely nameless: retry a few rounds with
-        // backoff, then rest for the retry window. The re-queue is
-        // delayed off-worker so other blanks keep draining.
-        val round = (rounds[item.id] ?: 0) + 1
+        // Failed or genuinely nameless: bounded retry, then rest.
+        scheduleRetry(item, key, isPriority)
+    }
+
+    private fun scheduleRetry(item: HomeItem, key: String, isPriority: Boolean) {
+        val round = (rounds[key] ?: 0) + 1
         if (round >= MAX_ROUNDS) {
-            rounds.remove(item.id)
-            // Failure rest, shared: the other VM does not start its
-            // own probe cycle for an item that just exhausted ours.
-            // (This instance's rest is lastAttemptAt, set above.)
+            rounds.remove(key)
+            synchronized(lock) { priorityKeys.remove(key) }
             noteCooldown(item, RETRY_WINDOW_MS)
             return
         }
-        rounds[item.id] = round
-        // Longer backoff: a blank-title provider (e.g. Hotstar/
-        // Disney, titled=0/100) answers every probe with a full
-        // load(); 2 s/6 s retries just re-flooded it.
+        rounds[key] = round
         val backoffMs = if (round == 1) 10_000L else 30_000L
-        // While this instance backs off + retries, the other VM's
-        // enqueue of the same blank is a duplicate probe — cool it
-        // past the retry + one attempt timeout. The internal retry
-        // below re-queues directly (not via enqueue), so it is not
-        // blocked by its own cooldown.
         noteCooldown(item, backoffMs + ATTEMPT_TIMEOUT_MS + 5_000L)
-        scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO) {
             delay(backoffMs)
             synchronized(lock) {
-                if (!pending.containsKey(item.id) && item.id !in inFlight) {
-                    pending[item.id] = item
+                retryJobs.remove(currentCoroutineContext()[Job])
+                if (!pending.containsKey(key) && key !in inFlight) {
+                    if (isPriority) {
+                        val merged = LinkedHashMap<String, HomeItem>()
+                        merged[key] = item
+                        merged.putAll(pending)
+                        pending.clear()
+                        pending.putAll(merged)
+                    } else {
+                        pending[key] = item
+                    }
                 }
             }
             kick()
         }
+        synchronized(lock) { retryJobs.add(job) }
     }
 }
