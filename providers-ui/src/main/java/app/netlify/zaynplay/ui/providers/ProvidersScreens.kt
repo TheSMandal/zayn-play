@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -40,6 +41,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -151,6 +154,7 @@ private fun RepoTextField(
     modifier: Modifier = Modifier,
     glyph: ZaynGlyph? = null,
     tileColors: Pair<Color, Color> = ZaynTiles.providers,
+    repoInput: Boolean = false,
     onChange: (String) -> Unit,
 ) {
     OutlinedTextField(
@@ -160,6 +164,14 @@ private fun RepoTextField(
             { ZaynIconTile(glyph, tileColors, size = 28.dp) }
         } else null,
         singleLine = true, shape = RoundedCornerShape(999.dp),
+        // Repo links/shortcodes are case-sensitive. The default
+        // sentence capitalisation turned zaynplay into Zaynplay,
+        // which cutt.ly answers 404; autocorrect can alter it too.
+        keyboardOptions = if (repoInput) KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrect = false,
+            keyboardType = KeyboardType.Uri,
+        ) else KeyboardOptions.Default,
         modifier = modifier,
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = pal.text, unfocusedTextColor = pal.text,
@@ -270,7 +282,35 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
             fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
         )
-        if (!state.catalogLoading && state.repos.isEmpty() && state.catalogError == null) {
+        state.addRepoPendingInput?.let { pending ->
+            ProvidersCard(pal) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        color = ZaynTiles.providers.second,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            ProvidersStrings.addingRepository(bn),
+                            color = pal.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            pending,
+                            color = pal.muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        if (!state.catalogLoading && state.repos.isEmpty() &&
+            state.catalogError == null && state.addRepoPendingInput == null
+        ) {
             ProvidersCard(pal) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ZaynIconTile(ZaynGlyph.SERVER, ZaynTiles.providers)
@@ -300,6 +340,13 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         if (icon != null) {
                             PosterImage(
                                 url = icon, contentDescription = repo.name,
+                                // (phase3 fresh-account) Repo photo is a
+                                // 54dp icon, not a poster: priority icon
+                                // lane + icon-size decode, so it never
+                                // queues behind a fresh Home rail of
+                                // posters showing the dark placeholder.
+                                targetMaxPx = 192,
+                                priority = true,
                                 modifier = Modifier.size(54.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(pal.gradientChipBrush(), RoundedCornerShape(14.dp))
@@ -358,6 +405,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             ProvidersStrings.addRepoPlaceholder(bn),
                             Modifier.fillMaxWidth(),
                             glyph = ZaynGlyph.SERVER,
+                            repoInput = true,
                         ) { vm.setEditRepoInput(it) }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -387,10 +435,13 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         ProvidersStrings.addRepoPlaceholder(bn),
                         Modifier.weight(1f),
                         glyph = ZaynGlyph.SERVER,
+                        repoInput = true,
                     ) { vm.setAddRepoInput(it) }
                     Spacer(Modifier.width(8.dp))
                     ProvidersPrimaryButton(
-                        pal, ProvidersStrings.add(bn),
+                        pal,
+                        if (state.addRepoBusy) ProvidersStrings.addingRepository(bn)
+                        else ProvidersStrings.add(bn),
                         enabled = !state.addRepoBusy && state.addRepoInput.isNotBlank(),
                     ) { vm.addRepo() }
                 }
