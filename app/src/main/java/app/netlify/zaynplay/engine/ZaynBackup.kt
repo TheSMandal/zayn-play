@@ -94,7 +94,14 @@ object ZaynBackup {
             repos.put(
                 JSONObject()
                     .put("name", repo.name)
-                    .put("url", repo.url)
+                    // (v2.9.0) Export the ORIGINAL link; import
+                    // canonicalises identity on store, so provOn
+                    // keys still match on the restoring device.
+                    .put(
+                        "url",
+                        com.lagradost.cloudstream3.plugins.RepositoryManager
+                            .displayUrlFor(repo.url),
+                    )
                     .put("iconUrl", repo.iconUrl ?: JSONObject.NULL)
                     .put("description", repo.description ?: JSONObject.NULL),
             )
@@ -110,6 +117,10 @@ object ZaynBackup {
             .put("app", "Zayn Play")
             .put("version", "0.3.0")
             .put("settings", settings)
+            // (v2.9.0 F2) Per-setting change stamps: the import
+            // merge compares these against the local stamps so a
+            // stale snapshot cannot revert a newer local choice.
+            .put("settingsAt", store.settingsAtMap())
             .put("repos", repos)
             .put("provOn", store.readJsonMap("zayn/provOn"))
             // (v2.1.29 account provider state) Explicit-toggle times
@@ -124,6 +135,9 @@ object ZaynBackup {
             // (v2.1.29 E-06) Custom sites + remembered API names were
             // silently lost on restore.
             .put("customSites", store.customSitesMap())
+            // (v2.9.0 F13) Deleted custom sites stay deleted
+            // across devices instead of union-merge resurrection.
+            .put("customSiteTombstones", store.customSiteTombstones())
             .put("providerApiNames", store.providerApiNamesMap())
             // (v2.1.36 sub-profiles) All profiles ride the snapshot.
             // Cloud (includeProfilePhoto=true, account-private) keeps
