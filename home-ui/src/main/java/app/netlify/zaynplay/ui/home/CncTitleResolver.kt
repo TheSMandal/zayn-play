@@ -3,8 +3,13 @@ package app.netlify.zaynplay.ui.home
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -78,13 +83,49 @@ object CncTitleResolver {
             .callTimeout(7, TimeUnit.SECONDS)
             .build()
 
+    // (v2.9.1 speed) System/Smart leg clients are CACHED like
+    // the app client. The old shape built a brand-new
+    // OkHttpClient (cold connection pool, cold dispatcher)
+    // for those legs on EVERY titleFor call that reached
+    // them, so a fallback leg always paid a fresh TCP+TLS
+    // handshake and its connections were thrown away.
+    private val systemClient: OkHttpClient by lazy {
+        clientFor(Dns.SYSTEM)
+    }
+    private val smartClient: OkHttpClient by lazy {
+        clientFor(SmartDns)
+    }
+
     private fun appDnsClient(): OkHttpClient {
         val mode = PosterLoader.currentDnsMode()
         cachedClient?.let { if (it.first == mode) return it.second }
-        if (mode == 9) appContext?.let { SmartDns.init(it) }
-        val built = clientFor(PosterLoader.dnsForMode(mode))
-        cachedClient = mode to built
-        return built
+        // Synchronized build: 8 cheap probes starting together
+        // used to build up to 8 app clients, seven of them
+        // discarded with their pools.
+        synchronized(this) {
+            cachedClient?.let { if (it.first == mode) return it.second }
+            if (mode == 9) appContext?.let { SmartDns.init(it) }
+            val built = clientFor(PosterLoader.dnsForMode(mode))
+            cachedClient = mode to built
+            return built
+        }
+    }
+
+    /**
+     * (v2.9.1 speed) Fallback legs with duplicates removed:
+     * app DNS first, then system, then Smart — but when the
+     * app mode already IS Smart (9, the default) the Smart
+     * leg was the identical resolver run twice, and when the
+     * app mode is system (0) the system leg duplicated the
+     * app leg. A dead path was paid twice (up to 7 s each)
+     * before the title could heal or rest.
+     */
+    private fun legs(): List<Pair<String, OkHttpClient>> {
+        val mode = PosterLoader.currentDnsMode()
+        val out = mutableListOf("app" to appDnsClient())
+        if (mode != 0) out.add("system" to systemClient)
+        if (mode != 9) out.add("smart" to smartClient)
+        return out
     }
 
     /** Cheap title-only card: blank title, poster present,
@@ -169,19 +210,66 @@ object CncTitleResolver {
         val key = "$ott|$id"
         cache[key]?.let { return it }
         if ((negativeUntil[key] ?: 0L) > System.currentTimeMillis()) return ""
-        val title = try {
+        // (v2.9.1 speed) Single-flight per ott|id: Home,
+        // Browse and the play path could each probe the same
+        // card at once (the enrichment shared-probe mark does
+        // not cover the engine play call, and a caller that
+        // timed out at 4 s left the next derive free to
+        // re-probe the same id immediately). One flight per
+        // key now; every caller awaits the same result. The
+        // flight runs in the resolver's own scope, so a
+        // caller cancelling (foreground tap cancels
+        // enrichment) never kills a flight another caller is
+        // waiting on, and the result / negative rest is
+        // recorded even when every caller already timed out
+        // — the old shape recorded neither on caller timeout,
+        // so a slow backend was re-probed on every derive.
+        val flight = CompletableDeferred<String>()
+        val existing = flights.putIfAbsent(key, flight)
+        if (existing != null) return existing.await()
+        flightScope.launch {
+            try {
+                val title = withTimeoutOrNull(FLIGHT_TIMEOUT_MS) {
+                    fetchTitle(ott, id)
+                } ?: ""
+                if (title.isNotBlank()) {
+                    if (cache.size > MAX_CACHE) cache.clear()
+                    cache[key] = title
+                    negativeUntil.remove(key)
+                } else {
+                    if (negativeUntil.size > MAX_CACHE) {
+                        negativeUntil.clear()
+                    }
+                    negativeUntil[key] =
+                        System.currentTimeMillis() + NEGATIVE_MS
+                }
+                flight.complete(title)
+            } catch (e: Exception) {
+                flight.complete("")
+            } finally {
+                flights.remove(key, flight)
+            }
+        }
+        return flight.await()
+    }
+
+    /** In-flight probes by ott|id (single-flight, above). */
+    private val flights =
+        ConcurrentHashMap<String, CompletableDeferred<String>>()
+    private val flightScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Whole-flight bound: deduped legs are at most 3 x 7 s
+    // call timeouts; 22 s guarantees the flight always
+    // settles and records its negative rest.
+    private const val FLIGHT_TIMEOUT_MS = 22_000L
+
+    /** One backend probe: fallback legs in order, first real
+     * title wins, "" when no leg answers with one. */
+    private suspend fun fetchTitle(ott: String, id: String): String =
+        try {
             withContext(Dispatchers.IO) {
-                // Fallback chain: app DNS first, then system,
-                // then Smart DNS — one dead resolver path must
-                // not blank every title. Each leg bounded by
-                // the client call timeout.
-                val legs = listOf(
-                    "app" to appDnsClient(),
-                    "system" to clientFor(Dns.SYSTEM),
-                    "smart" to clientFor(SmartDns),
-                )
                 var result = ""
-                for ((legName, legClient) in legs) {
+                for ((legName, legClient) in legs()) {
                     result = try {
                         val req = Request.Builder()
                             .url(
@@ -239,16 +327,6 @@ object CncTitleResolver {
         } catch (e: Exception) {
             ""
         }
-        if (title.isNotBlank()) {
-            if (cache.size > MAX_CACHE) cache.clear()
-            cache[key] = title
-            negativeUntil.remove(key)
-        } else {
-            if (negativeUntil.size > MAX_CACHE) negativeUntil.clear()
-            negativeUntil[key] = System.currentTimeMillis() + NEGATIVE_MS
-        }
-        return title
-    }
 
     /**
      * (v2.8.9) Smaller real poster for CNC imgcdn templates.
