@@ -417,8 +417,10 @@ val ZaynPlayGradientColors = listOf(
  * Cinzel is SIL OFL 1.1 (Google Fonts). Used by the Home
  * wordmark and the player watermark only; both render in Black.
  */
+// (final-opt) Cinzel Bold removed: both wordmark surfaces request
+// FontWeight.Black, so the Bold entry was never selected for
+// rendering; Black alone renders byte-identically.
 val ZaynWordmarkFontFamily = FontFamily(
-    Font(app.netlify.zaynplay.homeui.R.font.cinzel_bold, FontWeight.Bold),
     Font(app.netlify.zaynplay.homeui.R.font.cinzel_black, FontWeight.Black),
 )
 
