@@ -14,7 +14,7 @@ const check = (name, ok) => { if (ok) pass++; else { fail++; console.log('FAIL',
 
 check('no 96 enqueue cap', !te.includes('needsHeal.size >= 96'));
 check('eligible-per-permit drain (no batch barrier)', te.includes('Eligible-per-permit drain') && !te.includes('DRAIN_CHUNK'));
-check('visible feed lane semaphore 1 (poster first)', te.includes('feedTitleSemaphore = Semaphore(1)'));
+check('visible feed lane semaphore 2 (v2.8.9)', te.includes('feedTitleSemaphore = Semaphore(2)'));
 check('priority bypasses feed park only', te.includes('val feedPark = isForegroundFeedActive() && !isPriority'));
 check('details/play park all probes', te.includes('remaining <= 0L && !playbackActive && !feedPark'));
 check('park before shared permit', te.indexOf('val feedPark') < te.indexOf('sharedSemaphore.withPermit'));
@@ -22,7 +22,7 @@ check('candidate order authoritative reprioritise', te.includes('Candidate order
 check('blank-title partition in shared enqueue', te.includes('Blank titles (visible skeletons) before poster-only'));
 check('canonical apiName|url key', te.includes('item.apiName.ifBlank { item.providerName }}|${item.url}'));
 check('partial heal retries still-blank field', te.includes('Partial heal painted; retry only the still-blank'));
-check('priority attempt timeout bounded 40s', te.includes('PRIORITY_ATTEMPT_TIMEOUT_MS = 40_000L') && te.includes('ATTEMPT_TIMEOUT_MS = 15_000L'));
+check('priority attempt timeout bounded 40s', te.includes('PRIORITY_ATTEMPT_TIMEOUT_MS = 40_000L') && te.includes('ATTEMPT_TIMEOUT_MS = 25_000L'));
 check('retry jobs tracked/cancelled', te.includes('retryJobs.forEach { it.cancel() }'));
 check('priority keys bounded', te.includes('priorityKeys.size > 512'));
 check('home priority = hero + first rail explicit', hvm.includes('priorityItems = state.heroItems + firstRail'));
