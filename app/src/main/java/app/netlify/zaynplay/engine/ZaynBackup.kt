@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.IOException
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -44,6 +45,13 @@ object ZaynBackup {
     const val FILE_PREFIX = "zaynplay-backup-"
     // (v2.1.29 E-61) Kept for compat; real files are timestamped.
     const val FILE_NAME = "zaynplay-backup-0.3.0.json"
+
+    fun ownerHash(value: String): String =
+        if (value.isBlank()) ""
+        else if (value.startsWith("sha256:")) value.removePrefix("sha256:")
+        else MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     fun backupFileName(): String =
         FILE_PREFIX + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
@@ -110,9 +118,18 @@ object ZaynBackup {
         // restore under a different account can be refused outright.
         val owner = store.dataOwner()
         val cloudEntry = store.accountEntry("cloud")
+        val ownerIdValue = owner?.str("id", "")?.ifBlank { cloudEntry?.str("userId", "") ?: "" }
+            ?: (cloudEntry?.str("userId", "") ?: "")
+        val ownerEmailValue = owner?.str("email", "")?.ifBlank {
+            cloudEntry?.str("email", "") ?: store.getSettingString("cloudEmail", "")
+        } ?: (cloudEntry?.str("email", "") ?: store.getSettingString("cloudEmail", ""))
         return JSONObject()
-            .put("ownerId", owner?.str("id", "")?.ifBlank { cloudEntry?.str("userId", "") ?: "" } ?: (cloudEntry?.str("userId", "") ?: ""))
-            .put("ownerEmail", owner?.str("email", "")?.ifBlank { cloudEntry?.str("email", "") ?: store.getSettingString("cloudEmail", "") } ?: (cloudEntry?.str("email", "") ?: store.getSettingString("cloudEmail", "")))
+            // (v2.9.0 leak audit) Owner stamp is hashed: a shareable
+            // backup file must not carry the account email/id in
+            // plain text. Import compares hashes (legacy plain
+            // stamps from older backups still import).
+            .put("ownerIdHash", ownerHash(ownerIdValue))
+            .put("ownerEmailHash", ownerHash(ownerEmailValue.lowercase()))
             .put("format", FORMAT)
             .put("app", "Zayn Play")
             .put("version", "0.3.0")
