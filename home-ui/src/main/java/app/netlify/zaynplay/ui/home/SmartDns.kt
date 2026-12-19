@@ -104,8 +104,12 @@ object SmartDnsScoring {
 }
 
 object SmartDns : Dns {
+    // (v2.9.3 owner rule) Automatic priority is fixed:
+    // Google first, Cloudflare second, then smart others.
+    // Per-host failure demotion may move a host down this
+    // order; manual DNS modes never enter SmartDns.
     val CANDIDATES = listOf(
-        "system", "cloudflare", "google", "quad9",
+        "google", "cloudflare", "system", "quad9",
         "adguard", "dnswatch", "dnssb", "canadianshield",
     )
 
@@ -145,12 +149,10 @@ object SmartDns : Dns {
             isPinnedSystem(h) -> "system"
             h.endsWith("googlevideo.com") || h.endsWith("youtube.com") ||
                 h.endsWith("ytimg.com") -> "google"
-            // (DNS audit) Seed = system (owner evidence:
-            // changing away from Cloudflare made content
-            // arrive; Cloudflare DoH did not). Fallback +
-            // scoring move a host to a faster resolver only
-            // on evidence, per host.
-            else -> "system"
+            // (v2.9.3) Every non-pinned host/provider seeds
+            // on Google; failure falls to Cloudflare, then
+            // the smart candidate order, per host.
+            else -> "google"
         }
     }
 
@@ -176,7 +178,12 @@ object SmartDns : Dns {
                 val f = storeFile ?: return
                 if (!f.exists() || f.length() > 256 * 1024) return
                 val obj = JSONObject(f.readText())
-                val inc = obj.optJSONObject("incumbents")
+                // v2.9.3 priority change: pre-existing
+                // system/cloudflare incumbents must not keep
+                // Google from being tried first. Scores stay.
+                val inc = if (obj.optInt("priorityVersion", 0) >= 293) {
+                    obj.optJSONObject("incumbents")
+                } else null
                 inc?.keys()?.forEach { host ->
                     val v = inc.optString(host, "")
                     if (v in CANDIDATES) incumbents[host] = v
@@ -219,7 +226,8 @@ object SmartDns : Dns {
                     )
                 }
                 f.writeText(
-                    JSONObject().put("incumbents", inc)
+                    JSONObject().put("priorityVersion", 293)
+                        .put("incumbents", inc)
                         .put("scores", sc).toString(),
                 )
             } catch (e: Exception) {
@@ -310,10 +318,8 @@ object SmartDns : Dns {
     private fun probeChallenger(host: String, incumbent: String) {
         probeExecutor.execute {
             val challenger = CANDIDATES
-                .filter { it != incumbent }
-                .minByOrNull {
-                    scores[scoreKey(host, it)]?.samples ?: 0
-                } ?: return@execute
+                .firstOrNull { it != incumbent }
+                ?: return@execute
             val t0 = System.currentTimeMillis()
             try {
                 val ips = resolver(challenger).lookup(host)
@@ -354,12 +360,14 @@ object SmartDns : Dns {
         }
         val incumbent = incumbents[host] ?: seedFor(host)
         // Foreground: incumbent first, at most 2 fallbacks.
+        // Fixed owner order after the per-host incumbent:
+        // a fresh host is google -> cloudflare -> system ->
+        // quad9 -> adguard -> dnswatch -> dnssb ->
+        // canadianshield. Scores never reorder this chain;
+        // only a proven failure demotes the incumbent.
         val order = (listOf(incumbent) +
-            CANDIDATES.filter { it != incumbent }
-                .sortedBy {
-                    scores[scoreKey(host, it)]?.ewmaMs ?: 500.0
-                })
-            .distinct().take(4)
+            CANDIDATES.filter { it != incumbent })
+            .distinct()
         var lastError: Exception? = null
         for ((index, candidate) in order.withIndex()) {
             val t0 = System.currentTimeMillis()
