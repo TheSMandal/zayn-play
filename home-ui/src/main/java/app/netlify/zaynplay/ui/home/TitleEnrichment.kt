@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.home
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -196,7 +197,7 @@ class TitleEnricher(
         // from the 4-wide full-load budget, so a whole CNC
         // feed of blank titles heals in seconds, visible
         // cards first via the same queue order.
-        private val cheapTitleSemaphore = Semaphore(32)
+        private val cheapTitleSemaphore = Semaphore(8)
         // (v2.9.1 speed) Drain accounting is now SEPARATE per
         // lane. The old drain capped ALL active attempts at
         // CONCURRENCY (4), so the 10-wide cheap semaphore was
@@ -209,14 +210,17 @@ class TitleEnricher(
         // semaphore width itself is unchanged (10); the
         // Details-load fallback inside a cheap attempt stays
         // bounded by detailsFallbackSemaphore (4).
-        private const val CHEAP_CONCURRENCY = 32
+        private const val CHEAP_CONCURRENCY = 8
         private val cheapActive =
             java.util.concurrent.atomic.AtomicInteger(0)
 
-        private fun tryAcquireCheapSlot(): Boolean {
+        private fun tryAcquireCheapSlot(priority: Boolean): Boolean {
+            // Background CNC Details loads may use 6 of 8;
+            // 2 slots stay reserved for visible cards.
+            val cap = if (priority) CHEAP_CONCURRENCY else CHEAP_CONCURRENCY - 2
             while (true) {
                 val cur = cheapActive.get()
-                if (cur >= CHEAP_CONCURRENCY) return false
+                if (cur >= cap) return false
                 if (cheapActive.compareAndSet(cur, cur + 1)) return true
             }
         }
@@ -225,7 +229,13 @@ class TitleEnricher(
             cheapActive.decrementAndGet()
         }
         /** Bounds provider load() Details fallback for CNC cards. */
-        val detailsFallbackSemaphore = Semaphore(4)
+        val detailsFallbackSemaphore = Semaphore(8)
+        // (v2.9.3) Title coverage counts (log only, no UI):
+        // queued/healed/failed per process so a phone log
+        // proves coverage instead of guessing from skeletons.
+        val cncQueued = java.util.concurrent.atomic.AtomicInteger(0)
+        val cncHealed = java.util.concurrent.atomic.AtomicInteger(0)
+        val cncFailed = java.util.concurrent.atomic.AtomicInteger(0)
         // (poster-regression fix) The plugin-auto round raised
         // probe budgets to 45 s/85 s and kept priority probes
         // alive across feed starts; on the owner's phone posters
@@ -633,10 +643,15 @@ class TitleEnricher(
                 val key = itemKey(item)
                 if (!seenBlank.add(key)) continue
                 blankCandidates.add(item)
+                // (v2.9.3) CNC blank title is must-heal: a
+                // rest/cooldown stamp never makes it
+                // "already known" — only pending/in-flight do.
+                val cncMustHeal = CncTitleResolver.isCheapTitleCard(item)
                 val alreadyKnown = pending.containsKey(key) ||
                     key in inFlight ||
-                    (lastAttemptAt[key]?.let { now - it < RETRY_WINDOW_MS } == true) ||
-                    cooldownKeys(item).any { (cooldownUntil[it] ?: 0L) > now }
+                    (!cncMustHeal && (
+                        (lastAttemptAt[key]?.let { now - it < RETRY_WINDOW_MS } == true) ||
+                        cooldownKeys(item).any { (cooldownUntil[it] ?: 0L) > now }))
                 if (!alreadyKnown) needsHeal.add(item)
             }
             // Blank titles (visible skeletons) before poster-only
@@ -645,6 +660,13 @@ class TitleEnricher(
                 if (item.title.isBlank() || item.title.trim().equals("Untitled", true) ||
                     item.title.trim().equals("null", true)) 0 else 1
             val orderedNew = needsHeal.sortedBy { titleTier(it) }
+            val freshCnc = orderedNew.count {
+                CncTitleResolver.isCheapTitleCard(it)
+            }
+            if (freshCnc > 0) {
+                val q = cncQueued.addAndGet(freshCnc)
+                Log.i("CncTitle", "coverage queued=$q healed=${cncHealed.get()} failed=${cncFailed.get()} pending=${pending.size}")
+            }
             val freshKeys = orderedNew.map { itemKey(it) }.toSet()
             // Candidate order is authoritative: re-prioritise
             // already-pending cards to this screen's order instead
@@ -786,7 +808,7 @@ class TitleEnricher(
                     var chosen: HomeItem? = null
                     for ((cand, candCheap) in ordered) {
                         if (candCheap) {
-                            if (tryAcquireCheapSlot()) {
+                            if (tryAcquireCheapSlot(itemKey(cand) in priorityKeys)) {
                                 chosen = cand
                                 pickCheap = true
                                 break
@@ -880,8 +902,7 @@ class TitleEnricher(
                 val cheap = CncTitleResolver.isCheapTitleCard(item)
                 val timeoutMs = when {
                     // Cheap probe (<=4s) + Details load fallback.
-                    cheap && isPriority -> PRIORITY_ATTEMPT_TIMEOUT_MS
-                    cheap -> 35_000L
+                    cheap -> 60_000L
                     isPriority -> PRIORITY_ATTEMPT_TIMEOUT_MS
                     else -> ATTEMPT_TIMEOUT_MS
                 }
@@ -1022,6 +1043,10 @@ class TitleEnricher(
                     healed != null && healed.posterHeaders.isNotEmpty()
                 ) healed.posterHeaders else item.posterHeaders,
             )
+            if (titleHealed && CncTitleResolver.isCheapTitleCard(item)) {
+                val h = cncHealed.incrementAndGet()
+                if (h % 20 == 0) Log.i("CncTitle", "coverage queued=${cncQueued.get()} healed=$h failed=${cncFailed.get()}")
+            }
             try {
                 onHealed(updated)
             } catch (e: CancellationException) {
@@ -1034,14 +1059,23 @@ class TitleEnricher(
             scheduleRetry(updated, key, isPriority)
             return
         }
-        // Failed or genuinely nameless: bounded retry, then rest.
+        if (CncTitleResolver.isCheapTitleCard(item)) {
+            val f = cncFailed.incrementAndGet()
+            Log.i("CncTitle", "coverage queued=${cncQueued.get()} healed=${cncHealed.get()} failed=$f provider=${item.providerName}")
+        }
         scheduleRetry(item, key, isPriority)
     }
 
     private fun scheduleRetry(item: HomeItem, key: String, isPriority: Boolean) {
         val epochAtSchedule = queueEpoch.get()
         val round = (rounds[key] ?: 0) + 1
-        if (round >= MAX_ROUNDS) {
+        // (v2.9.3 owner must-rule) Every CNC content title
+        // must arrive: no MAX_ROUNDS, no 5-minute rest, no
+        // wake cap. Capped backoff only; provider/profile
+        // switch still stops stale work via epoch check.
+        val cncMustHeal = item.title.isBlank() &&
+            CncTitleResolver.isCheapTitleCard(item)
+        if (round >= MAX_ROUNDS && !cncMustHeal) {
             rounds.remove(key)
             // (plugin-auto round) A VISIBLE card that exhausted
             // its rounds wakes again while the user sits on it
@@ -1081,8 +1115,10 @@ class TitleEnricher(
             noteCooldown(item, RETRY_WINDOW_MS)
             return
         }
-        rounds[key] = round
+        rounds[key] = minOf(round, 12)
         val backoffMs = when {
+            cncMustHeal && isPriority -> minOf(2_000L * round, 10_000L)
+            cncMustHeal -> minOf(5_000L * round, 20_000L)
             isPriority && round == 1 -> 5_000L
             isPriority -> 15_000L
             round == 1 -> 10_000L
