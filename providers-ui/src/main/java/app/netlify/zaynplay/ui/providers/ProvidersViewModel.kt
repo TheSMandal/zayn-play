@@ -141,6 +141,8 @@ class ProvidersViewModel(
     // mid-fetch, so a pre-toggle reply flipped the switch back OFF —
     // "turn on doesn't take / turns off by itself").
     private val catalogSeq = AtomicLong(0)
+    private val deletingRepos: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
     private data class ToggleMark(val on: Boolean, val autoOff: Boolean, val catalogSeq: Long, val atMs: Long)
     private val toggleMarks = mutableMapOf<String, ToggleMark>()
     private var loadPollJob: Job? = null
@@ -475,7 +477,13 @@ class ProvidersViewModel(
                         }
                     }.awaitAll()
                     for ((id, rows, fresh) in results) {
-                        if (rows == null) dead.add(id) else byRepo[id] = rows
+                        if (rows == null) {
+                            dead.add(id)
+                            // Keep last-good rows painted: a dead/
+                            // offline manifest must not erase known
+                            // providers or drop counts to zero.
+                            _uiState.value.providersByRepo[id]?.let { byRepo[id] = it }
+                        } else byRepo[id] = rows
                         if (fresh != null) freshRepos[id] = fresh
                     }
                 }
@@ -610,6 +618,10 @@ class ProvidersViewModel(
     }
 
     private fun applyCatalog(repos: List<RepoItem>, byRepo: Map<String, List<ProviderRow>>, dead: Set<String>, seq: Long = catalogSeq.get()) {
+        // A catalog started before an add/delete/profile switch
+        // must never overwrite newer state (erase a new card or
+        // resurrect a deleted repo).
+        if (seq < catalogSeq.get()) return
         val guarded = byRepo.mapValues { (_, rows) -> guardRows(rows, seq) }
         _uiState.update {
             it.copy(
@@ -839,6 +851,7 @@ class ProvidersViewModel(
                 val added = data.optJSONObject("repo")?.let { r ->
                     parseRepos(JSONObject().put("repos", JSONArray().put(r))).firstOrNull()
                 }
+                catalogSeq.incrementAndGet()
                 _uiState.update { state ->
                     val repos = if (added == null) state.repos
                     else if (state.repos.any { it.id == added.id })
@@ -902,11 +915,13 @@ class ProvidersViewModel(
             }
             return
         }
+        if (!deletingRepos.add(repoId)) return
         deleteArmJob?.cancel()
         _uiState.update { it.copy(confirmDeleteRepoId = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 callData("repoRemove", JSONObject().put("repoId", repoId))
+                catalogSeq.incrementAndGet()
                 // (v2.1.39 sync audit) Same for delete/hide: the
                 // removal must sync, or clear+login resurrects the
                 // repo in this profile from the stale snapshot.
@@ -920,6 +935,8 @@ class ProvidersViewModel(
                 throw e
             } catch (e: Exception) {
                 toast(ProvidersStrings.testReasonText((e as? EngineError)?.code))
+            } finally {
+                deletingRepos.remove(repoId)
             }
         }
     }
@@ -967,8 +984,10 @@ class ProvidersViewModel(
             toggleMarks[k] = ToggleMark(nowOn, false, tapSeq, System.currentTimeMillis())
         }
         applyLocalOn(keys, nowOn, false)
+        // Busy mark in the same tick as the tap: a rapid second
+        // tap must not cancel/reverse this toggle.
+        _uiState.update { it.copy(togglingKeys = it.togglingKeys + key) }
         val job = viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(togglingKeys = it.togglingKeys + key) }
             try {
                 val data = callData(
                     "providerSetOn",
@@ -1304,8 +1323,8 @@ class ProvidersViewModel(
 
     fun runPluginUpdateCheck() {
         if (_uiState.value.updateChecking) return
+        _uiState.update { it.copy(updateChecking = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(updateChecking = true) }
             try {
                 // runUpdateCheck (HTML:11452-11469): pluginUpdateCheck, 120 s native timeout.
                 val data = callData("pluginUpdateCheck", JSONObject().put("manual", true))
