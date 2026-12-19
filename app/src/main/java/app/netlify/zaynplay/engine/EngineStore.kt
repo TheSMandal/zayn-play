@@ -77,6 +77,11 @@ class EngineStore(context: Context) : HomeSettings {
          * same-account return, but a DIFFERENT account signing in must
          * never inherit or upload it. Not a setting: never synced. */
         private const val KEY_DATA_OWNER = "zayn/dataOwner"
+        /** (plugin-auto round) Automatic plugin-update bookkeeping
+         * {lastAttemptAt,lastSuccessAt,nextRetryAt,failedHashes}.
+         * Deliberately NOT a setting: device-local scheduling
+         * state, never synced/backed up/reset with user settings. */
+        private const val KEY_PLUGIN_AUTO = "zayn/pluginAutoUpdate"
 
         // (v2.1.29 E-57) Shared across EngineStore instances (worker vs
         // engine read-modify-write was unprotected with a per-instance lock).
@@ -1182,6 +1187,19 @@ class EngineStore(context: Context) : HomeSettings {
                 apiNamesCacheRaw = null
                 apiNamesCacheObj = null
             }
+        }
+    }
+
+    /** (plugin-auto round) Persisted auto-update state object. */
+    fun pluginAutoState(): JSONObject = try {
+        JSONObject(prefs.getWrapper(KEY_PLUGIN_AUTO) ?: "{}")
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    fun savePluginAutoState(state: JSONObject) {
+        synchronized(mapLock) {
+            prefs.setWrapper(KEY_PLUGIN_AUTO, state.toString())
         }
     }
 
