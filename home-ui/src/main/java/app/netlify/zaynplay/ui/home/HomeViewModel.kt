@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
@@ -764,15 +765,13 @@ class HomeViewModel(
                 existing?.cancel()
                 val gen = bumpFeedGen(provider.key)
                 val created = viewModelScope.async(Dispatchers.IO) {
-                    // (v2.6.2) Park title enrichment for the
-                    // whole foreground feed; no whole-feed cap
-                    // (per-section terminal budgets bound it).
-                    val feedToken = TitleEnricher.beginForegroundFeed()
-                    try {
-                        fetchFeed(provider, gen)
-                    } finally {
-                        TitleEnricher.endForegroundFeed(feedToken)
-                    }
+                    // (plugin-auto round) The foreground-feed
+                    // token is held by the FOREGROUND caller
+                    // (loadFeed), not by this shared fetch: a
+                    // background stale-refresh / prefetch joining
+                    // or starting the fetch must not park title
+                    // enrichment for its whole fan-out.
+                    fetchFeed(provider, gen)
                 }
                 feedInFlight[provider.key] = created
                 created.invokeOnCompletion {
@@ -824,6 +823,8 @@ class HomeViewModel(
      * first (covers the store-load race at cold start), then makes
      * the one cheap `details` call per card.
      */
+    /** Provider whose cards last took the priority lane. */
+    private var lastEnrichProviderKey: String? = null
     private val titleEnricher = TitleEnricher(
         scope = viewModelScope,
         fetchHeal = { item ->
@@ -916,15 +917,35 @@ class HomeViewModel(
      * blank titles to the visible lane / queue front. */
     fun prioritizeVisibleTitles(items: List<HomeItem>) {
         if (items.isEmpty()) return
-        titleEnricher.enqueue(items, priorityCount = items.size)
+        // (plugin-auto round) Real promotion, not a re-enqueue:
+        // already-queued/resting viewport cards jump the queue
+        // and take the visible lane (see TitleEnrichment).
+        titleEnricher.promoteVisible(items)
+    }
+
+    /** (plugin-auto round) Plugins updated silently in the
+     * background: refresh the provider tabs from local state
+     * only — never force a feed reload while the selected
+     * provider is unchanged / being read. */
+    fun onPluginsUpdatedSilently() {
+        loadProvidersLocal()
     }
 
     private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
-        val first = detailsHealFor(item, item.providerName)
+        // (plugin-auto round) Each details call gets its OWN
+        // 40 s budget (the Details screen's cap): the second
+        // apiName call used to share whatever was left of the
+        // probe timeout after a slow first call.
+        val first = withTimeoutOrNull(40_000L) {
+            detailsHealFor(item, item.providerName)
+        } ?: item
         val merged = mergeHeal(item, first)
         if (merged.title.isNotBlank() && merged.poster.isNotBlank()) return merged
         if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
-            return mergeHeal(merged, detailsHealFor(item, item.apiName))
+            val second = withTimeoutOrNull(40_000L) {
+                detailsHealFor(item, item.apiName)
+            } ?: item
+            return mergeHeal(merged, second)
         }
         return merged
     }
@@ -1792,7 +1813,20 @@ class HomeViewModel(
                 // terminal budgets + progressive paint.
                 // (v2.1.74) A user refresh forces a NEW fetch instead of
                 // joining a prefetch that started before the refresh.
-                val sections = fetchFeedShared(provider, forceNew = force)
+                val sections = if (background) {
+                    fetchFeedShared(provider, forceNew = force)
+                } else {
+                    // Foreground feed: park non-visible title
+                    // probes for the fan-out (visible lane keeps
+                    // running); token held even when joining a
+                    // fetch a background refresh started.
+                    val feedToken = TitleEnricher.beginForegroundFeed()
+                    try {
+                        fetchFeedShared(provider, forceNew = force)
+                    } finally {
+                        TitleEnricher.endForegroundFeed(feedToken)
+                    }
+                }
                 // (v2.1.25 Fix 6e) Sections that all arrive empty are
                 // the same "no content" as no sections at all — without
                 // this the screen painted tabs + dock over nothing
@@ -2549,9 +2583,23 @@ class HomeViewModel(
             state.dynamicSections.flatMap { it.items.take(6) }
         val rest = state.trending.drop(6) + state.series + state.movies +
             state.dynamicSections.flatMap { it.items.drop(6) } + state.byw
+        // (plugin-auto round) Priority lane = hero + FIRST rail
+        // only (explicit keys), not first-6 of every rail: on a
+        // CNC feed that was 100+ "priority" cards and the names
+        // on screen waited behind off-screen rails. Queue ORDER
+        // still leads with every rail's first cards; the actual
+        // viewport promotes itself via promoteVisible on scroll.
+        // A provider switch clears the old provider's stale
+        // priority marks first.
+        if (state.selectedKey != lastEnrichProviderKey) {
+            lastEnrichProviderKey = state.selectedKey
+            titleEnricher.clearPriority()
+        }
+        val firstRail = state.dynamicSections.firstOrNull { it.items.isNotEmpty() }
+            ?.items?.take(6) ?: state.trending.take(6)
         titleEnricher.enqueue(
             visible.sortedBy { if (it.title.isBlank()) 0 else 1 } + rest,
-            priorityCount = visible.count { it.title.isBlank() },
+            priorityItems = state.heroItems + firstRail,
         )
     }
 
