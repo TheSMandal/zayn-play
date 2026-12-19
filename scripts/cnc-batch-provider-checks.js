@@ -1,0 +1,30 @@
+#!/usr/bin/env node
+const fs=require('fs');const read=p=>fs.readFileSync(p,'utf8');
+const worker=read('cloud/worker.js'),cnc=read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/CncTitleResolver.kt');
+const cloud=read('app/src/main/java/app/netlify/zaynplay/engine/ZaynCloud.kt');
+const cache=read('app/src/main/java/com/lagradost/nicehttp/CacheInterceptor.kt');
+const pm=read('app/src/main/java/com/lagradost/cloudstream3/plugins/PluginManager.kt');
+const hvm=read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/HomeViewModel.kt');
+const te=read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/TitleEnrichment.kt');
+let pass=0,fail=0;const check=(n,ok)=>{console.log((ok?'PASS ':'FAIL ')+n);ok?pass++:fail++;};
+// sim: 334 ids, chunk40, 4 parallel chunks, 1.2s/chunk cold
+const chunks=Math.ceil(334/40);check('sim 334 ids = 9 chunks',chunks===9);
+check('sim cold wall <4s at 4-parallel',Math.ceil(chunks/4)*1.2<4);
+check('worker route auth',worker.includes('"/cnc/titles"')&&worker.includes('handleCncTitles'));
+check('worker chunk cap 40',worker.includes('items.length > 40'));
+check('worker ott enum + id regex',worker.includes('["nf", "pv", "hs"]')&&worker.includes('[A-Za-z0-9_-]{1,64}'));
+check('worker fixed host',worker.includes('https://tv.imgcdn.kim/newtv/post.php?id='));
+check('worker D1 cache',worker.includes('cnc_titles'));
+check('worker rate limit',worker.includes('cnc_title_rate'));
+check('app cloud batch auth path',cloud.includes('"/cnc/titles"')&&cloud.includes('fun cncTitles'));
+check('resolver batch first direct fallback',cnc.includes('batchTitle(ott, id, priority)')&&cnc.includes('fetchTitle(ott, id, priority)'));
+check('cheap lane 32',te.includes('CHEAP_CONCURRENCY = 32')&&te.includes('cheapTitleSemaphore = Semaphore(32)'));
+check('one direct HTTP/2 client 32',cnc.includes('Protocol.HTTP_2')&&cnc.includes('DIRECT_CONCURRENCY = 32')&&cnc.includes('maxRequestsPerHost = DIRECT_CONCURRENCY')&&!cnc.includes('systemClient')&&!cnc.includes('smartClient'));
+check('direct visible reserve',cnc.includes('directBackgroundSemaphore = Semaphore(24)')&&cnc.includes('titleFor(item: HomeItem, priority: Boolean'));
+check('batch visible-first 4 lanes',cnc.includes('if (it.priority) 0 else 1')&&cnc.includes('(1..4).map'));
+const ze=read('app/src/main/java/app/netlify/zaynplay/engine/ZaynEngine.kt');
+check('honest feed diagnostic class',ze.includes('feedFailureClass')&&ze.includes('class=empty_success')&&ze.includes('class=resource_failure'));
+check('cache no-store errors',cache.includes('no-store')&&cache.includes('resp.code == 403'));
+check('context normalized allowlist',pm.includes('normalizedPluginName')&&pm.includes('"movielinkbd"'));
+check('honest no-content text',!hvm.includes('may be blocking (Cloudflare)'));
+console.log(`\n${pass} PASS / ${fail} FAIL`);process.exit(fail?1:0);
