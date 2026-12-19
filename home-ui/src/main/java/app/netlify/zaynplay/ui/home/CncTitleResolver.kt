@@ -293,6 +293,8 @@ object CncTitleResolver {
                     winner.complete(t)
                 } else if (--remaining == 0 && !winner.isCompleted) {
                     winner.complete("")
+                } else {
+                    // one leg settled blank; other still racing
                 }
             }
         }
