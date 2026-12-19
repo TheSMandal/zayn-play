@@ -519,6 +519,10 @@ class HomeViewModel(
      *    no details are fetched for a neighbour.
      */
     private var providerPrefetchForKey: String? = null
+    // Providers whose plugin shows its own human-verify dialog
+    // inside getMainPage/load: verify must only ever trigger
+    // for the selected provider in foreground, never preload.
+    private val ownSolverNames = setOf("MovieLinkBD", "MLSBD")
 
     private fun scheduleProviderPrefetch(selectedKey: String) {
         if (readBoolSetting("wifiOnly", false)) {
@@ -564,6 +568,7 @@ class HomeViewModel(
                     providers.getOrNull(idx + d),
                 )
             }.distinctBy { it.key }
+                .filter { it.name !in ownSolverNames }
             for (provider in neighbours) {
                 if (_uiState.value.selectedKey != selectedKey) return@launch
                 if (prefetchCompeting()) return@launch
@@ -907,6 +912,13 @@ class HomeViewModel(
      * MainAPI name the engine resolves/loads under), retry ONCE
      * under apiName before giving the queue a blank to retry.
      */
+    /** Actually-visible cards reported by rails: promote their
+     * blank titles to the visible lane / queue front. */
+    fun prioritizeVisibleTitles(items: List<HomeItem>) {
+        if (items.isEmpty()) return
+        titleEnricher.enqueue(items, priorityCount = items.size)
+    }
+
     private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
         val first = detailsHealFor(item, item.providerName)
         val merged = mergeHeal(item, first)
@@ -1649,7 +1661,11 @@ class HomeViewModel(
         // completion (up to the 60 s cap) alongside C, competing
         // with resolve/playback. Caches are kept: returning to a
         // tab still paints instantly.
-        feedInFlight.entries.filter { it.key != key }.forEach { it.value.cancel() }
+        feedInFlight.entries.filter { entry ->
+            entry.key != key &&
+                _uiState.value.providers.firstOrNull { it.key == entry.key }?.name !in ownSolverNames
+        }.forEach { it.value.cancel() }
+        prefetchNegativeUntil.remove(key)
         feedRetryJobs.entries.filter { it.key != key }.forEach { it.value.cancel() }
         val cached = feedMem[key]
         _uiState.update {
@@ -1674,6 +1690,7 @@ class HomeViewModel(
                 heroItems = if (cached == null && it.feedKey != key) emptyList() else it.heroItems,
                 byw = if (cached == null && it.feedKey != key) emptyList() else it.byw,
                 feedLoading = if (cached == null) true else it.feedLoading,
+                refreshing = false,
                 showPicker = false,
                 // (v2.1.35) Filter is provider-scoped: switching
                 // provider clears it (never silently re-applied to
@@ -1819,6 +1836,9 @@ class HomeViewModel(
                     )
                 }
             } catch (e: CancellationException) {
+                if (_uiState.value.selectedKey == key && feedJob?.isActive != true) {
+                    _uiState.update { it.copy(refreshing = false) }
+                }
                 throw e
             } catch (e: Exception) {
                 val code = (e as? EngineError)?.code ?: "engine_error"
@@ -1933,9 +1953,35 @@ class HomeViewModel(
                 }
             }
         } else {
+            // Own-solver providers: one section first, alone, so
+            // base-resolve + human verify happen once and populate
+            // plugin cookies/state before the remaining sections
+            // fan out (18 simultaneous first entries queued on the
+            // plugin verify mutex and burned their caps waiting).
+            var fanOutFrom = 0
+            if (provider.name in ownSolverNames && sectionCount > 1) {
+                fanOutFrom = 1
+                try {
+                    val data = callData(
+                        "homeFeedSection",
+                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", 0),
+                    )
+                    verifyFeedProvider(data, provider)
+                    byIndex[0] = parseFeedSections(data, provider)
+                    publishPartialSections(byIndex, sectionCount, provider, partialPublishedItems)
+                } catch (e: TimeoutCancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if ((e as? EngineError)?.code == "no_content") {
+                        synchronized(legitEmpty) { legitEmpty.add(0) }
+                    }
+                }
+            }
             coroutineScope {
                 val sem = FeedSectionGate.semaphore // (v2.4.7) one global section budget, Home + Browse
-                val jobs = (0 until sectionCount).map { i ->
+                val jobs = (fanOutFrom until sectionCount).map { i ->
                     async {
                         sem.withPermit {
                             try {
@@ -2449,6 +2495,11 @@ class HomeViewModel(
                     0
                 },
                 feedLoading = if (partial) it.feedLoading else false,
+                refreshing = if (partial && (dynamic.isNotEmpty() || heroItems.isNotEmpty())) {
+                    false
+                } else {
+                    it.refreshing
+                },
                 feedError = null,
             )
         }
@@ -2500,6 +2551,7 @@ class HomeViewModel(
             state.dynamicSections.flatMap { it.items.drop(6) } + state.byw
         titleEnricher.enqueue(
             visible.sortedBy { if (it.title.isBlank()) 0 else 1 } + rest,
+            priorityCount = visible.count { it.title.isBlank() },
         )
     }
 
