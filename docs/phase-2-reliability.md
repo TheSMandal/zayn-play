@@ -76,3 +76,11 @@ Change quality on a paused download — refetches, never splices.
 Start an update download, kill the app mid-download, reopen and download
 again — progress resumes instead of restarting; install only after verify.
 Login/signup OTP still works normally.
+
+## Owner-test fix (black screen / dead Login-Signup taps)
+Phase 1 narrowed Browse/Account/Providers host recomposition with
+derivedStateOf(toast/backStack). Account child screens (Login, Settings,
+Downloads) read vm.uiState.value directly and rely on the host recomposing
+on every uiState change, so welcome->login/signup mode changes never
+repainted. All three hosts restored to full collectAsState (main
+behaviour). versionName 2.8.7-phase2-fix-test, versionCode 2807.
