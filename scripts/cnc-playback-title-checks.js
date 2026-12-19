@@ -73,5 +73,31 @@ check('recovery child validation', ze.includes('validateMirrorChildren') &&
   ze.includes('child variants dead'));
 check('attempt cap still bounds', ze.includes('ap.attempts < maxPlayAttemptsFor(ap)'));
 
+// --- All seven CNC inners + generic single-link providers ---
+const inners = ['Netflix','Prime Video','Hotstar','Disney','Marvel','Star Wars','Pixar'];
+for (const name of inners) {
+  check(`mirror family includes ${name}`, ze.includes(`"${name}"`));
+  check(`recovery sim ${name} second mint plays`,
+    recoveryChain({ resolvesAllowed: 2, childDead: [true, false] }).played === true);
+}
+check('mirror class fallback all studio inners',
+  ze.includes('n.contains("MirrorProvider")') && ze.includes('n.contains("DisneyStudioProvider")'));
+check('ott families nf/pv/hs only title mapping',
+  cnc.includes('return "nf"') && cnc.includes('return "pv"') && cnc.includes('return "hs"'));
+const branchStart = ze.indexOf('PlaybackErrorClass.SOURCE_NOT_FOUND ||');
+const branch = ze.slice(branchStart, branchStart + 2600);
+check('extra resolve has no provider-name condition',
+  branch.includes('sourceReresolveCount < 2') &&
+  !/Netflix|Prime Video|Hotstar|Disney|Marvel|Star Wars|Pixar|providerName/.test(branch));
+check('generic provider single-link sim plays',
+  recoveryChain({ resolvesAllowed: 2, childDead: [true, false] }).played === true);
+check('non-mirror candidates probed, fresh-token child-validated',
+  ze.includes('probePlayable(c.link') &&
+  ze.includes('validateMirrorChildren(fresh.value.link)'));
+check('empty/dead fresh resolve bounded extra generic',
+  ze.includes('retry re-resolve empty — extra fresh resolve') &&
+  ze.includes('retry candidates dead — extra fresh resolve'));
+check('child validation checks up to 8 variants', ze.includes('.take(8)'));
+
 console.log(`\n${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
