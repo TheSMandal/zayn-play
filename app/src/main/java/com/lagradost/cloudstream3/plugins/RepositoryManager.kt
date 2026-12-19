@@ -333,6 +333,8 @@ object RepositoryManager {
             .distinct()
     }
 
+    // Worst case 6+5 + 4+5 + 4+5 = 29 s, inside the engine's
+    // 35 s repo-add cap, so a case rescue is never cut off.
     private suspend fun resolveShortcode(code: String): String? {
         val candidates = shortcodeCandidates(code)
         for ((index, candidate) in candidates.withIndex()) {
@@ -358,7 +360,7 @@ object RepositoryManager {
             }
 
             val primary = shortcodeAttempt(shortUrl, fallbackClient = false,
-                timeoutSeconds = if (index == 0) 10 else 7)
+                timeoutSeconds = if (index == 0) 6 else 4)
             usableLocation(primary.location)?.let {
                 EngineLogger.log(
                     "repo",
@@ -386,7 +388,7 @@ object RepositoryManager {
             // redirector only; TLS still authenticates the host and
             // the final manifest still uses the normal client/DNS.
             val fallback = shortcodeAttempt(shortUrl, fallbackClient = true,
-                timeoutSeconds = 8)
+                timeoutSeconds = 5)
             usableLocation(fallback.location)?.let {
                 EngineLogger.log(
                     "repo",
