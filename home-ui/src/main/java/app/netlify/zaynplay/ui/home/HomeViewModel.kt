@@ -619,37 +619,21 @@ class HomeViewModel(
     private suspend fun prefetchNeighbourTitles(
         sections: List<HomeSection>,
     ) {
-        val targets = sections.flatMap { it.items.take(3) }
+        // (v2.9.5) ALL neighbour CNC titles, not first 24:
+        // switching provider must paint every name at once.
+        val targets = sections.flatMap { it.items }
             .filter { CncTitleResolver.isCheapTitleCard(it) }
-            .distinctBy { it.id }.take(24)
+            .distinctBy { it.id }
         if (targets.isEmpty()) return
-        kotlinx.coroutines.coroutineScope {
-            targets.map { item ->
-                async(Dispatchers.IO) {
-                    try {
-                        val t = withTimeoutOrNull(12_000L) {
-                            CncTitleResolver.titleFor(item, priority = false)
-                        } ?: ""
-                        if (t.isNotBlank()) {
-                            val healedItem = item.copy(title = t)
-                            saveHealed(healedItem)
-                            if (healedItem.apiName.isNotBlank() &&
-                                healedItem.apiName != healedItem.providerName
-                            ) {
-                                saveHealed(
-                                    healedItem.copy(
-                                        providerName = healedItem.apiName,
-                                    ),
-                                )
-                            }
-                            TitleEnricher.publishHealed(healedItem)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                    }
-                }
-            }.forEach { it.await() }
+        CncTitleResolver.bulkTitles(targets, priority = false) { item, t ->
+            val healedItem = item.copy(title = t)
+            saveHealed(healedItem)
+            if (healedItem.apiName.isNotBlank() &&
+                healedItem.apiName != healedItem.providerName
+            ) {
+                saveHealed(healedItem.copy(providerName = healedItem.apiName))
+            }
+            TitleEnricher.publishHealed(healedItem)
         }
     }
 
@@ -967,7 +951,7 @@ class HomeViewModel(
     }
 
     private fun mergeHeal(base: HomeItem, healed: HomeItem): HomeItem = base.copy(
-        title = if (base.title.isBlank() && healed.title.isNotBlank()) healed.title else base.title,
+        title = if ((base.title.isBlank() || base.title.trim().equals("Untitled", true) || base.title.trim().equals("null", true)) && healed.title.isNotBlank()) healed.title else base.title,
         poster = if (base.poster.isBlank() && healed.poster.isNotBlank()) healed.poster else base.poster,
         backgroundPoster = if (base.backgroundPoster.isBlank() && healed.backgroundPoster.isNotBlank()) healed.backgroundPoster else base.backgroundPoster,
         posterHeaders = if (base.poster.isBlank() && healed.poster.isNotBlank() &&
@@ -1013,10 +997,16 @@ class HomeViewModel(
         val isCncBlank = item.title.isBlank() &&
             CncTitleResolver.isCheapTitleCard(item)
         if (isCncBlank) {
-            val raced = withTimeoutOrNull(12_000L) {
-                CncTitleResolver.titleFor(item, priority)
+            val raced = withTimeoutOrNull(9_000L) {
+                CncTitleResolver.titleFor(item, priority, force = true)
             } ?: ""
-            if (raced.isNotBlank()) return item.copy(title = raced)
+            // (v2.9.5) No Details dependency for CNC titles:
+            // a race miss used to hold this cheap-lane slot
+            // through 25 s + 10 s Details loads, starving
+            // every card behind it (owner: titles only after
+            // Details+back). Return blank fast; the queue
+            // retries the race in <=3 s until it lands.
+            return if (raced.isNotBlank()) item.copy(title = raced) else item
         }
         val first = TitleEnricher.withDetailsPermit(priority) {
             withTimeoutOrNull(25_000L) { detailsHealFor(item, item.providerName) }
@@ -2705,9 +2695,35 @@ class HomeViewModel(
         // (owner screenshot: Top Movies 0/3) behind the
         // whole background queue.
         val firstScreen = (state.heroItems +
-            state.trending.take(3) +
-            state.dynamicSections.flatMap { it.items.take(3) })
-            .distinctBy { it.id }.take(24)
+            state.trending.take(6) +
+            state.dynamicSections.flatMap { it.items.take(6) })
+            .filter { it.title.isBlank() }.distinctBy { it.id }.take(96)
+        // (v2.9.5) Title-first whole-feed bulk: every blank
+        // CNC card races at once and paints as titles land;
+        // the queue below is only the retry backstop.
+        val bulkTargets = (visible + rest)
+            .filter { CncTitleResolver.isCheapTitleCard(it) }
+            .distinctBy { it.id }
+        if (bulkTargets.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    CncTitleResolver.bulkTitles(bulkTargets, priority = true) { item, t ->
+                        val healedItem = item.copy(title = t)
+                        saveHealed(healedItem)
+                        if (healedItem.apiName.isNotBlank() &&
+                            healedItem.apiName != healedItem.providerName
+                        ) {
+                            saveHealed(healedItem.copy(providerName = healedItem.apiName))
+                        }
+                        applyTitleToState(healedItem)
+                        TitleEnricher.publishHealed(healedItem)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                }
+            }
+        }
         titleEnricher.enqueue(
             visible.sortedBy { if (it.title.isBlank()) 0 else 1 } + rest,
             priorityItems = firstScreen,
