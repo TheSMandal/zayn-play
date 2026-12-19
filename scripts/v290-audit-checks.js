@@ -32,6 +32,7 @@ const pvm = read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/P
 const repoMgr = read('app/src/main/java/com/lagradost/cloudstream3/plugins/RepositoryManager.kt');
 const req = read('app/src/main/java/com/lagradost/cloudstream3/network/RequestsHelper.kt');
 const pScreens = read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersScreens.kt');
+const readme = read('README.md');
 
 // F1/F2 sync
 check('F1 pull before push', avm.includes('pullFirst') && avm.includes('If-Match') || avm.includes('ifMatch'));
@@ -119,6 +120,20 @@ check('repo detail no url subtitle', !pScreens.includes('repo?.url ?:'));
 check('repo pending no typed link', !pScreens.includes('pending,\n                            color = pal.muted'));
 check('repo detail counts subtitle', pScreens.includes('providersCount(bn, detailRows.size)'));
 check('repo edit still prefilled internally', pvm.includes('editRepoInput = repo.url'));
+
+// Leak audit (owner amendment): no plain owner/token/repo-link leak.
+check('leak backup owner hashed', backup.includes('ownerIdHash') &&
+  backup.includes('ownerEmailHash') && !backup.includes('.put("ownerEmail"'));
+check('leak backup token absent', !backup.includes('.put("token"'));
+check('leak repo log host only', ze.includes('resolvedHost=') &&
+  !ze.includes('resolvedUrl=$url') && !ze.includes('url=$url id='));
+check('leak worker sync auth scoped', worker.includes('async function handleSyncGet') &&
+  worker.includes('WHERE user_id = ?') && worker.includes('requireAuth(request, env)'));
+check('leak worker admin owner only', worker.includes('async function requireOwner') &&
+  worker.includes('OWNER_EMAILS.has'));
+check('leak readme no email', !/@gmail\.com/i.test(readme));
+check('leak cache credential guard', req.includes('credentialCacheGuard') &&
+  req.includes('Set-Cookie'));
 
 // Pure logic: settings stamp guard
 function settingsWins(localAt, incomingAt) {
