@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.browse
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.netlify.zaynplay.ui.home.CncTitleResolver
@@ -697,7 +699,9 @@ class BrowseViewModel(
      * Other languages fall back to English (see BrowseStrings). */
     fun isBengali(): Boolean =
         try {
-            store.getSettingString("appLang", "English") in setOf("Bengali", "বাংলা")
+            val lang = store.getSettingString("appLang", "English")
+            ZaynI18n.setLanguage(lang)
+            lang in setOf("Bengali", "বাংলা")
         } catch (e: Exception) {
             false
         }
@@ -3946,7 +3950,7 @@ class BrowseViewModel(
                 }
                 val synthetic = HomeItem(
                     id = "trailer-${details.item.id}",
-                    title = "Trailer — ${details.item.title}",
+                    title = ZaynI18n.t("Trailer — \$arg0", null, "arg0" to details.item.title),
                     type = "movie",
                     poster = details.item.poster,
                     year = details.item.year,
@@ -4270,8 +4274,7 @@ class BrowseViewModel(
             callData("downloadStart", params)
             if (toast) {
                 showToast(
-                    if (isBengali()) "${episodeSeLabel(ep)} ডাউনলোডে যোগ হয়েছে"
-                    else "${episodeSeLabel(ep)} queued for download",
+                    ZaynI18n.t("\$arg0 queued for download", "\$arg0 ডাউনলোডে যোগ হয়েছে", "arg0" to (episodeSeLabel(ep))),
                 )
             }
             true
@@ -4306,8 +4309,7 @@ class BrowseViewModel(
             }
             "downloading", "queued" -> {
                 showToast(
-                    if (isBengali()) "ডাউনলোড চলছে — Downloads-এ দেখুন"
-                    else "Already downloading — see Downloads",
+                    ZaynI18n.t("Already downloading — see Downloads", "ডাউনলোড চলছে — Downloads-এ দেখুন"),
                 )
                 return
             }
@@ -4405,8 +4407,7 @@ class BrowseViewModel(
                 showToast(BrowseStrings.seasonQueued(added, failed, isBengali()))
             } catch (e: CancellationException) {
                 showToast(
-                    if (isBengali()) "যোগ করা থামানো হয়েছে — যোগ হওয়াগুলো ডাউনলোড হবে"
-                    else "Stopped adding — queued episodes will still download",
+                    ZaynI18n.t("Stopped adding — queued episodes will still download", "যোগ করা থামানো হয়েছে — যোগ হওয়াগুলো ডাউনলোড হবে"),
                 )
                 throw e
             } finally {
@@ -4440,8 +4441,7 @@ class BrowseViewModel(
         }
         if (existing?.status == "downloading" || existing?.status == "queued") {
             showToast(
-                if (isBengali()) "ডাউনলোড চলছে — Downloads-এ দেখুন"
-                else "Already downloading — see Downloads",
+                ZaynI18n.t("Already downloading — see Downloads", "ডাউনলোড চলছে — Downloads-এ দেখুন"),
             )
             return
         }
@@ -4775,7 +4775,7 @@ class BrowseViewModel(
         val item = details.item
         val epKey = ep.progressKey()
         if (epKey.isBlank()) {
-            showToast("Could not mark as watched")
+            showToast(ZaynI18n.t("Could not mark as watched"))
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -4791,8 +4791,7 @@ class BrowseViewModel(
                     ?: ep.runTimeMin?.takeIf { it > 0 }?.times(60)
                 if (dur == null) {
                     showToast(
-                        if (isBengali()) "এই এপিসোডের সময় জানা নেই — দেখা হয়েছে বলা যাচ্ছে না"
-                        else "Episode length unknown — cannot mark watched",
+                        ZaynI18n.t("Episode length unknown — cannot mark watched", "এই এপিসোডের সময় জানা নেই — দেখা হয়েছে বলা যাচ্ছে না"),
                     )
                     return@launch
                 }
@@ -4808,7 +4807,7 @@ class BrowseViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast("Could not mark as watched")
+                showToast(ZaynI18n.t("Could not mark as watched"))
             }
         }
     }
@@ -4849,18 +4848,13 @@ class BrowseViewModel(
                 progressLoaded = false
                 loadProgressRows()
                 showToast(
-                    if (isBengali()) {
-                        "$marked এপিসোড দেখা হয়েছে" +
-                            if (skipped > 0) " • $skipped বাদ (সময় জানা নেই)" else ""
-                    } else {
-                        "$marked episodes marked watched" +
-                            if (skipped > 0) " • $skipped skipped (length unknown)" else ""
-                    },
+                    ZaynI18n.t("\$marked episodes marked watched", "\$marked এপিসোড দেখা হয়েছে", "marked" to (marked)) +
+                            if (skipped > 0) ZaynI18n.t(" • \$skipped skipped (length unknown)", " • \$skipped বাদ (সময় জানা নেই)", "skipped" to (skipped)) else "",
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast("Could not mark as watched")
+                showToast(ZaynI18n.t("Could not mark as watched"))
             }
         }
     }
@@ -6493,7 +6487,7 @@ class BrowseViewModel(
                             it
                         }
                     }
-                    if (code != "no_content") showToast("Could not load more — try again")
+                    if (code != "no_content") showToast(ZaynI18n.t("Could not load more — try again"))
                 }
             }
             return
@@ -6620,7 +6614,7 @@ class BrowseViewModel(
                             it
                         }
                     }
-                    showToast("Could not load more — try again")
+                    showToast(ZaynI18n.t("Could not load more — try again"))
                 }
             }
         }
@@ -6827,7 +6821,7 @@ class BrowseViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast("Could not mark as watched")
+                showToast(ZaynI18n.t("Could not mark as watched"))
             }
         }
     }
@@ -6854,7 +6848,7 @@ class BrowseViewModel(
                         .put("syn", _uiState.value.details?.takeIf { it.item.id == item.id }?.syn ?: ""),
                 )
                 if (data.str("status", "").isBlank()) {
-                    showToast("Could not mark as watched")
+                    showToast(ZaynI18n.t("Could not mark as watched"))
                     return@launch
                 }
                 // Same progress completion as markWatched(entry).
@@ -6883,7 +6877,7 @@ class BrowseViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast("Could not mark as watched")
+                showToast(ZaynI18n.t("Could not mark as watched"))
             }
         }
     }
@@ -6894,7 +6888,7 @@ class BrowseViewModel(
         // (v2.1.39) Blank-url legacy rows remove by title+provider
         // in the engine; only a fully blank identity is refused.
         if (entry.url.isBlank() && entry.title.isBlank()) {
-            showToast("Could not remove")
+            showToast(ZaynI18n.t("Could not remove"))
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -6930,7 +6924,7 @@ class BrowseViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast("Could not remove")
+                showToast(ZaynI18n.t("Could not remove"))
             }
         }
     }
