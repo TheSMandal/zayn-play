@@ -37,8 +37,8 @@ let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:(fail++,console.log('FAIL',n));
  // Source order: details before resolver in both VMs
  for(const [n,src] of [['home',hvm],['browse',bvm]]){
    const d=src.indexOf('detailsHealFor(item, item.providerName)');
-   const r=src.indexOf('CncTitleResolver.titleFor(item, priority)');
-   check(n+' race primary details fallback',r>0&&d>r);
+   const r=src.indexOf('CncTitleResolver.titleFor(item, priority, force = true)');
+   check(n+' race primary no details dependency',r>0&&src.includes('No Details dependency'));
  }
  check('cnc lane 32 + details gate 8',te.includes('CHEAP_CONCURRENCY = 32')&&te.includes('detailsFallbackSemaphore = Semaphore(8)'));
  check('visible reserve 8',te.includes('CHEAP_CONCURRENCY - 8'));
@@ -51,7 +51,7 @@ let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:(fail++,console.log('FAIL',n));
  check('dns old incumbents reset',smart.includes('priorityVersion'));
  check('dns fallback fixed order not score',!smart.includes('.sortedBy {\n                    scores[scoreKey(host, it)]'));
  check('manual dns exact modes kept',req.includes('1 -> addGoogleDns()')&&req.includes('2 -> addCloudFlareDns()')&&poster.includes('if (mode == 9) return SmartDns'));
- check('version 2.9.4/2904',read('app/build.gradle.kts').includes('versionCode = 2904'));
+ check('version 2.9.5/2905',read('app/build.gradle.kts').includes('versionCode = 2905'));
  console.log(`v293 title/dns checks: ${pass} PASS / ${fail} FAIL`);
  process.exit(fail?1:0);
 })();
