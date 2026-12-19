@@ -237,8 +237,7 @@ object CncTitleResolver {
         flightScope.launch {
             try {
                 val title = withTimeoutOrNull(FLIGHT_TIMEOUT_MS) {
-                    val batched = batchTitle(ott, id, priority)
-                    if (batched.isNotBlank()) batched else fetchTitle(ott, id, priority)
+                    raceTitle(ott, id, priority)
                 } ?: ""
                 if (title.isNotBlank()) {
                     if (cache.size > MAX_CACHE) cache.clear()
@@ -271,8 +270,56 @@ object CncTitleResolver {
     // settles and records its negative rest.
     private const val FLIGHT_TIMEOUT_MS = 35_000L // batch wait + queued direct call
 
-    /** Worker batch first, then one direct HTTP/2 fallback.
-     * No per-card DNS-leg racing or client churn. */
+    /**
+     * (v2.9.4) Worker batch and direct HTTP/2 RACE; first
+     * real title wins, loser cancelled. The old sequential
+     * shape waited up to 15 s on the Worker (auth/rate/
+     * upstream failure was silent) before even starting
+     * the direct probe — a dead batch path alone could
+     * strand a whole first screen. Visible cards race at
+     * once; background cards give the shared-cache batch a
+     * short head start so the common case stays one batch
+     * request, then race. No DNS-leg racing/client churn:
+     * direct is still the one multiplexed client.
+     */
+    private suspend fun raceTitle(
+        ott: String, id: String, priority: Boolean,
+    ): String = coroutineScope {
+        val winner = CompletableDeferred<String>()
+        var remaining = 2
+        fun settle(t: String) {
+            synchronized(winner) {
+                if (t.isNotBlank() && !winner.isCompleted) {
+                    winner.complete(t)
+                } else if (--remaining == 0 && !winner.isCompleted) {
+                    winner.complete("")
+                }
+            }
+        }
+        val batchJob = launch {
+            settle(try {
+                withTimeoutOrNull(if (priority) 6_000L else 8_000L) {
+                    batchTitle(ott, id, priority)
+                } ?: ""
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) { "" })
+        }
+        val directJob = launch {
+            if (!priority) delay(600L)
+            settle(try {
+                fetchTitle(ott, id, priority)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) { "" })
+        }
+        try {
+            winner.await()
+        } finally {
+            batchJob.cancel()
+            directJob.cancel()
+        }
+    }
 
     // Batch coalescing: concurrent titleFor calls collect for
     // 75 ms, then Worker requests of <=40 ids run at most
@@ -306,11 +353,11 @@ object CncTitleResolver {
         }
         if (startDrain) {
             flightScope.launch {
-                delay(75L)
+                delay(25L)
                 drainBatch()
             }
         }
-        return withTimeoutOrNull(15_000L) { waiter.done.await() } ?: ""
+        return withTimeoutOrNull(10_000L) { waiter.done.await() } ?: ""
     }
 
     private fun takeBatchChunk(): List<BatchWaiter> = synchronized(batchQueue) {
