@@ -21,16 +21,29 @@ import java.util.concurrent.TimeUnit
 class CachedDns(private val primary: Dns) : Dns {
     private val cache =
         ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
+    // (engineering audit) Per-host single-flight: parallel first
+    // requests to one host used to each pay a DoH lookup.
+    private val locks = ConcurrentHashMap<String, Any>()
 
     override fun lookup(hostname: String): List<InetAddress> {
-        val now = System.currentTimeMillis()
         cache[hostname]?.let { (ips, ts) ->
-            if (now - ts < DNS_CACHE_MS) return ips
+            if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
         }
-        val ips = primary.lookup(hostname)
-            .ifEmpty { throw UnknownHostException(hostname) }
-        cache[hostname] = ips to now
-        return ips
+        val lock = locks.computeIfAbsent(hostname) { Any() }
+        try {
+            synchronized(lock) {
+                cache[hostname]?.let { (ips, ts) ->
+                    if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
+                }
+                val ips = primary.lookup(hostname)
+                    .ifEmpty { throw UnknownHostException(hostname) }
+                if (cache.size > 512) cache.clear()
+                cache[hostname] = ips to System.currentTimeMillis()
+                return ips
+            }
+        } finally {
+            locks.remove(hostname, lock)
+        }
     }
 
     private companion object {
