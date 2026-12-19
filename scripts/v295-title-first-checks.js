@@ -57,7 +57,7 @@ let okCount=0,fail=0;const check=(n,ok)=>{ok?okCount++:(fail++,console.log('FAIL
  check('manual update plugin sweep honest',pvm.includes('pluginUpdateCheck')&&pvm.includes('repoRefreshDone'));
  check('player captures exact Browse parent stack',main.includes('playerReturnBrowseStack')&&main.includes('backStack?.toList()'));
  check('player exit restores exact Browse parent stack',main.includes('restorePlayerReturnStack(returnBrowseStack)')&&bvm.includes('fun restorePlayerReturnStack'));
- check('version 2.9.5/2905',read('app/build.gradle.kts').includes('versionCode = 2905'));
+ check('version 2.9.6/2906',read('app/build.gradle.kts').includes('versionCode = 2906'));
  console.log(`v295 title-first checks: ${okCount} PASS / ${fail} FAIL`);
  process.exit(fail?1:0);
 })();
