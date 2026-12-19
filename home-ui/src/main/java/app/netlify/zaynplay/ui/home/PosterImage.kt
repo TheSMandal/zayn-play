@@ -331,24 +331,40 @@ object PosterLoader {
      * honoured exactly, like CloudStream. */
     private class PosterCachedDns(private val primary: Dns) : Dns {
         private val cache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
-        // (ultimate opt) Striped single-flight + bound: first paint of a
-        // rail used to fire parallel DoH lookups for one poster host,
-        // and the cache map never evicted.
-        private val locks = Array(64) { Any() }
+        // Per-host single-flight without holding a lock across
+        // the lookup: one poster host pays one DoH round-trip,
+        // unrelated hosts never queue behind each other (the
+        // 64-stripe lock shape serialised colliding hosts and
+        // held fetch-lane permits while waiting).
+        private val inFlight = ConcurrentHashMap<
+            String, java.util.concurrent.CompletableFuture<List<InetAddress>>>()
 
         override fun lookup(hostname: String): List<InetAddress> {
             cache[hostname]?.let { (ips, ts) ->
                 if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
             }
-            synchronized(locks[(hostname.hashCode() and Int.MAX_VALUE) % locks.size]) {
-                cache[hostname]?.let { (ips, ts) ->
-                    if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
+            val mine = java.util.concurrent.CompletableFuture<List<InetAddress>>()
+            val existing = inFlight.putIfAbsent(hostname, mine)
+            if (existing != null) {
+                return try {
+                    existing.get()
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    throw (e.cause as? UnknownHostException)
+                        ?: UnknownHostException(hostname).initCause(e.cause)
                 }
+            }
+            try {
                 val ips = primary.lookup(hostname)
                     .ifEmpty { throw UnknownHostException(hostname) }
                 if (cache.size > 512) cache.clear()
                 cache[hostname] = ips to System.currentTimeMillis()
+                mine.complete(ips)
                 return ips
+            } catch (t: Throwable) {
+                mine.completeExceptionally(t)
+                throw t
+            } finally {
+                inFlight.remove(hostname, mine)
             }
         }
 
