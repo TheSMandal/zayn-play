@@ -402,16 +402,15 @@ class BrowseViewModel(
      * under apiName before giving the queue a blank to retry.
      */
     private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
-        // (plugin-auto round) Each details call its own 40 s
-        // budget (Home twin); the apiName retry no longer shares
-        // the first call's leftovers.
-        val first = withTimeoutOrNull(40_000L) {
+        // (poster-regression fix) Bounded heal calls (Home
+        // twin): first 25 s, apiName retry 10 s.
+        val first = withTimeoutOrNull(25_000L) {
             detailsHealFor(item, item.providerName)
         } ?: item
         val merged = mergeHeal(item, first)
         if (merged.title.isNotBlank() && merged.poster.isNotBlank()) return merged
         if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
-            val second = withTimeoutOrNull(40_000L) {
+            val second = withTimeoutOrNull(10_000L) {
                 detailsHealFor(item, item.apiName)
             } ?: item
             return mergeHeal(merged, second)
@@ -1003,10 +1002,11 @@ class BrowseViewModel(
                         // (v2.4.7 buffering audit) Background
                         // refresh parks for the whole play.
                         while (TitleEnricher.playbackActive) delay(400L)
-                        // Background stale-refresh: no
-                        // foreground-feed token (title probes
-                        // keep running behind the stale paint).
-                        val fresh = fetchFeedShared(provider, onRefreshed, foreground = false)
+                        // Background stale-refresh holds the
+                        // feed token too (poster regression):
+                        // title probes yield to section/poster
+                        // traffic behind the stale paint.
+                        val fresh = fetchFeedShared(provider, onRefreshed, foreground = true)
                         if (fresh.isNotEmpty()) onRefreshed?.invoke(fresh)
                     } catch (e: CancellationException) {
                         throw e
