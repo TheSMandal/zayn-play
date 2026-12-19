@@ -360,7 +360,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
                 state.feedError != null && state.heroItems.isEmpty() && state.dynamicSections.isEmpty() -> {
                     item(key = "error", contentType = "state") { ErrorState(pal, state.feedError!!, viewModel) }
                 }
-                state.heroItems.isEmpty() && state.feedLoading -> {
+                state.heroItems.isEmpty() && (state.feedLoading || state.providersLoading) -> {
                     item(key = "skeleton-hero", contentType = "skeleton") { SkeletonHero(pal, sizes) }
                     item(key = "skeleton-trending", contentType = "skeleton") { SkeletonRail(pal, sizes, "Trending") }
                     item(key = "skeleton-series", contentType = "skeleton") { SkeletonRail(pal, sizes, "Series") }
@@ -1415,6 +1415,19 @@ private fun ContentRail(
     section: HomeSection? = null,
 ) {
     val railState = rememberLazyListState()
+    // Viewport-aware title healing: cards actually on screen
+    // (phone/tablet/TV widths differ) jump the enrichment queue.
+    LaunchedEffect(railState, items) {
+        androidx.compose.runtime.snapshotFlow {
+            railState.layoutInfo.visibleItemsInfo.map { it.index }
+        }.collect { indices ->
+            val visibleBlank = indices.mapNotNull { items.getOrNull(it) }
+                .filter { it.title.isBlank() }
+            if (visibleBlank.isNotEmpty()) {
+                viewModel.prioritizeVisibleTitles(visibleBlank)
+            }
+        }
+    }
     if (section != null) {
         // End sentinel: near the rail end, load the next provider
         // page for this category (VM guards duplicates/exhaustion).
