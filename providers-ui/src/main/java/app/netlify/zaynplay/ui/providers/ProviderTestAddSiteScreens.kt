@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.providers
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,7 +80,7 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 if (ta.running) {
                     Spacer(Modifier.height(8.dp))
                     TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.cancelTestAll() }) {
-                        Text(if (bn) "বাতিল" else "Cancel", color = ZaynTiles.playback.second, fontSize = 14.sp)
+                        Text(ZaynI18n.t("Cancel", "বাতিল"), color = ZaynTiles.playback.second, fontSize = 14.sp)
                     }
                 }
                 if (ta.total > 0) {
