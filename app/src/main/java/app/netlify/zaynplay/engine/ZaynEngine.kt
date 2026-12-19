@@ -6623,17 +6623,21 @@ class ZaynEngine(
             store.savePluginAutoState(s)
             return
         }
-        // Suitable time: wait out playback / details-play taps /
-        // a foreground feed (bounded; the loop rechecks anyway).
-        var waited = 0L
-        while ((TitleEnricher.playbackActive ||
-                TitleEnricher.isForegroundBusy() ||
-                TitleEnricher.isForegroundFeedActive()) && waited < 5 * 60_000L
+        // Suitable time ONLY: wait out playback / details-play
+        // taps / any feed fan-out, however long they take. The
+        // old bounded wait proceeded into the sweep after 5 min
+        // with a feed still active (poster regression); auto
+        // update must never compete with the screen. Setting /
+        // sign-in are rechecked while waiting.
+        while (TitleEnricher.playbackActive ||
+            TitleEnricher.isForegroundBusy() ||
+            TitleEnricher.isForegroundFeedActive()
         ) {
+            if (!store.getSettingBoolean("plugAutoUpd", true) ||
+                !cloudSignedIn() || cloudBannedRecord() != null
+            ) return
             delay(5_000L)
-            waited += 5_000L
         }
-        if (TitleEnricher.playbackActive) return
         EngineLogger.log("plugin-auto", "auto plugin update check ($reason)")
         pluginUpdateCheck(manual = false)
     }
@@ -6826,16 +6830,24 @@ class ZaynEngine(
                 anyRetryableFailure = true
                 continue
             }
-            // Yield to the user: never reload a plugin under
-            // playback / a details-play tap; the selected plugin
-            // also waits out a foreground feed. Bounded waits —
-            // past them this plugin defers to the retry sweep.
+            // Yield to the user: never download/reload ANY
+            // plugin under playback, a details/play tap, or a
+            // feed fan-out (poster regression: non-selected
+            // reloads and a stale selected flag raced Home).
+            // Selected is re-derived live — a provider switched
+            // to during the sweep counts as selected. Bounded
+            // wait, then honest deferral to the retry sweep.
+            fun selectedNow(): Boolean {
+                if (cand.selected) return true
+                val savedNow = store.getSettingString("savedProvider", "")
+                return cand.onNames.any { savedNow == "$id|$it" }
+            }
             val yieldDeadline = System.currentTimeMillis() +
-                if (cand.selected) 90_000L else 60_000L
+                if (selectedNow()) 90_000L else 60_000L
             var yielded = false
             while (TitleEnricher.playbackActive ||
                 TitleEnricher.isForegroundBusy() ||
-                (cand.selected && TitleEnricher.isForegroundFeedActive())
+                TitleEnricher.isForegroundFeedActive()
             ) {
                 if (System.currentTimeMillis() > yieldDeadline) {
                     yielded = true
@@ -6853,8 +6865,10 @@ class ZaynEngine(
             // restore / All-ON loads (selected/manual tap keeps
             // its reserved foreground permit elsewhere).
             val outcome = providerLoadGate.withPermit {
-                // Recheck inside the permit: the wait may have
-                // crossed a toggle / account switch.
+                // Recheck inside the permit, immediately before
+                // download/reload: toggle, account switch, or a
+                // foreground feed/details/play that started
+                // during the yield wait defers this plugin.
                 if (pluginAccountGeneration() != generation ||
                     cand.onNames.none {
                         store.isProviderOn(id, it) &&
@@ -6862,6 +6876,11 @@ class ZaynEngine(
                     }
                 ) {
                     "skipped"
+                } else if (TitleEnricher.playbackActive ||
+                    TitleEnricher.isForegroundBusy() ||
+                    TitleEnricher.isForegroundFeedActive()
+                ) {
+                    "deferred"
                 } else {
                     updateOnePlugin(repo, p, stored, file, manual, failedHashes)
                 }
@@ -6875,6 +6894,10 @@ class ZaynEngine(
                         .put("toVersion", p.version),
                 )
                 outcome == "skipped" -> Unit
+                outcome == "deferred" -> {
+                    deferredList.put(p.name)
+                    anyRetryableFailure = true
+                }
                 outcome.startsWith("failed:") -> {
                     failed.put(
                         JSONObject().put("providerName", p.name)
