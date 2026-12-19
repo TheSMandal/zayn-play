@@ -536,6 +536,16 @@ class HomeViewModel(
         providerPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
             TitleEnricher.registerBackgroundJob(coroutineContext[kotlinx.coroutines.Job]!!)
             delay(4_000L) // idle only: selected feed + posters first
+            // (repo-fix round) Park, don't abort: a stale-paint
+            // background refresh used to kill the whole round
+            // at +4 s. Wait for a quiet window (bounded 2 min)
+            // while this selection stands; a tap cancels the
+            // job outright, so foreground always wins.
+            var waitedMs = 0L
+            while (prefetchCompeting() && waitedMs < 120_000L) {
+                if (_uiState.value.selectedKey != selectedKey) return@launch
+                delay(1_000L); waitedMs += 1_000L
+            }
             if (_uiState.value.selectedKey != selectedKey) return@launch
             if (prefetchCompeting()) return@launch
             val providers = _uiState.value.providers
@@ -687,6 +697,20 @@ class HomeViewModel(
                 )
                 verifyFeedProvider(data, provider)
                 arrived.addAll(parseFeedSections(data, provider))
+                // (repo-fix round) Cache each arrived section
+                // immediately: a tap cancelling preload mid-
+                // target used to discard every arrived section
+                // and refetch from scratch. Now the tap paints
+                // what preload already fetched (stale, refresh
+                // behind) — work is never thrown away.
+                val existingNow = feedMem[provider.key]
+                    ?.sections?.sumOf { it.items.size } ?: 0
+                if (arrived.sumOf { it.items.size } > existingNow) {
+                    cacheFeed(
+                        provider.key, ArrayList(arrived),
+                        System.currentTimeMillis() - FEED_FRESH_MS,
+                    )
+                }
             } catch (e: TimeoutCancellationException) {
                 if (!currentCoroutineContext().isActive) throw e
                 // One slow section: keep what arrived.
@@ -2057,14 +2081,14 @@ class HomeViewModel(
                 delay(400L)
                 parkedMs += 400L
             }
-            // (v2.6.2) Enrichment parks during the retry too:
-            // it is feed work against the same host.
-            val feedToken = TitleEnricher.beginForegroundFeed()
-            try {
-                retrySections(provider, byIndex, missing, sequential, delayMs)
-            } finally {
-                TitleEnricher.endForegroundFeed(feedToken)
-            }
+            // (repo-fix round) Background retry must NOT hold
+            // the foreground-feed token: the feed already
+            // painted usable content, and holding it parked ALL
+            // title healing behind a missing rail for up to a
+            // full section budget (poster yes, name minutes
+            // late). Retry still parks behind details/play
+            // above; enrichment now drains alongside it.
+            retrySections(provider, byIndex, missing, sequential, delayMs)
             if (feedGen(provider.key) != gen) return@launch
             val merged = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
             if (merged.isEmpty() || merged.all { it.items.isEmpty() }) return@launch
@@ -2464,9 +2488,18 @@ class HomeViewModel(
         // and the re-read's healStateFromStore repaints.)
         loadHealedIfNeeded()
         val state = _uiState.value
+        // (repo-fix round) Visible-first: hero + first cards of
+        // every rail heal before off-screen rail tails (the old
+        // whole-rail order spent the queue on horizontally
+        // off-screen cards while later visible rails waited).
+        // Blank-title before blank-poster-only within the
+        // visible tier: the name is what the owner sees missing.
+        val visible = state.heroItems + state.trending.take(6) +
+            state.dynamicSections.flatMap { it.items.take(6) }
+        val rest = state.trending.drop(6) + state.series + state.movies +
+            state.dynamicSections.flatMap { it.items.drop(6) } + state.byw
         titleEnricher.enqueue(
-            state.heroItems + state.trending + state.series + state.movies +
-                state.dynamicSections.flatMap { it.items } + state.byw,
+            visible.sortedBy { if (it.title.isBlank()) 0 else 1 } + rest,
         )
     }
 
@@ -3254,6 +3287,10 @@ class HomeViewModel(
         loadProvidersLocal()
         loadProviders(force = true)
         loadProgress()
+        // (repo-fix round) Returning Home reschedules neighbour
+        // preload: a Details tap cancelled the round and
+        // nothing restarted it until the next switch/settle.
+        _uiState.value.selectedKey?.let { scheduleProviderPrefetch(it) }
     }
 
     override fun onCleared() {
