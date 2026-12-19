@@ -1816,7 +1816,10 @@ class MainActivity : AppCompatActivity() {
         // restore the system brightness + the form orientation, hide the
         // surface + controls, and return to the screen the player came
         // from (Home when there is none).
-        if (playerViewModel?.isInPip != true) TitleEnricher.setPlaybackActive(false)
+        if (playerViewModel?.isInPip != true) {
+            TitleEnricher.setPlaybackActive(false)
+            playerViewModel?.onStageHidden()
+        }
         val wasFullscreen = isPlayerFullscreen
         // (v2.1.29) saveProgress=false on a failed/external episode
         // switch: currentPlay already names the NEW episode while
