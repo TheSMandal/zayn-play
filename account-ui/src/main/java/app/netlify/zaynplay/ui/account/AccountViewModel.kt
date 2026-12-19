@@ -1490,7 +1490,23 @@ class AccountViewModel(
         // of being silently overwritten. The restore 404 upload
         // is the one exception — there is nothing to pull.
         if (pullFirst && !allowDuringRestore) {
-            pullSync(fromPush = true)
+            val pulled = pullSync(fromPush = true)
+            // (login-restore fix) A FAILED pull must not become
+            // a blind push: pullSync used to swallow the
+            // failure, and with no ETag known yet (cold start /
+            // fresh sign-in) the POST carried no precondition,
+            // so a wiped or stale local state silently
+            // overwrote the account snapshot the pull could not
+            // read — the next login then restored that empty
+            // snapshot and content never came back. Abort
+            // instead; the dirty flag stands and the next
+            // schedule / cold start retries. With an ETag (or a
+            // proven-absent snapshot) the precondition still
+            // protects the push, so it may proceed.
+            if (!pulled && lastSyncEtag.isBlank() && !syncKnownAbsent) {
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync failed")) }
+                return false
+            }
         }
         return try {
             val export = callData("backupExport", JSONObject())
@@ -1553,11 +1569,20 @@ class AccountViewModel(
                 lastSyncEtag = ""
                 lastSyncHash = ""
                 syncKnownAbsent = false
-                pullSync(fromPush = true)
-                cloudBackupNow(
-                    force = force, quiet = quiet,
-                    pullFirst = false, isConflictRetry = true,
-                )
+                // (login-restore fix) Same blind-push guard on
+                // the conflict retry: if the re-pull fails, do
+                // not push without a precondition.
+                if (!pullSync(fromPush = true) &&
+                    lastSyncEtag.isBlank() && !syncKnownAbsent
+                ) {
+                    _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync failed")) }
+                    false
+                } else {
+                    cloudBackupNow(
+                        force = force, quiet = quiet,
+                        pullFirst = false, isConflictRetry = true,
+                    )
+                }
             } else {
                 val msg = data.optJSONObject("json")?.str("message", "") ?: ""
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = msg.ifBlank { "Sync failed" })) }
@@ -1833,12 +1858,24 @@ class AccountViewModel(
      * next watcher tick retries. Driven by MainActivity's 15 s
      * watcher on its "active" outcome, on cold open, and
      * before every debounced upload. */
-    suspend fun pullSync(fromPush: Boolean = false) {
-        if (restoreInFlight) return
-        if (!pullInFlight.compareAndSet(false, true)) return
+    /** Returns true only when the account state was PROVEN
+     * (304 / 404 / unchanged / imported): cloudBackupNow's
+     * blind-push guard keys on this. */
+    suspend fun pullSync(fromPush: Boolean = false): Boolean {
+        if (restoreInFlight) return false
+        // Single-flight, but a push-path caller must not read
+        // contention as failure and abort (or worse, push
+        // blind): wait for the in-flight pull, then run our
+        // own (its ETag makes ours a cheap 304).
+        var waitedMs = 0L
+        while (!pullInFlight.compareAndSet(false, true)) {
+            if (waitedMs >= 30_000L) return false
+            delay(500L)
+            waitedMs += 500L
+        }
         try {
             refreshSignedInAwait()
-            if (!_uiState.value.signedIn) return
+            if (!_uiState.value.signedIn) return false
             resetSyncIdentity(_uiState.value.signedInEmail)
             // (v2.9.0 F1/F2) A waiting local change no longer
             // blocks the pull: per-setting stamps, provider
@@ -1855,15 +1892,15 @@ class AccountViewModel(
             if (lastSyncEtag.isNotBlank()) params.put("etag", lastSyncEtag)
             val data = callRaw("cloudHttp", params)
             val status = data.optInt("status", 0)
-            if (status == 304) return
+            if (status == 304) return true
             if (status == 404) {
                 syncKnownAbsent = true
                 lastSyncEtag = ""
                 lastSyncHash = ""
-                return
+                return true
             }
-            if (status != 200) return
-            if (data.optBoolean("truncated", false)) return
+            if (status != 200) return false
+            if (data.optBoolean("truncated", false)) return false
             val text = data.str("text", "")
             val hash = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(text.toByteArray(Charsets.UTF_8))
@@ -1871,9 +1908,9 @@ class AccountViewModel(
             val etag = data.str("etag", "")
             if (hash == lastSyncHash) {
                 if (etag.isNotBlank()) lastSyncEtag = etag
-                return
+                return true
             }
-            val json = data.optJSONObject("json") ?: return
+            val json = data.optJSONObject("json") ?: return false
             val snapshot = json.optJSONObject("snapshot") ?: json
             val stripped = JSONObject(snapshot.toString())
             stripped.remove("downloads")
@@ -1886,12 +1923,19 @@ class AccountViewModel(
                 settings.remove("profilePhotoSource")
                 stripped.put("settings", settings)
             }
-            if (stripped.length() == 0) return
+            if (stripped.length() == 0) {
+                // Proven-empty account snapshot: remember its
+                // identity so a following push is preconditioned.
+                lastSyncHash = hash
+                if (etag.isNotBlank()) lastSyncEtag = etag
+                syncKnownAbsent = false
+                return true
+            }
             val imported = callData(
                 "backupImport",
                 JSONObject().put("json", stripped.toString()).put("source", "cloud"),
             )
-            if (imported.optInt("reposFailed", 0) > 0) return
+            if (imported.optInt("reposFailed", 0) > 0) return false
             lastSyncHash = hash
             if (etag.isNotBlank()) lastSyncEtag = etag
             syncKnownAbsent = false
@@ -1902,10 +1946,12 @@ class AccountViewModel(
             // A local change was waiting behind this pull: push
             // the merged state (debounced, pull-first inside).
             if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // Quiet by design: local state stands, next tick retries.
+            return false
         } finally {
             pullInFlight.set(false)
         }
