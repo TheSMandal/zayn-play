@@ -82,13 +82,13 @@ function simulateDrain(cards, laneCaps) {
   const pr = simulateDrain(pcards, { cheap: 8, nonCheap: 4 });
   check('drain: visible cheap launches first', pr.launchedAt.vis === 0);
 }
-check('drain static: CHEAP_CONCURRENCY 8', te.includes('private const val CHEAP_CONCURRENCY = 8'));
+check('drain static: CHEAP_CONCURRENCY 32', te.includes('private const val CHEAP_CONCURRENCY = 32'));
 check('drain static: global cheap slot CAS', te.includes('tryAcquireCheapSlot') &&
   te.includes('cheapActive.compareAndSet'));
 check('drain static: slot released on any completion',
   te.includes('job.invokeOnCompletion { releaseCheapSlot() }'));
-check('drain static: cheap semaphore width unchanged 10',
-  te.includes('cheapTitleSemaphore = Semaphore(10)'));
+check('drain static: cheap semaphore width 32',
+  te.includes('cheapTitleSemaphore = Semaphore(32)'));
 check('drain static: shared semaphore unchanged 4',
   te.includes('private const val CONCURRENCY = 4'));
 check('attempt static: cheap branch before feed lane', (() => {
@@ -100,28 +100,25 @@ check('attempt static: details/play/search still park cheap',
   te.includes('val searchPark = isForegroundSearchActive()') &&
   te.includes('!playbackActive && !feedPark'));
 
-// ---------- 2. Resolver legs + single-flight ----------
-// Port of legs(): app first, system unless mode 0, smart
-// unless mode 9.
-function legsFor(mode) {
-  const out = ['app'];
-  if (mode !== 0) out.push('system');
-  if (mode !== 9) out.push('smart');
-  return out;
+// ---------- 2. Resolver one-client + single-flight ----------
+// Direct fallback: one HTTP/2 client, 32 multiplex slots,
+// background capped at 24 so visible keeps 8 reserved.
+function directSlots(background, visible) {
+  const bg = Math.min(background, 24);
+  const vis = Math.min(visible, 32 - bg);
+  return { bg, vis, total: bg + vis };
 }
-check('legs: automatic(9) no duplicate smart',
-  JSON.stringify(legsFor(9)) === '["app","system"]');
-check('legs: system(0) no duplicate system',
-  JSON.stringify(legsFor(0)) === '["app","smart"]');
-check('legs: manual DoH keeps 3 distinct legs',
-  JSON.stringify(legsFor(2)) === '["app","system","smart"]');
-check('resolver static: system/smart clients cached lazy',
-  cnc.includes('private val systemClient: OkHttpClient by lazy') &&
-  cnc.includes('private val smartClient: OkHttpClient by lazy'));
-check('resolver static: no per-call clientFor in legs',
-  !cnc.includes('"system" to clientFor(Dns.SYSTEM)') &&
-  !cnc.includes('"smart" to clientFor(SmartDns)'));
-check('resolver static: app client build synchronized',
+check('direct: background cannot take visible reserve',
+  JSON.stringify(directSlots(100, 8)) === '{"bg":24,"vis":8,"total":32}');
+check('direct: visible can use idle slots',
+  JSON.stringify(directSlots(0, 40)) === '{"bg":0,"vis":32,"total":32}');
+check('resolver static: one HTTP/2 direct client',
+  cnc.includes('Protocol.HTTP_2') &&
+  cnc.includes('private fun directClient()') &&
+  !cnc.includes('systemClient') && !cnc.includes('smartClient'));
+check('resolver static: no DNS-leg racing/churn',
+  !cnc.includes('legs()') && cnc.includes('connectionPool?.evictAll()'));
+check('resolver static: direct client build synchronized',
   cnc.includes('synchronized(this) {') && cnc.includes('cachedClient?.let'));
 check('resolver static: single-flight putIfAbsent per ott|id',
   cnc.includes('flights.putIfAbsent(key, flight)') &&
