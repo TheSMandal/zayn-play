@@ -12,10 +12,10 @@
          (the mandatory foreground-service notification object
          remains, shown by the system for the running service). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- (v1.0.2) In-app updater: Android refuses installs from apps that
-         have not declared this (targetSdk 34); without it the system
-         installer never opens after an update download. -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- (audit branch) No REQUEST_INSTALL_PACKAGES: updates are
+         handed to the browser, which downloads the APK and owns
+         the install prompt. The app itself cannot install
+         packages. -->
     <!-- (v2.1.29 E-19) Foreground service for active downloads. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
