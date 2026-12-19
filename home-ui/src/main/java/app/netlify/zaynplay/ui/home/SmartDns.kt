@@ -79,8 +79,22 @@ object SmartDnsScoring {
         challenger: Score?,
         nowMs: Long,
     ): Boolean {
-        if (challenger == null || challenger.samples < 3) return false
+        if (challenger == null || challenger.samples < 1) return false
         if (incumbent == null) return true
+        // (DNS audit) A failing or slow incumbent is demoted
+        // at once — dwell/cooldown only guard speed-only
+        // switches between healthy resolvers. The old gate
+        // stuck a broken Cloudflare incumbent for 10 minutes
+        // while content never arrived.
+        val incumbentBroken = incumbent.failures > 0 &&
+            incumbent.ewmaMs >= 1_000.0
+        val incumbentSlow = incumbent.ewmaMs >= 800.0
+        if (incumbentBroken) return challenger.ewmaMs < incumbent.ewmaMs
+        if (incumbentSlow) {
+            return challenger.samples >= 2 &&
+                challenger.ewmaMs < incumbent.ewmaMs * 0.5
+        }
+        if (challenger.samples < 3) return false
         if (nowMs - incumbent.lastSwitchAtMs < DWELL_MS) return false
         if (nowMs - challenger.lastSwitchAtMs < COOLDOWN_MS &&
             challenger.samples < 5
@@ -116,8 +130,10 @@ object SmartDns : Dns {
     /** Plugin own-bypass / clearance hosts: system pinned. */
     private fun isPinnedSystem(host: String): Boolean {
         val h = host.lowercase()
+        // (DNS audit) imgcdn.kim UNPINNED: pinning it to
+        // system DNS made CNC posters/titles hostage to a
+        // broken ISP resolver while Automatic sat unused.
         return h == "net89.cc" || h.endsWith(".net89.cc") ||
-            h == "imgcdn.kim" || h.endsWith(".imgcdn.kim") ||
             h == "mlsbd.co" || h.endsWith(".mlsbd.co") ||
             h.startsWith("movielinkbd.") || h.contains(".movielinkbd.")
     }
@@ -127,11 +143,14 @@ object SmartDns : Dns {
         val h = host.lowercase()
         return when {
             isPinnedSystem(h) -> "system"
-            h.endsWith("github.com") || h.endsWith("githubusercontent.com") ||
-                h.endsWith("jsdelivr.net") -> "cloudflare"
             h.endsWith("googlevideo.com") || h.endsWith("youtube.com") ||
                 h.endsWith("ytimg.com") -> "google"
-            else -> "cloudflare"
+            // (DNS audit) Seed = system (owner evidence:
+            // changing away from Cloudflare made content
+            // arrive; Cloudflare DoH did not). Fallback +
+            // scoring move a host to a faster resolver only
+            // on evidence, per host.
+            else -> "system"
         }
     }
 
@@ -263,10 +282,28 @@ object SmartDns : Dns {
                 incScore, best.second, System.currentTimeMillis(),
             )
         ) {
-            incumbents[host] = best.first
-            if (incumbents.size > 512) incumbents.clear()
-            persist()
+            switchIncumbent(host, best.first)
         }
+    }
+
+    private fun switchIncumbent(host: String, candidate: String) {
+        incumbents[host] = candidate
+        if (incumbents.size > 512) incumbents.clear()
+        // Stamp the switch so dwell is measured from it.
+        val key = scoreKey(host, candidate)
+        scores[key]?.let {
+            scores[key] = it.copy(
+                lastSwitchAtMs = System.currentTimeMillis(),
+            )
+        }
+        answerCache.remove(host)
+        persist()
+    }
+
+    /** DNS mode changed: cached answers from the old mode
+     * must not ride into the new one. */
+    fun clearAnswerCache() {
+        answerCache.clear()
     }
 
     /** Bounded background probe of one challenger for [host]. */
@@ -297,12 +334,23 @@ object SmartDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         val host = hostname.lowercase()
         answerCache[host]?.let { (ips, at) ->
-            if (System.currentTimeMillis() - at < 5 * 60_000L) return ips
+            // 60 s: a bad answer must recover fast, not ride
+            // for five minutes (DNS audit).
+            if (System.currentTimeMillis() - at < 60_000L) return ips
         }
         if (isPinnedSystem(host)) {
-            return Dns.SYSTEM.lookup(hostname)
-                .ifEmpty { throw UnknownHostException(hostname) }
-                .also { answerCache[host] = it to System.currentTimeMillis() }
+            // System first (clearance-bound), bounded fallback
+            // only when system cannot answer at all.
+            try {
+                return Dns.SYSTEM.lookup(hostname)
+                    .ifEmpty { throw UnknownHostException(hostname) }
+                    .also {
+                        answerCache[host] =
+                            it to System.currentTimeMillis()
+                    }
+            } catch (e: Exception) {
+                recordScore(host, "system", 1_500L, false)
+            }
         }
         val incumbent = incumbents[host] ?: seedFor(host)
         // Foreground: incumbent first, at most 2 fallbacks.
@@ -311,7 +359,7 @@ object SmartDns : Dns {
                 .sortedBy {
                     scores[scoreKey(host, it)]?.ewmaMs ?: 500.0
                 })
-            .distinct().take(3)
+            .distinct().take(4)
         var lastError: Exception? = null
         for ((index, candidate) in order.withIndex()) {
             val t0 = System.currentTimeMillis()
@@ -323,14 +371,17 @@ object SmartDns : Dns {
                     System.currentTimeMillis() - t0, true,
                 )
                 if (index > 0) {
-                    // Incumbent failed, fallback answered: the
-                    // fallback earns the incumbent slot only
-                    // through the same margin gate over time;
-                    // record + probe, do not flap instantly.
-                    maybeSwitch(host)
+                    // (DNS audit) Incumbent FAILED and this
+                    // fallback answered: demote at once. The
+                    // old margin/dwell gate kept the dead
+                    // incumbent and every lookup paid its
+                    // failure first.
+                    switchIncumbent(host, candidate)
                 } else {
-                    // Occasional bounded challenger probe.
-                    if ((scores[scoreKey(host, candidate)]?.samples ?: 0) % 8 == 0) {
+                    val latency = System.currentTimeMillis() - t0
+                    val samples =
+                        scores[scoreKey(host, candidate)]?.samples ?: 0
+                    if (latency >= 800L || samples % 8 == 0) {
                         probeChallenger(host, incumbent)
                     }
                 }
