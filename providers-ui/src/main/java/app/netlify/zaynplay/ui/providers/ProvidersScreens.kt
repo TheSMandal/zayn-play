@@ -565,6 +565,18 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                 }
             }
         } else {
+            // (v2.9.4) Visible Refresh inside the repo too.
+            item(key = "refresh") {
+                ProvidersPrimaryButton(
+                    pal,
+                    if (state.updateChecking) ProvidersStrings.updating(bn)
+                    else ProvidersStrings.update(bn),
+                    enabled = !state.updateChecking,
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp),
+                    tileColors = ZaynTiles.update,
+                ) { vm.runPluginUpdateCheck() }
+            }
             // All providers ON / OFF — whole repo, any filter.
             item(key = "all-toggle") {
                 val bulkOn = state.bulkToggleByRepo[repoId]
