@@ -113,6 +113,13 @@ official website, and check the hash matches the release notes.
   when you tap a title, so names no longer stay blank.
 - Saved titles are kept reliably on the device and shown
   again instantly when you return.
+- Signing out and back in, or reinstalling and signing in,
+  now reliably restores your repositories, providers and
+  content; account data stays separate and newer changes
+  are protected.
+- Faster loading throughout: visible titles, search,
+  provider feeds and playback server selection now get
+  priority over background work.
 - Stability and bug fixes throughout.
 
 ## What's new in v2.9.0
