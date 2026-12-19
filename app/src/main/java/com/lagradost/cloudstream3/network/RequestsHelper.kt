@@ -81,6 +81,36 @@ fun clearSharedHttpCache() {
     }
 }
 
+/** (v2.9.0 F19) Cache identity guard. OkHttp's disk cache keys
+ * on URL (+Vary) only, so a response fetched with one
+ * account's Authorization/Cookie could be replayed for another
+ * account/profile hitting the same URL. Requests carrying
+ * credentials are never stored and never served from cache;
+ * responses setting cookies are likewise kept out. Public
+ * provider/manifest traffic keeps the shared cache. Account
+ * wipe additionally evicts everything (EngineStore). */
+private val credentialCacheGuard = okhttp3.Interceptor { chain ->
+    val request = chain.request()
+    val credentialed = request.header("Authorization") != null ||
+        request.header("Cookie") != null
+    val effective = if (credentialed) {
+        request.newBuilder()
+            .cacheControl(okhttp3.CacheControl.Builder().noStore().build())
+            .build()
+    } else {
+        request
+    }
+    val response = chain.proceed(effective)
+    if (credentialed || response.header("Set-Cookie") != null) {
+        response.newBuilder()
+            .header("Cache-Control", "no-store")
+            .removeHeader("Expires")
+            .build()
+    } else {
+        response
+    }
+}
+
 // Phase 1: reuse the warm client when DNS mode + SSL mode are
 // unchanged. Rebuilding reset the 5-per-host dispatcher cap, cold
 // connection pool and DNS cache on every onCreate / same-mode
@@ -98,6 +128,7 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
     safe { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
 
     val baseClient = OkHttpClient.Builder()
+        .addInterceptor(credentialCacheGuard)
         .addInterceptor(CloudflareKiller()) // (v2.1.93) real CF bypass for mirror providers
         .followRedirects(true)
         .followSslRedirects(true)
