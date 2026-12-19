@@ -134,8 +134,19 @@ class ZaynCloud(
         val token = entry?.str("token", "") ?: ""
         if (token.isBlank()) return JSONObject().put("outcome", "signed_out")
         val email = entry?.str("email", "") ?: ""
+        // (v2.8.4) Report the installed app version on the status
+        // poll so the owner admin panel can show which version
+        // each account is running. Name/code only — no device
+        // data. The server stores it only when it changes.
+        val (verName, verCode) = appVersion()
+        val statusPath = if (verName.isNotBlank()) {
+            "/me/status?v=" + java.net.URLEncoder.encode(verName, "UTF-8") +
+                "&c=" + verCode
+        } else {
+            "/me/status"
+        }
         val reply = http(
-            JSONObject().put("path", "/me/status").put("method", "GET").put("auth", true),
+            JSONObject().put("path", statusPath).put("method", "GET").put("auth", true),
         )
         if (!reply.optBoolean("ok", false)) {
             // cloud_unreachable / cloud_signed_out races: never a
@@ -409,9 +420,35 @@ class ZaynCloud(
         }
     }
 
+    /** Installed versionName/versionCode, read once from the
+     * package manager (same source Settings → About shows).
+     * ("", 0) when unavailable — the poll then sends no version. */
+    @Volatile
+    private var cachedVersion: Pair<String, Long>? = null
+
+    private fun appVersion(): Pair<String, Long> {
+        cachedVersion?.let { return it }
+        val ctx = EngineApp.context ?: return "" to 0L
+        val v = try {
+            val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            val code = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            (info.versionName ?: "") to code
+        } catch (e: Exception) {
+            "" to 0L
+        }
+        if (v.first.isNotBlank()) cachedVersion = v
+        return v
+    }
+
     private fun isAllowedPath(path: String): Boolean {
         if (!path.startsWith("/")) return false
         if (path.contains("..")) return false
-        return path == "/sync" || path == "/me" || path == "/me/status" || path == "/providers" || path.startsWith("/auth/")
+        return path == "/sync" || path == "/me" || path == "/me/status" ||
+            path.startsWith("/me/status?") || path == "/providers" || path.startsWith("/auth/")
     }
 }
