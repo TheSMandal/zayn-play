@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.8.9-00C2A8.svg" alt="Version 2.8.9" />
+  <img src="https://img.shields.io/badge/version-2.9.0-00C2A8.svg" alt="Version 2.9.0" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,28 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.9.0
+
+- Update checks are far more reliable: the app now reads a
+  small signed-off update file from the release itself, with
+  automatic backup routes, so a busy update server can no
+  longer hide a new version or block the update popup.
+- If an update check is rate-limited, the app now says
+  honestly when to try again instead of failing silently.
+- Repository providers load more reliably: if one route to
+  a repository is blocked, the app automatically tries the
+  other route, and a repository page can no longer stay on
+  "Loading providers" forever — it now shows a clear error
+  with a Try again button.
+- Repositories keep your original link: the address you
+  added (or that sync restored) is what you see and edit,
+  and repository name, photo and providers fill in behind
+  it instead of staying blank.
+- DNS now defaults to Automatic for new installs, picking
+  the fastest healthy resolver per site. If you already
+  chose a DNS yourself, your choice is kept exactly.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.8.9
 
 - Titles and posters arrive together on every provider,
@@ -137,9 +159,3 @@ official website, and check the hash matches the release notes.
   safely, and sign-in with email code is more dependable.
 - Smaller, lighter app with the same design and features,
   plus stability and bug fixes throughout.
-
-## What's new in v2.8.7
-
-- Performance, stability and security improvements.
-- Bug fixes.
-
