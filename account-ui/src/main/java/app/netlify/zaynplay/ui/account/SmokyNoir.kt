@@ -449,7 +449,15 @@ fun SmokyProfilePhoto(photoDataUrl: String, initial: String, modifier: Modifier 
                     if (base64.isBlank()) null
                     else {
                         val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        run { val b = bytes
+                            // (ultimate opt) Sampled decode: a synced/backup
+                            // photo can be full-size; avatar shows <=92dp.
+                            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, bounds)
+                            var sample = 1
+                            while (bounds.outWidth / (sample * 2) >= 512 && bounds.outHeight / (sample * 2) >= 512) sample *= 2
+                            android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                        }
                     }
                 }
             } catch (e: Exception) {
