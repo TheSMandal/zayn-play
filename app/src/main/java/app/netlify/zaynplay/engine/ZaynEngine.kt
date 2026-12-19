@@ -925,6 +925,7 @@ class ZaynEngine(
         // for a SOURCE_NOT_FOUND / LINK_EXPIRED failure in this session —
         // never spend it twice (never replay the failed URL).
         @Volatile var sourceReresolved: Boolean = false,
+        @Volatile var sourceReresolveCount: Int = 0,
         // (v2.1.38 playback-error audit) A fresh re-resolve spent once
         // for a DECODE/UNSUPPORTED failure on the LAST ranked link —
         // a new list may carry a different encode/server.
@@ -1724,11 +1725,23 @@ class ZaynEngine(
                     ap.sourceReresolved = true
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
                     launchRetryOrFail(ap, stallIntent) { reresolveAndRetry(ap) }
+                } else if (ap.attempts < maxPlayAttemptsFor(ap) &&
+                    ap.sourceReresolveCount < 2
+                ) {
+                    // Owner log 2026-12-20: single-link CNC mirror,
+                    // fresh-token same-mirror link also 404 on every
+                    // child variant, attempts 2/4 — recovery dead-
+                    // ended on the one-resolve-per-incident rule
+                    // with budget unspent and no alternate server
+                    // ever tried. SOURCE_NOT_FOUND earns a second
+                    // fresh resolve (child-validated in
+                    // reresolveAndRetry, so a re-minted dead mirror
+                    // is rejected before play, not after).
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=extra-fresh-resolve attempts=${ap.attempts} session=${ap.session}")
+                    launchRetryOrFail(ap, stallIntent) {
+                        reresolveAndRetry(ap, allowExtraSourceResolve = true)
+                    }
                 } else {
-                    // (v2.1.13) The fresh re-resolve failed the same way: do
-                    // NOT banner while ranked links are still untried — fall
-                    // through to the next ranked link with the remaining
-                    // budget (same shape as the AUTH second failure above).
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
                     launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
                 }
@@ -2084,6 +2097,59 @@ class ZaynEngine(
     }
 
     /**
+     * Recovery-only child-variant validation for a signed
+     * mirror HLS link: fetch the master, then its variant
+     * playlists. true = a variant really answers 200 playlist;
+     * false = every checked variant is 404/410 (proven dead —
+     * the owner-log shape); null = no verdict (transport /
+     * master not a playlist / no variants) — fail open, the
+     * player + recovery remain the backstop. Never called on
+     * first play, so no signed token is spent pre-play.
+     */
+    private suspend fun validateMirrorChildren(link: ExtractorLink): Boolean? {
+        if (effectiveLinkType(link) != ExtractorLinkType.M3U8) return null
+        val headers = ZaynHeaderManager.headersFor(link)
+        val master = try {
+            fetchManifestText(link, link.url, headers, timeoutMs = 6_000L)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        }
+        if (master.status == 404 || master.status == 410) return false
+        if (master.status != 200 || !master.body.contains("#EXTM3U")) return null
+        val variants = master.body.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+            .take(4)
+            .map { child ->
+                try {
+                    java.net.URI(link.url).resolve(child).toString()
+                } catch (e: Exception) {
+                    child
+                }
+            }
+            .toList()
+        if (variants.isEmpty()) return null
+        var sawNotFound = false
+        for (variant in variants) {
+            val fetch = try {
+                fetchManifestText(link, variant, headers, timeoutMs = 6_000L)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return null
+            }
+            when {
+                fetch.status == 200 && fetch.body.contains("#EXTM3U") -> return true
+                fetch.status == 404 || fetch.status == 410 -> sawNotFound = true
+                else -> return null
+            }
+        }
+        return if (sawNotFound) false else null
+    }
+
+    /**
      * (v1.0.6 R1) The ranked list is exhausted but attempts remain:
      * re-resolve links (fresh loadLinks via resolveLinks with the original
      * play params) to build a NEW ranked list and retry from it. The
@@ -2092,7 +2158,7 @@ class ZaynEngine(
      * re-resolve yields nothing playable, the withheld playerError event
      * is finally fired.
      */
-    private suspend fun reresolveAndRetry(ap: ActivePlay) {
+    private suspend fun reresolveAndRetry(ap: ActivePlay, allowExtraSourceResolve: Boolean = false) {
         // A newer play() replaces the session — a late error must not
         // restart an old title.
         if (activePlay !== ap) return
@@ -2100,7 +2166,7 @@ class ZaynEngine(
         // every class combined (see freshReresolveSpent). A
         // second request spends itself on untried links already
         // in hand, or fails honestly — never another loadLinks.
-        if (ap.freshReresolveSpent) {
+        if (ap.freshReresolveSpent && !allowExtraSourceResolve) {
             val hasUntried = ap.ranked.any {
                 !isUnsupportedDrm(it.link) && triedIdentity(it.link) !in ap.triedUrls
             }
@@ -2113,6 +2179,7 @@ class ZaynEngine(
             return
         }
         ap.freshReresolveSpent = true
+        ap.sourceReresolveCount++
         // (v2.8.9) The one fresh re-resolve gets its own full
         // window: the 150 s deadline runs from session start,
         // so a cold 120 s resolve + stalls left ~nothing for
@@ -2172,9 +2239,24 @@ class ZaynEngine(
             }
             // (v2.2.7) Mirror: no manifest probe — play the top
             // untried ranked link directly (CloudStream parity).
-            if (mirrorRecovery ||
-                probePlayable(c.link, ap.params.str("providerName", ""))
-            ) {
+            if (mirrorRecovery) {
+                // Signed mirror manifests are never probed on
+                // first play (token-burn rule), so a master-200 /
+                // child-404 dead mirror (owner log) was only
+                // discovered by the player. In RECOVERY the link
+                // already failed once: validate child variants
+                // before replaying a re-minted copy of it.
+                val childOk = validateMirrorChildren(c.link)
+                if (childOk == false) {
+                    EngineLogger.log("player", "retry mirror child variants dead — skipping candidate session=${ap.session}")
+                    ap.triedUrls.add(triedIdentity(c.link))
+                    next++
+                    continue
+                }
+                candidate = c
+                break
+            }
+            if (probePlayable(c.link, ap.params.str("providerName", ""))) {
                 candidate = c
                 break
             }
@@ -2211,9 +2293,17 @@ class ZaynEngine(
                 !isUnsupportedDrm(c.link) && c.link.url != failedUrl
             }
             if (fresh != null && ap.attempts < maxPlayAttemptsFor(ap)) {
-                next = fresh.index
-                candidate = fresh.value
-                EngineLogger.log("player", "retry fresh-token same-mirror link session=${ap.session}")
+                if (validateMirrorChildren(fresh.value.link) == false) {
+                    EngineLogger.log("player", "retry fresh-token mirror child variants dead session=${ap.session}")
+                    if (ap.sourceReresolveCount < 2) {
+                        reresolveAndRetry(ap, allowExtraSourceResolve = true)
+                        return
+                    }
+                } else {
+                    next = fresh.index
+                    candidate = fresh.value
+                    EngineLogger.log("player", "retry fresh-token same-mirror link session=${ap.session}")
+                }
             }
         }
         if (candidate == null) {
