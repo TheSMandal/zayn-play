@@ -755,7 +755,15 @@ object RepositoryManager {
         // over HTTPS. A plain-http repo URL is refused, not fetched:
         // on an open network anyone could rewrite the manifest (and
         // the plugin hashes inside it) in transit.
-        val primary = convertRawGitUrl(url)
+        // (v2.9.4) Manifest/plugin-list fetch NEVER uses the
+        // jsDelivr branch mirror first: @main there is CDN-cached
+        // for hours, so a provider removed from the repo kept
+        // reappearing after delete + re-add (owner-proven).
+        // Raw GitHub is primary (fresh, no-cache below);
+        // jsDelivr remains only the failure fallback, and the
+        // GitHub Proxy setting still applies to plugin files.
+        val converted = convertRawGitUrl(url)
+        val primary = rawFormOfJsDelivr(converted) ?: converted
         if (!primary.startsWith("https://", ignoreCase = true)) {
             throw RepoLoadException(RepoLoadError.NETWORK)
         }
@@ -807,15 +815,21 @@ object RepositoryManager {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
+        // (v2.9.4) Manifest/plugin-list JSON is small and decides
+        // which providers exist: always network, no HTTP cache,
+        // and a cache-bust query on force (add/refresh) so no
+        // CDN edge (raw 5-min / jsDelivr branch) can replay a
+        // stale provider list with removed providers in it.
+        val bustUrl = if (forceNetwork) {
+            fetchUrl + (if (fetchUrl.contains("?")) "&" else "?") +
+                "zp=" + System.currentTimeMillis()
+        } else fetchUrl
         val request = okhttp3.Request.Builder()
-            .url(fetchUrl)
+            .url(bustUrl)
             .header("User-Agent", com.lagradost.cloudstream3.USER_AGENT)
             .header("Accept", "application/json")
-            .cacheControl(
-                if (forceNetwork) okhttp3.CacheControl.FORCE_NETWORK
-                else okhttp3.CacheControl.Builder()
-                    .maxAge(15, TimeUnit.MINUTES).build()
-            )
+            .header("Cache-Control", "no-cache")
+            .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
             .build()
         val response = try {
             withContext(Dispatchers.IO) { client.newCall(request).execute() }
