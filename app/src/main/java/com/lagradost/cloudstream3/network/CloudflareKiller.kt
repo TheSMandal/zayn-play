@@ -8,6 +8,7 @@ import okhttp3.Headers
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -183,6 +184,25 @@ class CloudflareKiller : Interceptor {
         ) {
             return@runBlocking response
         }
+        // Phase 1: if the solve fails and the bare replay below
+        // would be byte-identical to this attempt (no saved
+        // cookies were added) or impossible (one-shot body),
+        // buffer the challenge response (bounded) and return it
+        // instead of duplicating the request. peekBody does not
+        // consume the original; any failure keeps old behavior.
+        val challengeFallback: Response? =
+            if (saved == null || request.body?.isOneShot == true) {
+                try {
+                    val bytes = response.peekBody(256L * 1024L + 1L).bytes()
+                    if (bytes.size <= 256 * 1024) {
+                        response.newBuilder()
+                            .body(bytes.toResponseBody(response.body?.contentType()))
+                            .build()
+                    } else null
+                } catch (e: Exception) {
+                    null
+                }
+            } else null
         response.close()
         if (saved != null) savedCookies.remove(host)
         val lock = solveLocks.getOrPut(host) { Any() }
@@ -290,7 +310,7 @@ class CloudflareKiller : Interceptor {
         }
         failedSolveUntil[host] =
             System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
-        chain.proceed(request)
+        challengeFallback ?: chain.proceed(request)
     }
 
     private fun isMediaRequest(request: Request): Boolean {
