@@ -1044,13 +1044,28 @@ async function handleMeStatus(request, env) {
     return errorResponse(401, "unauthorized", "Invalid or expired session token.");
   }
   await ensureBannedColumn(env);
+  await ensureAppVersionColumns(env);
   const user = await env.DB.prepare(
-    "SELECT name, banned FROM users WHERE id = ?",
+    "SELECT name, banned, app_version, app_version_code FROM users WHERE id = ?",
   )
     .bind(parsed.userId)
     .first();
   if (!user) {
     return errorResponse(401, "unauthorized", "Invalid or expired session token.");
+  }
+  // (v2.8.4) Store the reported app version when it changed.
+  // Best-effort: a version write must never fail the ban poll.
+  try {
+    const reported = parseReportedAppVersion(new URL(request.url).searchParams);
+    if (reported &&
+        (user.app_version !== reported.name ||
+         Number(user.app_version_code || 0) !== reported.code)) {
+      await env.DB.prepare(
+        "UPDATE users SET app_version = ?, app_version_code = ?, app_version_at = ? WHERE id = ?",
+      ).bind(reported.name, reported.code, nowSeconds(), parsed.userId).run();
+    }
+  } catch (err) {
+    console.error("app version store failed:", err && err.message);
   }
   const sessionId = await sha256Hex(token);
   const row = await env.DB.prepare(
@@ -1235,6 +1250,7 @@ async function handleAdminStats(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
   await ensureBannedColumn(env);
+  await ensureAppVersionColumns(env);
   await dropProviderTables(env);
   const now = nowSeconds();
   const day = now - 86400;
@@ -1265,7 +1281,8 @@ async function handleAdminStats(request, env) {
   ]);
   const latest = await env.DB.prepare(
     `SELECT u.id, u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
-            u.banned, u.photo_key, b.updated_at AS last_sync,
+            u.banned, u.photo_key, u.app_version, u.app_version_code, u.app_version_at,
+            b.updated_at AS last_sync,
             CASE WHEN u.photo_key IS NOT NULL THEN 1
                  WHEN b.snapshot IS NOT NULL AND json_valid(b.snapshot) AND
                       (length(coalesce(json_extract(b.snapshot, '$.settings.profilePhoto'),'')) > 100 OR
@@ -1303,6 +1320,11 @@ async function handleAdminStats(request, env) {
       last_login: r.last_login,
       last_sync: r.last_sync,
       banned: r.banned ? 1 : 0,
+      // (v2.8.4) Version the user's app last reported; null until
+      // an app new enough to report it has opened signed in.
+      app_version: r.app_version || null,
+      app_version_code: r.app_version_code != null ? Number(r.app_version_code) : null,
+      app_version_at: r.app_version_at != null ? Number(r.app_version_at) : null,
       // Photo itself is lazy-loaded via /admin/user/photo so stats
       // stays small/instant (data URLs can be ~200 KB per user).
       has_photo: r.has_photo ? 1 : 0,
@@ -1376,6 +1398,42 @@ async function ensureBannedColumn(env) {
   } catch {
     // Column already exists — migration already done.
   }
+}
+
+// (v2.8.4) Per-account app version, reported by the app on its
+// /me/status poll (?v=<versionName>&c=<versionCode>) so the owner
+// admin panel shows which version each user is running. Lazy
+// columns, same ensure pattern as banned above. Written only when
+// the reported value actually changes (the poll runs every 15 s).
+let appVersionColumnsEnsured = false;
+
+async function ensureAppVersionColumns(env) {
+  if (appVersionColumnsEnsured) return;
+  appVersionColumnsEnsured = true;
+  for (const ddl of [
+    "ALTER TABLE users ADD COLUMN app_version TEXT",
+    "ALTER TABLE users ADD COLUMN app_version_code INTEGER",
+    "ALTER TABLE users ADD COLUMN app_version_at INTEGER",
+  ]) {
+    try {
+      await env.DB.prepare(ddl).run();
+    } catch {
+      // Column already exists — nothing to do.
+    }
+  }
+}
+
+// Pure: validate the version a client reported. Returns
+// { name, code } or null when absent/invalid — an invalid report
+// is ignored, never stored, and never fails the status poll.
+export function parseReportedAppVersion(searchParams) {
+  const name = String(searchParams.get("v") || "").trim();
+  const codeRaw = String(searchParams.get("c") || "").trim();
+  if (!/^[0-9A-Za-z][0-9A-Za-z.\-+]{0,31}$/.test(name)) return null;
+  if (!/^\d{1,10}$/.test(codeRaw)) return null;
+  const code = Number(codeRaw);
+  if (!Number.isInteger(code) || code < 0 || code > 1000000000) return null;
+  return { name, code };
 }
 
 // V2.1.11: drop the provider tables. They held only re-derivable
@@ -1948,11 +2006,13 @@ async function handleAdminUserDetail(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
   await ensureBannedColumn(env);
+  await ensureAppVersionColumns(env);
   const email = (new URL(request.url).searchParams.get("email") || "").trim().toLowerCase();
   if (!isValidEmail(email)) return errorResponse(400, "invalid_email", "A valid email address is required.");
   const row = await env.DB.prepare(
     `SELECT u.id, u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
-            u.banned, u.photo_key, b.snapshot, b.updated_at AS last_sync,
+            u.banned, u.photo_key, u.app_version, u.app_version_code, u.app_version_at,
+            b.snapshot, b.updated_at AS last_sync,
             (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login
      FROM users u LEFT JOIN backups b ON b.user_id = u.id WHERE u.email = ?`,
   ).bind(email).first();
@@ -2103,6 +2163,9 @@ async function handleAdminUserDetail(request, env) {
       last_login: row.last_login,
       last_sync: row.last_sync,
       banned: row.banned ? 1 : 0,
+      app_version: row.app_version || null,
+      app_version_code: row.app_version_code != null ? Number(row.app_version_code) : null,
+      app_version_at: row.app_version_at != null ? Number(row.app_version_at) : null,
       has_photo: hasPhoto ? 1 : 0,
     },
     has_snapshot: hasSnapshot,
@@ -2765,6 +2828,7 @@ function renderUsers(){
     +'<div class="detail"><b>যোগ দিয়েছেন:</b> '+fmt(u.created_at)+'</div>'
     +'<div class="detail"><b>শেষ লগইন:</b> '+(u.last_login?fmt(u.last_login):'কখনো নয়')+'</div>'
     +'<div class="detail"><b>শেষ Sync:</b> '+(u.last_sync?fmt(u.last_sync):'হয়নি')+'</div>'
+    +'<div class="detail"><b>App version:</b> '+(u.app_version?('v'+esc(u.app_version)):'—')+'</div>'
     +'<div class="actions"><button class="'+(u.banned?'btn-unban':'btn-danger')+'" data-ban-email="'+esc(u.email)+'" data-ban-to="'+(u.banned?0:1)+'">'+(u.banned?'Unban করুন (চালু করুন)':'Ban করুন')+'</button>'
     +'<button class="btn-delete" data-delete-email="'+esc(u.email)+'" data-delete-name="'+esc(u.name||u.email)+'">স্থায়ীভাবে ডিলিট</button></div></div>';
   });
