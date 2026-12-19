@@ -85,10 +85,14 @@ import org.json.JSONObject
  * entries left by a killed process are reconciled to paused on start.
  */
 class ZaynDownloads(
-    private val context: Context,
+    context: Context,
     private val store: EngineStore,
     private val onEvent: (type: String, data: JSONObject) -> Unit,
 ) {
+    // (ultimate opt) Application context only: holding the Activity
+    // pinned the whole view hierarchy across recreates. All uses
+    // (cacheDir, services, resolver, NEW_TASK intents) are app-safe.
+    private val context: Context = context.applicationContext
     companion object {
         const val CHANNEL_ID = "app.netlify.zaynplay.downloads"
         /** (v1.0.16 P10-07) Version of the unified download contract. */
@@ -1317,7 +1321,7 @@ class ZaynDownloads(
         val lines = playlistText.lines()
         var mediaText = playlistText
         var mediaBase = playlistUrl.substringBeforeLast("/") + "/"
-        data class HlsVariant(val url: String, val bandwidth: Long, val height: Int)
+        data class HlsVariant(val url: String, val bandwidth: Long, val height: Int, val audioGroup: String? = null)
         val variants = mutableListOf<HlsVariant>()
         for (i in lines.indices) {
             val l = lines[i].trim()
@@ -1325,9 +1329,17 @@ class ZaynDownloads(
             // [,:] anchor so AVERAGE-BANDWIDTH is never read as BANDWIDTH.
             val bw = Regex("[,:]BANDWIDTH=(\\d+)").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             val height = Regex("RESOLUTION=\\d+x(\\d+)").find(l)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            val next = lines.getOrNull(i + 1)?.trim().orEmpty()
-            if (next.isNotBlank() && !next.startsWith("#")) {
-                variants.add(HlsVariant(next, bw, height))
+            // (ultimate opt) Variant URI may follow blank/comment lines.
+            var next = ""
+            for (j in i + 1 until lines.size) {
+                val cand = lines[j].trim()
+                if (cand.isBlank() || (cand.startsWith("#") && !cand.startsWith("#EXT-X-STREAM-INF"))) continue
+                if (!cand.startsWith("#")) next = cand
+                break
+            }
+            if (next.isNotBlank()) {
+                val audioGroup = Regex("AUDIO=\"([^\"]+)\"").find(l)?.groupValues?.get(1)
+                variants.add(HlsVariant(next, bw, height, audioGroup))
             }
         }
         var bestBandwidth = 0L
@@ -1365,6 +1377,20 @@ class ZaynDownloads(
                 "download",
                 "HLS variant chosen quality=$quality height=${chosen.height} bandwidth=${chosen.bandwidth} variants=${variants.size}",
             )
+            // (ultimate opt) Separate-audio rendition lives in the MASTER
+            // playlist; the old check scanned the variant playlist and
+            // never fired, producing silent video-only downloads. Refuse
+            // only when the CHOSEN variant references an audio group that
+            // has its own URI rendition (muxed audio keeps working).
+            val ag = chosen.audioGroup
+            if (ag != null && playlistText.lines().any { line ->
+                    val s = line.trim()
+                    s.startsWith("#EXT-X-MEDIA:") && s.contains("TYPE=AUDIO") &&
+                        s.contains("GROUP-ID=\"$ag\"") && s.contains("URI=")
+                }
+            ) {
+                throw IllegalStateException("separate-audio HLS cannot be downloaded")
+            }
             val abs = resolveUrl(mediaBase, chosen.url)
             mediaText = fetchText(id, abs, link)
             mediaBase = abs.substringBeforeLast("/") + "/"
