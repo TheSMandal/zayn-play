@@ -103,6 +103,9 @@ data class UpdateUiState(
     val downloaded: Boolean = false,
     val error: String? = null,
     val statusText: String? = null,
+    // (v2.9.0) Earliest honest retry moment from the updater
+    // (rate-limit Retry-After / backoff); 0 = retry any time.
+    val retryAtMs: Long = 0L,
 )
 
 data class DownloadsUiState(
@@ -187,6 +190,7 @@ class AccountViewModel(
     private var syncRetryJob: Job? = null
     private var downloadsLoadJob: Job? = null
     private var downloadsPollJob: Job? = null
+    @Volatile private var downloadsPollGen: Long = 0L
     private var updateJob: Job? = null
     // (v2.1.24 B10) Single-flight for profile saves: two overlapping saves
     // interleave write → read-back → rollback and can undo each other.
@@ -269,12 +273,12 @@ class AccountViewModel(
             }
             refreshSignedInAwait()
             if (_uiState.value.signedIn) {
-                // (v2.8.0) Pull-merge before push: a stale local
-                // snapshot must never overwrite newer account
-                // state (the server also guards this). A failed
-                // pull (offline) still pushes — the local change
-                // is real and the server merge protects the rest.
-                pullSync()
+                // (v2.9.0 F1) Pull-merge before push happens
+                // inside cloudBackupNow. The old shape called
+                // pullSync() here, but pullSync early-returned
+                // whenever the dirty flag stood — which this very
+                // schedule had just written — so the pull never
+                // ran and the push overwrote newer account state.
                 cloudBackupNow(force = true, quiet = true)
             }
         }
@@ -301,7 +305,19 @@ class AccountViewModel(
                 callData("accountIsolate", JSONObject().put("id", "")
                     .put("email", _uiState.value.signedInEmail)
                     .put("adoptIfUnknown", true))
-            } catch (e: Exception) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // (v2.9.0 F7) Fail closed: without a proven
+                // isolation, no pull/upload may touch this data.
+                restoreFailedInSession = true
+                _uiState.update {
+                    it.copy(backup = it.backup.copy(
+                        lastSyncError = "Sync blocked for account safety",
+                    ))
+                }
+                return@launch
+            }
             // (v2.1.39 sync audit) Raw local truth in one read:
             // installed repos + ON rows. Zero repos on a signed-in
             // device is a wiped/partially-restored device, never an
@@ -727,6 +743,7 @@ class AccountViewModel(
                         json?.str("error", "") ?: "",
                         json?.str("message", "") ?: "",
                         isBengali(),
+                        json?.optLong("retry_after", 0L) ?: 0L,
                     )
                     // Verify is disabled on failed (audit §3.1) — the user must request again.
                     _uiState.update { it.copy(login = it.login.copy(busy = false), otp = it.otp.copy(sending = false, sent = false, failed = true, error = msg)) }
@@ -788,7 +805,7 @@ class AccountViewModel(
                 } else {
                     val json = data.optJSONObject("json")
                     _uiState.update {
-                        it.copy(otp = it.otp.copy(sending = false, failed = true, error = AccountStrings.authReqError(status, json?.str("error", "") ?: "", json?.str("message", "") ?: "", isBengali())))
+                        it.copy(otp = it.otp.copy(sending = false, failed = true, error = AccountStrings.authReqError(status, json?.str("error", "") ?: "", json?.str("message", "") ?: "", isBengali(), json?.optLong("retry_after", 0L) ?: 0L)))
                     }
                 }
             } catch (e: CancellationException) {
@@ -836,11 +853,29 @@ class AccountViewModel(
                     // (v2.7.3 account isolation) Wipe a previous
                     // account's local data BEFORE identity/restore/
                     // upload, so it can never sync into this account.
+                    var isolateOk = true
                     try {
                         callData("accountIsolate", JSONObject()
                             .put("id", user?.str("id", "") ?: "")
                             .put("email", user?.str("email", otp.email) ?: otp.email))
-                    } catch (e: Exception) {}
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // (v2.9.0 F7) Fail closed: the previous
+                        // account's data may still be local, so
+                        // the restore/upload below must not run
+                        // (it would merge or upload that data
+                        // into this account). Sign-in itself
+                        // stands; sync retries next launch.
+                        isolateOk = false
+                        restoreFailedInSession = true
+                        _uiState.update {
+                            it.copy(backup = it.backup.copy(
+                                lastSyncError = "Sync blocked for account safety",
+                            ))
+                        }
+                    }
+                    resetSyncIdentity(user?.str("email", otp.email) ?: otp.email)
                     applyUser(user, otp)
                     _uiState.update { it.copy(otp = it.otp.copy(verifying = false, code = "")) }
                     refreshSignedIn()
@@ -870,7 +905,7 @@ class AccountViewModel(
                     syncJob = viewModelScope.launch(Dispatchers.IO) {
                         val syncT0 = SystemClock.elapsedRealtime()
                         try {
-                            restoreOrUpload()
+                            if (isolateOk) restoreOrUpload()
                             if (restoreFailedInSession) retrySync()
                             refreshSignedInAwait()
                             fetchMe()
@@ -1443,9 +1478,20 @@ class AccountViewModel(
         force: Boolean,
         quiet: Boolean,
         allowDuringRestore: Boolean = false,
+        pullFirst: Boolean = true,
+        isConflictRetry: Boolean = false,
     ): Boolean {
         if (restoreFailedInSession) return false
         if (restoreInFlight && !allowDuringRestore) return false
+        // (v2.9.0 F1) Pull-merge BEFORE every push (manual sync,
+        // sign-out, debounced toggle push alike): the push then
+        // carries the If-Match ETag of the snapshot just pulled,
+        // so a device that pushed in between answers 412 instead
+        // of being silently overwritten. The restore 404 upload
+        // is the one exception — there is nothing to pull.
+        if (pullFirst && !allowDuringRestore) {
+            pullSync(fromPush = true)
+        }
         return try {
             val export = callData("backupExport", JSONObject())
             val json = export.str("json", "")
@@ -1453,22 +1499,37 @@ class AccountViewModel(
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync blocked for account safety")) }
                 return false
             }
-            if (json.toByteArray(Charsets.UTF_8).size > MAX_SNAPSHOT_BYTES) {
-                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Backup too large")) }
+            val jsonBytes = json.toByteArray(Charsets.UTF_8).size
+            if (jsonBytes > MAX_SNAPSHOT_BYTES) {
+                // (v2.9.0 F17) Honest size: name the real size
+                // and the limit instead of a bare "too large"
+                // the user cannot act on. Dirty flag stands, so
+                // the change is not silently forgotten.
+                _uiState.update {
+                    it.copy(backup = it.backup.copy(
+                        lastSyncError = "Backup too large (${jsonBytes / 1024} KB, limit ${MAX_SNAPSHOT_BYTES / 1024} KB)",
+                    ))
+                }
                 return false
             }
             val params = JSONObject()
                 .put("path", "/sync").put("method", "POST")
                 .put("body", json).put("auth", true)
+            if (lastSyncEtag.isNotBlank()) {
+                params.put("ifMatch", lastSyncEtag)
+            } else if (syncKnownAbsent) {
+                params.put("ifNoneMatchStar", true)
+            }
             val data = callRaw("cloudHttp", params)
             val status = data.optInt("status", 0)
             if (status == 200) {
                 // (v2.8.0) Remember the stored snapshot's ETag so
                 // the next quiet pull is a bodiless 304 instead
                 // of re-importing our own upload.
-                data.optJSONObject("json")?.str("etag", "")?.let {
-                    if (it.isNotBlank()) lastSyncEtag = it
-                }
+                val newEtag = data.optJSONObject("json")?.str("etag", "")
+                    ?.takeIf { it.isNotBlank() } ?: data.str("etag", "")
+                if (newEtag.isNotBlank()) lastSyncEtag = newEtag
+                syncKnownAbsent = false
                 // The server stores the snapshot verbatim, so its
                 // hash is known: the next quiet pull recognises
                 // our own upload and does not re-import it.
@@ -1485,6 +1546,18 @@ class AccountViewModel(
             } else if (status == 401) {
                 sessionExpired()
                 false
+            } else if ((status == 412 || status == 409) && !isConflictRetry) {
+                // (v2.9.0 F1) Another device pushed between our
+                // pull and push: pull-merge its state, then push
+                // the merged result once with the fresh ETag.
+                lastSyncEtag = ""
+                lastSyncHash = ""
+                syncKnownAbsent = false
+                pullSync(fromPush = true)
+                cloudBackupNow(
+                    force = force, quiet = quiet,
+                    pullFirst = false, isConflictRetry = true,
+                )
             } else {
                 val msg = data.optJSONObject("json")?.str("message", "") ?: ""
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = msg.ifBlank { "Sync failed" })) }
@@ -1618,7 +1691,17 @@ class AccountViewModel(
                 .put("path", "/sync").put("method", "GET").put("body", "").put("auth", true)
             val data = callRaw("cloudHttp", params)
             val status = data.optInt("status", 0)
+            if (data.optBoolean("truncated", false)) {
+                // (v2.9.0 F17) A truncated snapshot body is a
+                // failed restore, never a partial import.
+                restoreFailedInSession = true
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Restore failed")) }
+                return false
+            }
             if (status == 404) {
+                syncKnownAbsent = true
+                lastSyncEtag = ""
+                lastSyncHash = ""
                 // No cloud snapshot exists, so there is nothing the
                 // upload could overwrite: the restore question is
                 // resolved. Clear the failed flag FIRST —
@@ -1649,6 +1732,14 @@ class AccountViewModel(
                 return false
             }
             val snapshot = json.optJSONObject("snapshot") ?: json
+            // (v2.9.0 F1) Remember this snapshot's identity so
+            // the push-back below carries its If-Match ETag.
+            val restoreEtag = data.str("etag", "")
+            if (restoreEtag.isNotBlank()) lastSyncEtag = restoreEtag
+            syncKnownAbsent = false
+            lastSyncHash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(data.str("text", "").toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
             val stripped = JSONObject(snapshot.toString())
             stripped.remove("downloads")
             // (whole-app audit W8-W4) The manual-photo guard reads
@@ -1717,6 +1808,20 @@ class AccountViewModel(
     private val pullInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var lastSyncEtag: String = ""
     @Volatile private var lastSyncHash: String = ""
+    /** (v2.9.0 F1) True when the server proved no snapshot
+     * exists (404): the first push asserts If-None-Match: *. */
+    @Volatile private var syncKnownAbsent: Boolean = false
+    /** Account the ETag/hash above belong to; a switch resets. */
+    @Volatile private var syncIdentityEmail: String = ""
+
+    private fun resetSyncIdentity(email: String) {
+        if (!email.equals(syncIdentityEmail, ignoreCase = true)) {
+            syncIdentityEmail = email
+            lastSyncEtag = ""
+            lastSyncHash = ""
+            syncKnownAbsent = false
+        }
+    }
 
     /** Quiet account-sync pull: GET /sync (conditional on the
      * last ETag, so an unchanged snapshot is a bodiless 304),
@@ -1728,26 +1833,22 @@ class AccountViewModel(
      * next watcher tick retries. Driven by MainActivity's 15 s
      * watcher on its "active" outcome, on cold open, and
      * before every debounced upload. */
-    suspend fun pullSync() {
+    suspend fun pullSync(fromPush: Boolean = false) {
         if (restoreInFlight) return
         if (!pullInFlight.compareAndSet(false, true)) return
         try {
             refreshSignedInAwait()
             if (!_uiState.value.signedIn) return
-            // A local change is waiting to upload (8 s debounce):
-            // pulling the older snapshot now would revert it in
-            // the settings merge. The upload lands first; the
-            // next watcher tick pulls. A dirty flag older than
-            // 10 minutes means the process died inside the
-            // debounce — upload it now, then pull next tick.
+            resetSyncIdentity(_uiState.value.signedInEmail)
+            // (v2.9.0 F1/F2) A waiting local change no longer
+            // blocks the pull: per-setting stamps, provider
+            // decision times and row updatedAt guards keep the
+            // newer local state through the merge, and the push
+            // that follows carries the pulled ETag. The old
+            // dirty-flag early return made pull-before-push a
+            // no-op and let stale devices overwrite the account.
             loadSettingsAwait()
             val dirtyAt = settingString("cloudSyncDirtyAt", "").toLongOrNull() ?: 0L
-            if (dirtyAt > 0L) {
-                if (System.currentTimeMillis() - dirtyAt > 600_000L) {
-                    cloudBackupNow(force = true, quiet = true)
-                }
-                return
-            }
             val params = JSONObject()
                 .put("path", "/sync").put("method", "GET")
                 .put("body", "").put("auth", true)
@@ -1755,7 +1856,14 @@ class AccountViewModel(
             val data = callRaw("cloudHttp", params)
             val status = data.optInt("status", 0)
             if (status == 304) return
+            if (status == 404) {
+                syncKnownAbsent = true
+                lastSyncEtag = ""
+                lastSyncHash = ""
+                return
+            }
             if (status != 200) return
+            if (data.optBoolean("truncated", false)) return
             val text = data.str("text", "")
             val hash = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(text.toByteArray(Charsets.UTF_8))
@@ -1786,10 +1894,14 @@ class AccountViewModel(
             if (imported.optInt("reposFailed", 0) > 0) return
             lastSyncHash = hash
             if (etag.isNotBlank()) lastSyncEtag = etag
+            syncKnownAbsent = false
             clearRestoreFailed()
             loadSettings()
             onProvidersRestored?.invoke()
             onSyncStateChanged?.invoke()
+            // A local change was waiting behind this pull: push
+            // the merged state (debounced, pull-first inside).
+            if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1903,18 +2015,32 @@ class AccountViewModel(
         // (v2.1.29 item 9) Polling has its OWN job — it must never
         // cancel the storage/orphan load.
         downloadsPollJob?.cancel()
+        val pollGen = ++downloadsPollGen
         downloadsPollJob = viewModelScope.launch(Dispatchers.IO) {
+            var failures = 0
             while (true) {
                 try {
                     val data = callData("downloads", JSONObject())
                     val items = parseDownloads(data.optJSONArray("items") ?: JSONArray())
                     val active = items.count { it.status == "downloading" || it.status == "queued" }
+                    // (v2.9.0 F18) A superseded poll (leave/re-enter,
+                    // control action) must not repaint over the
+                    // newer load's rows.
+                    if (pollGen != downloadsPollGen) return@launch
                     _uiState.update { it.copy(downloads = it.downloads.copy(items = items, activeCount = active)) }
+                    failures = 0
                     if (active == 0) return@launch
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    return@launch
+                    // (v2.9.0 F18) One failed read used to kill
+                    // polling forever — progress froze until the
+                    // screen was re-entered. Retry a few times
+                    // with backoff, then stop honestly.
+                    failures++
+                    if (failures >= 5) return@launch
+                    delay(1_000L * failures)
+                    continue
                 }
                 // (v2.1.43) 500 ms while downloading so the % / MB /
                 // bar move live instead of jumping every 2 s. The
@@ -1926,6 +2052,7 @@ class AccountViewModel(
     }
 
     fun stopDownloadsPolling() {
+        downloadsPollGen++
         downloadsPollJob?.cancel()
     }
 
@@ -2101,12 +2228,13 @@ class AccountViewModel(
         if (_uiState.value.update.checking) return
         updateJob?.cancel()
         updateJob = viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(update = it.update.copy(checking = true, error = null, statusText = null)) }
+            _uiState.update { it.copy(update = it.update.copy(checking = true, error = null, statusText = null, retryAtMs = 0L)) }
             try {
                 val data = callData("appUpdateCheck", JSONObject().put("manual", manual))
                 val error = data.str("error", "")
                 if (error.isNotBlank()) {
-                    _uiState.update { it.copy(update = it.update.copy(checking = false, error = AccountStrings.updateCheckError(error, _uiState.value.isBengali))) }
+                    val retryAt = data.optLong("retryAt", 0L)
+                    _uiState.update { it.copy(update = it.update.copy(checking = false, retryAtMs = retryAt, error = AccountStrings.updateCheckError(error, _uiState.value.isBengali, retryAt))) }
                     return@launch
                 }
                 val available = data.optBoolean("updateAvailable", false)
@@ -2221,6 +2349,7 @@ class AccountViewModel(
                 } else {
                     val err = data.str("error", "download_failed")
                     val msg = when {
+                        err == "missing_apk_hash" || err == "missing_zip_hash" -> if (isBengali()) "আপডেট যাচাইয়ের তথ্য নেই — নিরাপত্তার জন্য ইনস্টল করা হচ্ছে না, পরে আবার চেষ্টা করুন" else "Update verification info is missing — not installing for safety, please try again later"
                         err == "download_empty" -> if (isBengali()) "ডাউনলোড অসম্পূর্ণ হয়েছে — আবার চেষ্টা করুন" else "Download incomplete — please try again"
                         err == "install_permission" -> if (isBengali()) "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন" else "Allow install permission — Settings opened; allow it and try again"
                         err.startsWith("verification_failed:") -> if (isBengali()) "আপডেট যাচাই হয়নি ($err) — ফাইলটি মুছে ফেলা হয়েছে, আবার চেষ্টা করুন" else "Update verification failed ($err) — file deleted, please try again"
