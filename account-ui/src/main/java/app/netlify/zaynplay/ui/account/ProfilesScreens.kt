@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import app.netlify.zaynplay.accountui.R
 
 import androidx.compose.foundation.Canvas
@@ -395,7 +397,7 @@ fun WhoIsWatchingScreen(
             AccountGradientLogo(pal, 120.dp)
             Spacer(Modifier.height(20.dp))
             Text(
-                if (bn) "কে দেখছেন?" else "Who's watching?",
+                ZaynI18n.t("Who's watching?", "কে দেখছেন?"),
                 style = pal.gradientHeadingStyle(32.sp, FontWeight.ExtraBold),
                 textAlign = TextAlign.Center,
             )
@@ -449,10 +451,10 @@ fun WhoIsWatchingScreen(
                             )
                             val marks = mutableListOf<String>()
                             if (profile.isActive) {
-                                marks += if (bn) "এখন ব্যবহার হচ্ছে" else "Active"
+                                marks += ZaynI18n.t("Active", "এখন ব্যবহার হচ্ছে")
                             }
                             if (profile.isDefault) {
-                                marks += if (bn) "ডিফল্ট" else "Default"
+                                marks += ZaynI18n.t("Default", "ডিফল্ট")
                             }
                             if (marks.isNotEmpty()) {
                                 Spacer(Modifier.height(5.dp))
@@ -480,7 +482,7 @@ fun WhoIsWatchingScreen(
                     ZaynIconTile(ZaynGlyph.USERS, ZaynTiles.profiles, size = 28.dp)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles",
+                        ZaynI18n.t("Manage Profiles", "প্রোফাইল পরিচালনা করুন"),
                         color = pal.muted, fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -534,14 +536,10 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             .accountContentWidth(vm.formFactor)
             .padding(bottom = 112.dp),
     ) {
-        AccountHeader(pal, if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles", onBack = onBack, subtitle = if (bn) "প্রোফাইল আপনার অ্যাকাউন্টে সিঙ্ক হয়" else "Profiles sync to your account")
+        AccountHeader(pal, ZaynI18n.t("Manage Profiles", "প্রোফাইল পরিচালনা করুন"), onBack = onBack, subtitle = ZaynI18n.t("Profiles sync to your account", "প্রোফাইল আপনার অ্যাকাউন্টে সিঙ্ক হয়"))
         Column(modifier = Modifier.padding(horizontal = 16.dp)) {
             Text(
-                if (bn) {
-                    "প্রতিটি প্রোফাইলের নিজের লাইব্রেরি, Continue Watching ও প্রোভাইডার থাকবে। সব আপনার অ্যাকাউন্টে সিঙ্ক হয়।"
-                } else {
-                    "Each profile has its own library, Continue Watching and providers. Everything syncs to your account."
-                },
+                ZaynI18n.t("Each profile has its own library, Continue Watching and providers. Everything syncs to your account.", "প্রতিটি প্রোফাইলের নিজের লাইব্রেরি, Continue Watching ও প্রোভাইডার থাকবে। সব আপনার অ্যাকাউন্টে সিঙ্ক হয়।"),
                 color = pal.muted, fontSize = 13.sp, lineHeight = 18.sp,
             )
             Spacer(Modifier.height(14.dp))
@@ -576,13 +574,13 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                             )
                             val tags = mutableListOf<String>()
                             if (profile.isActive) {
-                                tags += if (bn) "এখন ব্যবহার হচ্ছে" else "Active now"
+                                tags += ZaynI18n.t("Active now", "এখন ব্যবহার হচ্ছে")
                             }
                             if (profile.isDefault) {
-                                tags += if (bn) "ডিফল্ট" else "Default"
+                                tags += ZaynI18n.t("Default", "ডিফল্ট")
                             }
                             if (profile.hasPin) {
-                                tags += if (bn) "PIN লক" else "PIN locked"
+                                tags += ZaynI18n.t("PIN locked", "PIN লক")
                             }
                             if (tags.isNotEmpty()) {
                                 Text(
@@ -609,7 +607,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                                 }
                             }) {
                                 Text(
-                                    if (bn) "বদলান" else "Switch",
+                                    ZaynI18n.t("Switch", "বদলান"),
                                     color = pal.accentText, fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -623,7 +621,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                                 vm.navigateTo(AccountDestination.ProfileEdit(profile.id))
                             }
                         }) {
-                            Text(if (bn) "সম্পাদনা" else "Edit", color = pal.text)
+                            Text(ZaynI18n.t("Edit", "সম্পাদনা"), color = pal.text)
                         }
                         if (!profile.isDefault) {
                             TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
@@ -636,7 +634,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                                 }
                             }) {
                                 Text(
-                                    if (bn) "ডিফল্ট করুন" else "Make default",
+                                    ZaynI18n.t("Make default", "ডিফল্ট করুন"),
                                     color = pal.text,
                                 )
                             }
@@ -648,7 +646,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                                 )
                             }) {
                                 Text(
-                                    if (bn) "PIN সরান" else "Remove PIN",
+                                    ZaynI18n.t("Remove PIN", "PIN সরান"),
                                     color = pal.text,
                                 )
                             }
@@ -663,7 +661,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                                     deleteTarget = profile
                                 }
                             }) {
-                                Text(if (bn) "মুছুন" else "Delete", color = pal.danger)
+                                Text(ZaynI18n.t("Delete", "মুছুন"), color = pal.danger)
                             }
                         }
                     }
@@ -674,7 +672,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             Spacer(Modifier.height(14.dp))
             AccountPrimaryButton(
                 pal,
-                if (bn) "নতুন প্রোফাইল যোগ করুন" else "Add profile",
+                ZaynI18n.t("Add profile", "নতুন প্রোফাইল যোগ করুন"),
             ) {
                 vm.navigateTo(AccountDestination.ProfileEdit(""))
             }
@@ -682,12 +680,8 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             SmokySettingsCard(pal, sideMargin = 0.dp) {
                 AccountToggleRow(
                     pal,
-                    if (bn) "অ্যাপ খুললে প্রোফাইল জিজ্ঞেস করুন" else "Ask profile on app open",
-                    if (bn) {
-                        "বন্ধ থাকলে ডিফল্ট প্রোফাইল নিজে থেকে খুলবে"
-                    } else {
-                        "Off: the default profile opens automatically"
-                    },
+                    ZaynI18n.t("Ask profile on app open", "অ্যাপ খুললে প্রোফাইল জিজ্ঞেস করুন"),
+                    ZaynI18n.t("Off: the default profile opens automatically", "বন্ধ থাকলে ডিফল্ট প্রোফাইল নিজে থেকে খুলবে"),
                     state.profiles.askOnOpen,
                 ) { vm.setAskOnOpen(it) }
             }
@@ -700,17 +694,13 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             onDismissRequest = { deleteTarget = null },
             title = {
                 Text(
-                    if (bn) "প্রোফাইল মুছবেন?" else "Delete profile?",
+                    ZaynI18n.t("Delete profile?", "প্রোফাইল মুছবেন?"),
                     style = pal.gradientHeadingStyle(18.sp, FontWeight.Bold),
                 )
             },
             text = {
                 Text(
-                    if (bn) {
-                        "\"${target.name}\" প্রোফাইল ও তার লাইব্রেরি, Continue Watching মুছে যাবে।"
-                    } else {
-                        "\"${target.name}\" and its library and Continue Watching will be deleted."
-                    },
+                    ZaynI18n.t("\"\$arg0\" and its library and Continue Watching will be deleted.", "\"\$arg0\" প্রোফাইল ও তার লাইব্রেরি, Continue Watching মুছে যাবে।", "arg0" to (target.name)),
                     color = pal.muted,
                 )
             },
@@ -723,12 +713,12 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                         vm.deleteSubProfile(target.id, "") { }
                     }
                 }) {
-                    Text(if (bn) "মুছুন" else "Delete", color = pal.danger)
+                    Text(ZaynI18n.t("Delete", "মুছুন"), color = pal.danger)
                 }
             },
             dismissButton = {
                 TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { deleteTarget = null }) {
-                    Text(if (bn) "বাতিল" else "Cancel", color = pal.text)
+                    Text(ZaynI18n.t("Cancel", "বাতিল"), color = pal.text)
                 }
             },
         )
@@ -826,7 +816,7 @@ fun ProfileEditScreen(
         AccountHeader(
             pal,
             when {
-                existing == null -> if (bn) "নতুন প্রোফাইল" else "New profile"
+                existing == null -> ZaynI18n.t("New profile", "নতুন প্রোফাইল")
                 bn -> "প্রোফাইল সম্পাদনা"
                 else -> "Edit profile"
             },
@@ -840,7 +830,7 @@ fun ProfileEditScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.requestSubProfilePhoto() }) {
                     Text(
-                        if (bn) "নিজের ছবি দিন" else "Use my photo",
+                        ZaynI18n.t("Use my photo", "নিজের ছবি দিন"),
                         color = pal.accentText, fontWeight = FontWeight.Bold,
                     )
                 }
@@ -849,13 +839,13 @@ fun ProfileEditScreen(
                         photo = ""
                         photoTouched = true
                     }) {
-                        Text(if (bn) "ছবি সরান" else "Remove photo", color = pal.text)
+                        Text(ZaynI18n.t("Remove photo", "ছবি সরান"), color = pal.text)
                     }
                 }
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                if (bn) "অথবা একটি ছবি বেছে নিন" else "Or choose a picture",
+                ZaynI18n.t("Or choose a picture", "অথবা একটি ছবি বেছে নিন"),
                 color = pal.muted, fontSize = 13.sp,
             )
             Spacer(Modifier.height(10.dp))
@@ -898,50 +888,46 @@ fun ProfileEditScreen(
             Spacer(Modifier.height(8.dp))
             ProfileTextField(
                 pal, name,
-                if (bn) "প্রোফাইলের নাম" else "Profile name",
+                ZaynI18n.t("Profile name", "প্রোফাইলের নাম"),
             ) { name = it.take(40) }
             Spacer(Modifier.height(16.dp))
             SmokySettingsCard(pal, sideMargin = 0.dp) {
                 AccountToggleRow(
                     pal,
-                    if (bn) "ডিফল্ট প্রোফাইল" else "Default profile",
-                    if (bn) {
-                        "অ্যাপ খুললে এই প্রোফাইল খুলবে"
-                    } else {
-                        "This profile opens when the app starts"
-                    },
+                    ZaynI18n.t("Default profile", "ডিফল্ট প্রোফাইল"),
+                    ZaynI18n.t("This profile opens when the app starts", "অ্যাপ খুললে এই প্রোফাইল খুলবে"),
                     makeDefault,
                 ) { makeDefault = it }
             }
             Spacer(Modifier.height(16.dp))
             if (existing == null) {
                 Text(
-                    if (bn) "PIN লক (ইচ্ছে হলে)" else "PIN lock (optional)",
+                    ZaynI18n.t("PIN lock (optional)", "PIN লক (ইচ্ছে হলে)"),
                     color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
                 ProfileTextField(
                     pal, newPin,
-                    if (bn) "4–8 সংখ্যার PIN" else "4–8 digit PIN",
+                    ZaynI18n.t("4–8 digit PIN", "4–8 সংখ্যার PIN"),
                     KeyboardType.NumberPassword, password = true, glyph = ZaynGlyph.LOCK,
                 ) { newPin = it.filter { c -> c.isDigit() }.take(8) }
             } else if (existing.hasPin) {
                 Text(
-                    if (bn) "PIN লক চালু আছে" else "PIN lock is on",
+                    ZaynI18n.t("PIN lock is on", "PIN লক চালু আছে"),
                     color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
                 ProfileTextField(
                     pal, currentPin,
-                    if (bn) "বর্তমান PIN" else "Current PIN",
+                    ZaynI18n.t("Current PIN", "বর্তমান PIN"),
                     KeyboardType.NumberPassword, password = true, glyph = ZaynGlyph.LOCK,
                 ) { currentPin = it.filter { c -> c.isDigit() }.take(8) }
                 Spacer(Modifier.height(8.dp))
                 ProfileTextField(
                     pal, newPin,
-                    if (bn) "নতুন PIN" else "New PIN",
+                    ZaynI18n.t("New PIN", "নতুন PIN"),
                     KeyboardType.NumberPassword, password = true, glyph = ZaynGlyph.LOCK,
                 ) { newPin = it.filter { c -> c.isDigit() }.take(8) }
                 Spacer(Modifier.height(8.dp))
@@ -952,13 +938,13 @@ fun ProfileEditScreen(
                             vm.setSubProfilePin(existing.id, currentPin, newPin) {
                                 currentPin = ""
                                 newPin = ""
-                                vm.toast(if (bn) "PIN বদলে গেছে" else "PIN changed")
+                                vm.toast(ZaynI18n.t("PIN changed", "PIN বদলে গেছে"))
                             }
                         },
                         enabled = currentPin.isNotBlank() && newPin.length >= 4,
                     ) {
                         Text(
-                            if (bn) "PIN বদলান" else "Change PIN",
+                            ZaynI18n.t("Change PIN", "PIN বদলান"),
                             color = pal.accentText, fontWeight = FontWeight.Bold,
                         )
                     }
@@ -968,24 +954,24 @@ fun ProfileEditScreen(
                             vm.setSubProfilePin(existing.id, currentPin, "") {
                                 currentPin = ""
                                 newPin = ""
-                                vm.toast(if (bn) "PIN সরানো হয়েছে" else "PIN removed")
+                                vm.toast(ZaynI18n.t("PIN removed", "PIN সরানো হয়েছে"))
                             }
                         },
                         enabled = currentPin.isNotBlank(),
                     ) {
-                        Text(if (bn) "PIN সরান" else "Remove PIN", color = pal.text)
+                        Text(ZaynI18n.t("Remove PIN", "PIN সরান"), color = pal.text)
                     }
                 }
             } else {
                 Text(
-                    if (bn) "PIN লক বসান" else "Set a PIN lock",
+                    ZaynI18n.t("Set a PIN lock", "PIN লক বসান"),
                     color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
                 ProfileTextField(
                     pal, newPin,
-                    if (bn) "4–8 সংখ্যার PIN" else "4–8 digit PIN",
+                    ZaynI18n.t("4–8 digit PIN", "4–8 সংখ্যার PIN"),
                     KeyboardType.NumberPassword, password = true, glyph = ZaynGlyph.LOCK,
                 ) { newPin = it.filter { c -> c.isDigit() }.take(8) }
                 Spacer(Modifier.height(8.dp))
@@ -994,13 +980,13 @@ fun ProfileEditScreen(
                     onClick = {
                         vm.setSubProfilePin(existing.id, "", newPin) {
                             newPin = ""
-                            vm.toast(if (bn) "PIN বসানো হয়েছে" else "PIN set")
+                            vm.toast(ZaynI18n.t("PIN set", "PIN বসানো হয়েছে"))
                         }
                     },
                     enabled = newPin.length >= 4,
                 ) {
                     Text(
-                        if (bn) "PIN বসান" else "Set PIN",
+                        ZaynI18n.t("Set PIN", "PIN বসান"),
                         color = pal.accentText, fontWeight = FontWeight.Bold,
                     )
                 }
@@ -1008,7 +994,7 @@ fun ProfileEditScreen(
             Spacer(Modifier.height(20.dp))
             AccountPrimaryButton(
                 pal,
-                if (bn) "সেভ করুন" else "Save",
+                ZaynI18n.t("Save", "সেভ করুন"),
                 enabled = name.isNotBlank() && !state.profiles.busy,
             ) {
                 if (existing == null) {
@@ -1039,7 +1025,7 @@ fun ProfileEditScreen(
                 Spacer(Modifier.height(10.dp))
                 AccountDangerButton(
                     pal,
-                    if (bn) "এই প্রোফাইল মুছুন" else "Delete this profile",
+                    ZaynI18n.t("Delete this profile", "এই প্রোফাইল মুছুন"),
                 ) { confirmDelete = true }
             }
         }
@@ -1050,17 +1036,13 @@ fun ProfileEditScreen(
             onDismissRequest = { confirmDelete = false },
             title = {
                 Text(
-                    if (bn) "প্রোফাইল মুছবেন?" else "Delete profile?",
+                    ZaynI18n.t("Delete profile?", "প্রোফাইল মুছবেন?"),
                     style = pal.gradientHeadingStyle(18.sp, FontWeight.Bold),
                 )
             },
             text = {
                 Text(
-                    if (bn) {
-                        "\"${existing.name}\" প্রোফাইল ও তার সব সেভ করা কনটেন্ট মুছে যাবে।"
-                    } else {
-                        "\"${existing.name}\" and all its saved content will be deleted."
-                    },
+                    ZaynI18n.t("\"\$arg0\" and all its saved content will be deleted.", "\"\$arg0\" প্রোফাইল ও তার সব সেভ করা কনটেন্ট মুছে যাবে।", "arg0" to (existing.name)),
                     color = pal.muted,
                 )
             },
@@ -1069,12 +1051,12 @@ fun ProfileEditScreen(
                     confirmDelete = false
                     vm.deleteSubProfile(existing.id, "") { onBack() }
                 }) {
-                    Text(if (bn) "মুছুন" else "Delete", color = pal.danger)
+                    Text(ZaynI18n.t("Delete", "মুছুন"), color = pal.danger)
                 }
             },
             dismissButton = {
                 TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { confirmDelete = false }) {
-                    Text(if (bn) "বাতিল" else "Cancel", color = pal.text)
+                    Text(ZaynI18n.t("Cancel", "বাতিল"), color = pal.text)
                 }
             },
         )
@@ -1115,7 +1097,7 @@ fun ProfilePinScreen(
             "delete" -> vm.deleteSubProfile(id, pin) { onBack() }
             "default" -> vm.setDefaultSubProfile(id, pin) { onBack() }
             "removepin" -> vm.setSubProfilePin(id, pin, "") {
-                vm.toast(if (bn) "PIN সরানো হয়েছে" else "PIN removed")
+                vm.toast(ZaynI18n.t("PIN removed", "PIN সরানো হয়েছে"))
                 vm.loadProfiles()
                 onBack()
             }
@@ -1221,13 +1203,13 @@ fun ProfilePinScreen(
         }
         AccountPrimaryButton(
             pal,
-            if (bn) "খুলুন" else "Unlock",
+            ZaynI18n.t("Unlock", "খুলুন"),
             enabled = pin.length >= 4 && !state.profiles.busy,
         ) { submit() }
         Spacer(Modifier.height(8.dp))
         TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { showForgot = true }) {
             Text(
-                if (bn) "PIN ভুলে গেছেন?" else "Forgot PIN?",
+                ZaynI18n.t("Forgot PIN?", "PIN ভুলে গেছেন?"),
                 color = pal.muted,
             )
         }
@@ -1254,7 +1236,7 @@ private fun ForgotPinDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                if (bn) "PIN রিসেট করুন" else "Reset PIN",
+                ZaynI18n.t("Reset PIN", "PIN রিসেট করুন"),
                 style = pal.gradientHeadingStyle(18.sp, FontWeight.Bold),
             )
         },
@@ -1262,17 +1244,9 @@ private fun ForgotPinDialog(
             Column {
                 Text(
                     if (sentTo == null) {
-                        if (bn) {
-                            "আপনার অ্যাকাউন্টের ইমেইলে একটি কোড পাঠানো হবে।"
-                        } else {
-                            "A code will be sent to your account email."
-                        }
+                        ZaynI18n.t("A code will be sent to your account email.", "আপনার অ্যাকাউন্টের ইমেইলে একটি কোড পাঠানো হবে।")
                     } else {
-                        if (bn) {
-                            "$sentTo ঠিকানায় কোড পাঠানো হয়েছে। কোডটি দিন।"
-                        } else {
-                            "Code sent to $sentTo. Enter it below."
-                        }
+                        ZaynI18n.t("Code sent to \$sentTo. Enter it below.", "\$sentTo ঠিকানায় কোড পাঠানো হয়েছে। কোডটি দিন।", "sentTo" to (sentTo))
                     },
                     color = pal.muted, fontSize = 14.sp, lineHeight = 19.sp,
                 )
@@ -1280,7 +1254,7 @@ private fun ForgotPinDialog(
                     Spacer(Modifier.height(12.dp))
                     ProfileTextField(
                         pal, code,
-                        if (bn) "6 সংখ্যার কোড" else "6-digit code",
+                        ZaynI18n.t("6-digit code", "6 সংখ্যার কোড"),
                         KeyboardType.NumberPassword, password = false, glyph = ZaynGlyph.LOCK,
                     ) { code = it.filter { c -> c.isDigit() }.take(6) }
                 }
@@ -1308,11 +1282,7 @@ private fun ForgotPinDialog(
                             if (ok) {
                                 onDismiss()
                                 vm.toast(
-                                    if (bn) {
-                                        "PIN সরানো হয়েছে — এখন ঢুকতে পারবেন"
-                                    } else {
-                                        "PIN removed — you can enter now"
-                                    },
+                                    ZaynI18n.t("PIN removed — you can enter now", "PIN সরানো হয়েছে — এখন ঢুকতে পারবেন"),
                                 )
                                 vm.loadProfiles()
                             } else {
@@ -1324,9 +1294,9 @@ private fun ForgotPinDialog(
             ) {
                 Text(
                     if (sentTo == null) {
-                        if (bn) "কোড পাঠান" else "Send code"
+                        ZaynI18n.t("Send code", "কোড পাঠান")
                     } else {
-                        if (bn) "যাচাই করুন" else "Verify"
+                        ZaynI18n.t("Verify", "যাচাই করুন")
                     },
                     color = if (!busy && (sentTo == null || code.length == 6)) pal.accentText else pal.muted, fontWeight = FontWeight.Bold,
                 )
@@ -1334,7 +1304,7 @@ private fun ForgotPinDialog(
         },
         dismissButton = {
             TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = onDismiss) {
-                Text(if (bn) "বাতিল" else "Cancel", color = pal.text)
+                Text(ZaynI18n.t("Cancel", "বাতিল"), color = pal.text)
             }
         },
     )
