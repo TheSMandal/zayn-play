@@ -35,7 +35,7 @@ android {
         targetSdk = 34
         // (ultimate opt) Own UI text is hardcoded; only en/bn library
         // resources are needed. Strips ~85 unused library locales.
-        resourceConfigurations += listOf("en", "bn")
+        resConfigs("en", "bn")
         // UI-review build only — never to be released as-is.
         // VERSION SCHEME (v0.2.10): review builds keep sequential
         // versionCodes (16, 17, 18, 19, ...). The FIRST real release
