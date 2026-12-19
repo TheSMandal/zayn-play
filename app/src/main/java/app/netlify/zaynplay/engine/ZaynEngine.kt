@@ -4542,12 +4542,12 @@ class ZaynEngine(
             if (apis.isNotEmpty() ||
                 (PluginManager.plugins.containsKey(data.filePath) && !expectApis)
             ) {
-                if (!loadJobMayWrite(key, gen, repoId)) return
+                if (!loadJobMayWrite(key, gen, repoId)) return true
                 if (apis.isNotEmpty()) {
                     store.rememberProviderApiNames(repoId, data.internalName, apis.map { it.name })
                     expandLoadedApisCore(repoId, providerName, data.internalName, apis)
                 }
-                if (!loadJobMayWrite(key, gen, repoId)) return
+                if (!loadJobMayWrite(key, gen, repoId)) return true
                 setLoadStateIfCurrent(key, info, "done", null, null, null)
                 return true
             }
@@ -4562,12 +4562,12 @@ class ZaynEngine(
                             providerNotFoundDiag(repoId, providerName),
                     )
                 } else {
-                    if (!loadJobMayWrite(key, gen, repoId)) return
+                    if (!loadJobMayWrite(key, gen, repoId)) return true
                     if (loadedApis.isNotEmpty()) {
                         store.rememberProviderApiNames(repoId, data.internalName, loadedApis.map { it.name })
                         expandLoadedApisCore(repoId, providerName, data.internalName, loadedApis)
                     }
-                    if (!loadJobMayWrite(key, gen, repoId)) return
+                    if (!loadJobMayWrite(key, gen, repoId)) return true
                     setLoadStateIfCurrent(key, info, "done", null, null, null)
                     return true
                 }
