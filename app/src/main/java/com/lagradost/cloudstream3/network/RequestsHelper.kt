@@ -80,11 +80,22 @@ fun clearSharedHttpCache() {
     }
 }
 
+// Phase 1: reuse the warm client when DNS mode + SSL mode are
+// unchanged. Rebuilding reset the 5-per-host dispatcher cap, cold
+// connection pool and DNS cache on every onCreate / same-mode
+// settings write. Cache semantics, interceptors and headers are
+// identical; a real DNS change still builds fresh (old client is
+// left to expire, never shut down under in-flight calls).
+private val builtClients = HashMap<Pair<Int, Boolean>, OkHttpClient>()
+
 /** Only use ignoreSSL if you know what you are doing*/
 fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClient {
-    safe { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
-    
     val dns = EngineApp.dnsMode
+    synchronized(RequestsHelperLock) {
+        builtClients[dns to ignoreSSL]?.let { return it }
+    }
+    safe { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
+
     val baseClient = OkHttpClient.Builder()
         .addInterceptor(CloudflareKiller()) // (v2.1.93) real CF bypass for mirror providers
         .followRedirects(true)
@@ -126,6 +137,11 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
         }
         // Needs to be build as otherwise the other builders will change this object
         .build()
+    synchronized(RequestsHelperLock) {
+        // Single-entry per SSL mode: drop the stale-DNS client.
+        builtClients.keys.removeAll { it.second == ignoreSSL }
+        builtClients[dns to ignoreSSL] = baseClient
+    }
     return baseClient
 }
 
