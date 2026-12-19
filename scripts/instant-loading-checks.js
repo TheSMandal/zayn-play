@@ -42,5 +42,11 @@ for (const f of [
   const s = read(f);
   check(`host-full-collect:${path.basename(f)}`, s.includes('collectAsState()') && !s.includes('derivedStateOf'));
 }
+check('providers-blank-root-restores-list',
+  read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersUiHost.kt')
+    .includes('navigateAsRoot(ProvidersDestination.List)'));
+check('home-skeleton-while-providers-loading',
+  read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/HomeScreen.kt')
+    .includes('state.feedLoading || state.providersLoading'));
 console.log(`\n${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
