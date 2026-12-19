@@ -197,7 +197,7 @@ class TitleEnricher(
         // from the 4-wide full-load budget, so a whole CNC
         // feed of blank titles heals in seconds, visible
         // cards first via the same queue order.
-        private val cheapTitleSemaphore = Semaphore(8)
+        private val cheapTitleSemaphore = Semaphore(32)
         // (v2.9.1 speed) Drain accounting is now SEPARATE per
         // lane. The old drain capped ALL active attempts at
         // CONCURRENCY (4), so the 10-wide cheap semaphore was
@@ -210,14 +210,16 @@ class TitleEnricher(
         // semaphore width itself is unchanged (10); the
         // Details-load fallback inside a cheap attempt stays
         // bounded by detailsFallbackSemaphore (4).
-        private const val CHEAP_CONCURRENCY = 8
+        private const val CHEAP_CONCURRENCY = 32
         private val cheapActive =
             java.util.concurrent.atomic.AtomicInteger(0)
 
         private fun tryAcquireCheapSlot(priority: Boolean): Boolean {
-            // Background CNC Details loads may use 6 of 8;
-            // 2 slots stay reserved for visible cards.
-            val cap = if (priority) CHEAP_CONCURRENCY else CHEAP_CONCURRENCY - 2
+            // (v2.9.4) Background CNC title work may use 24
+            // of 32 multiplex slots; 8 stay reserved so a
+            // visible first screen never queues behind the
+            // whole-feed background wave.
+            val cap = if (priority) CHEAP_CONCURRENCY else CHEAP_CONCURRENCY - 8
             while (true) {
                 val cur = cheapActive.get()
                 if (cur >= cap) return false
@@ -230,6 +232,51 @@ class TitleEnricher(
         }
         /** Bounds provider load() Details fallback for CNC cards. */
         val detailsFallbackSemaphore = Semaphore(8)
+        // (v2.9.4) Details-gate priority reserve: background
+        // Details loads may hold 6 of 8 permits; 2 stay free
+        // for visible cards (a plain Semaphore has no
+        // priority, so background waves starved the screen).
+        private val detailsActive =
+            java.util.concurrent.atomic.AtomicInteger(0)
+        suspend fun <T> withDetailsPermit(
+            priority: Boolean,
+            block: suspend () -> T,
+        ): T {
+            val cap = if (priority) 8 else 6
+            while (true) {
+                val cur = detailsActive.get()
+                if (cur < cap &&
+                    detailsActive.compareAndSet(cur, cur + 1)
+                ) break
+                delay(40L)
+            }
+            try {
+                return block()
+            } finally {
+                detailsActive.decrementAndGet()
+            }
+        }
+        // (v2.9.4) Cross-ViewModel heal bus. Proven defect:
+        // Details success healed Browse state + the store,
+        // but Home kept its stale blank copy — its healed
+        // re-read is throttled 30 s and nothing repainted
+        // Home on Back, so some cards stayed blank even
+        // after Details open+back. Every real heal now
+        // publishes here; Home and Browse both apply it to
+        // every duplicate immediately (sameItem matching).
+        private val healListeners =
+            java.util.Collections.newSetFromMap(
+                java.util.concurrent.ConcurrentHashMap<(HomeItem) -> Unit, Boolean>(),
+            )
+        fun addHealListener(listener: (HomeItem) -> Unit) {
+            healListeners.add(listener)
+        }
+        fun publishHealed(item: HomeItem) {
+            if (item.title.isBlank() || item.url.isBlank()) return
+            for (l in healListeners) {
+                try { l(item) } catch (e: Exception) { }
+            }
+        }
         // (v2.9.3) Title coverage counts (log only, no UI):
         // queued/healed/failed per process so a phone log
         // proves coverage instead of guessing from skeletons.
@@ -783,9 +830,13 @@ class TitleEnricher(
                         System.currentTimeMillis() < foregroundBusyUntilMs
                     fun eligible(item: HomeItem, cheap: Boolean): Boolean {
                         if (foregroundBusy) return false
-                        if (feedActive && itemKey(item) !in priorityKeys &&
-                            !cheap
-                        ) return false
+                        // (v2.9.4) Titles first priority: while
+                        // a feed loads, only visible/priority
+                        // cards heal (cheap included) — the
+                        // background wave parks instead of
+                        // competing with sections/posters and
+                        // the visible titles themselves.
+                        if (feedActive && itemKey(item) !in priorityKeys) return false
                         if (cooldownKeys(item).any { it in sharedProbeKeys }) return false
                         return true
                     }
@@ -878,8 +929,7 @@ class TitleEnricher(
         while (true) {
             isPriority = synchronized(lock) { key in priorityKeys }
             val remaining = foregroundBusyUntilMs - System.currentTimeMillis()
-            val feedPark = isForegroundFeedActive() && !isPriority &&
-                !CncTitleResolver.isCheapTitleCard(item)
+            val feedPark = isForegroundFeedActive() && !isPriority
             // (v2.9.1 speed) A foreground search parks every
             // probe, cheap included — same as details/play.
             val searchPark = isForegroundSearchActive()
