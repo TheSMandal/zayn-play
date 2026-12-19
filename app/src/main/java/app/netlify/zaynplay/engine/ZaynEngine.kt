@@ -3621,6 +3621,16 @@ class ZaynEngine(
                 // snapshot kept resurrecting them. Runs ONLY here, on
                 // a successful fetch: offline/failure never wipes.
                 var removedCount = 0
+                // (v2.9.6) New plugins vs the previous snapshot:
+                // Refresh reports added/removed list changes.
+                // First-ever load (no snapshot) is not "new".
+                val oldInternals = snapshotRowsFor(repo)
+                    .map { it.str("internalName", "") }
+                    .filter { it.isNotBlank() }.toSet()
+                val addedCount = if (oldInternals.isEmpty()) 0 else
+                    result.wrappers.map { it.plugin.internalName }
+                        .filter { it.isNotBlank() && it !in oldInternals }
+                        .distinct().size
                 try {
                     removedCount = reconcileRemovedProviders(repo, result.wrappers, providers)
                 } catch (e: Exception) {
@@ -3692,6 +3702,7 @@ class ZaynEngine(
                         .put("repo", repoJson(freshRepo))
                         .put("providers", providers)
                         .put("removedCount", removedCount)
+                        .put("addedCount", addedCount)
                 )
             }
             is RepoPluginsResult.Err -> when (result.kind) {
@@ -3788,6 +3799,7 @@ class ZaynEngine(
         var reposOk = 0
         var reposFailed = 0
         var removed = 0
+        var added = 0
         for (repo in RepositoryManager.getRepositories()) {
             val id = repoId(repo.url)
             if (id in hidden) continue
@@ -3797,6 +3809,8 @@ class ZaynEngine(
                     reposOk++
                     removed += r.optJSONObject("data")
                         ?.optInt("removedCount", 0) ?: 0
+                    added += r.optJSONObject("data")
+                        ?.optInt("addedCount", 0) ?: 0
                 } else reposFailed++
             } catch (e: CancellationException) {
                 throw e
@@ -3812,7 +3826,8 @@ class ZaynEngine(
             JSONObject()
                 .put("reposOk", reposOk)
                 .put("reposFailed", reposFailed)
-                .put("removed", removed),
+                .put("removed", removed)
+                .put("added", added),
         )
     }
 
