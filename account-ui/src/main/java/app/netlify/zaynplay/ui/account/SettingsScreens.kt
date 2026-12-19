@@ -351,9 +351,12 @@ private val OPT_PARALLEL_DL = OptionSpec(
 // choice is kept. Row, labels and order unchanged.
 private val OPT_DNS = OptionSpec(
     "dns", "DNS over HTTPS", "DNS over HTTPS",
-    listOf("system", "google", "cloudflare", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"),
-    listOf("None", "Google", "Cloudflare", "AdGuard", "DNS.WATCH", "Quad9", "DNS.SB", "Canadian Shield"),
-    listOf("None", "Google", "Cloudflare", "AdGuard", "DNS.WATCH", "Quad9", "DNS.SB", "Canadian Shield"),
+    // (v2.8.9) Automatic (Smart DNS, per-host) first row,
+    // same row style; manual choices exact, default stays
+    // Cloudflare.
+    listOf("automatic", "system", "google", "cloudflare", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"),
+    listOf("Automatic", "None", "Google", "Cloudflare", "AdGuard", "DNS.WATCH", "Quad9", "DNS.SB", "Canadian Shield"),
+    listOf("Automatic", "None", "Google", "Cloudflare", "AdGuard", "DNS.WATCH", "Quad9", "DNS.SB", "Canadian Shield"),
     default = "cloudflare",
 )
 // Preferred Media page.
