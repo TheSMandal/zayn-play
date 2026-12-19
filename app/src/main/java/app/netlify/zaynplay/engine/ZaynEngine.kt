@@ -2523,10 +2523,14 @@ class ZaynEngine(
                         params.str("sha256", "").ifBlank { null },
                         params.optLong("versionCode", -1),
                         params.str("apkSha256", "").ifBlank { null },
+                        params.str("assetName", ""),
                     ),
                 ) }
                 // (v2.1.33) Real download progress for the Update screen bar.
                 "appUpdateProgress" -> ok(updater.downloadProgress())
+                // (Downloads flow) Open Downloads at Download/Zayn
+                // Play; Files/Downloads owns the install prompt.
+                "appUpdateOpenDownloads" -> ok(updater.openDownloads())
                 "appUpdateInstall" -> ok(
                     updater.installDownloadedApk(
                         params.str("apkSha256", "").ifBlank { null },
