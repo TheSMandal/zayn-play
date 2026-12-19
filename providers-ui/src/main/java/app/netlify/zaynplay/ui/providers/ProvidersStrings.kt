@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.providers
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 /**
  * (Phase 4) String literals copied from zaynplay-app.html.
  * The v31 pages write Bengali FIRST and translate to English when the
@@ -12,10 +14,10 @@ package app.netlify.zaynplay.ui.providers
  * leading " — " separators.
  */
 object ProvidersStrings {
-    fun tr(bn: String, en: String, isBengali: Boolean): String = if (isBengali) bn else en
+    fun tr(bn: String, en: String, isBengali: Boolean): String = ZaynI18n.t(en, bn)
 
     // ---- page titles / subtitles (rProviderList HTML:13029-13081) ----
-    fun titleProviders(bn: Boolean) = tr("প্রোভাইডার", "Providers", bn)
+    fun titleProviders(bn: Boolean) = ZaynI18n.t("Providers", "প্রোভাইডার")
     fun subtitleProviders(bn: Boolean) = tr(
         "প্রোভাইডার ও এক্সটেনশন — প্রথমে রিপো; প্রোভাইডার দেখতে রিপোতে চাপ দিন।",
         "Providers & extensions — repos first; tap a repo to see its providers.",
@@ -34,24 +36,24 @@ object ProvidersStrings {
         "No providers in this category.",
         bn,
     )
-    fun open(bn: Boolean) = tr("খুলুন", "Open", bn)
+    fun open(bn: Boolean) = ZaynI18n.t("Open", "খুলুন")
     // (v2.1.39 preview) Repositories list + detail.
-    fun repositories(bn: Boolean) = tr("রিপোজিটরি", "Repositories", bn)
-    fun settingsProviders(bn: Boolean) = tr("সেটিংস · প্রোভাইডার", "Settings · Providers", bn)
-    fun reposLabel(bn: Boolean) = tr("রিপো", "REPOS", bn)
-    fun providersLabel(bn: Boolean) = tr("প্রোভাইডার", "PROVIDERS", bn)
-    fun onLabel(bn: Boolean) = tr("চালু", "ON", bn)
-    fun addedRepos(bn: Boolean) = tr("যোগ করা রিপো", "ADDED REPOS", bn)
-    fun addRepository(bn: Boolean) = tr("+ রিপো যোগ করুন", "+ Add Repository", bn)
+    fun repositories(bn: Boolean) = ZaynI18n.t("Repositories", "রিপোজিটরি")
+    fun settingsProviders(bn: Boolean) = ZaynI18n.t("Settings · Providers", "সেটিংস · প্রোভাইডার")
+    fun reposLabel(bn: Boolean) = ZaynI18n.t("REPOS", "রিপো")
+    fun providersLabel(bn: Boolean) = ZaynI18n.t("PROVIDERS", "প্রোভাইডার")
+    fun onLabel(bn: Boolean) = ZaynI18n.t("ON", "চালু")
+    fun addedRepos(bn: Boolean) = ZaynI18n.t("ADDED REPOS", "যোগ করা রিপো")
+    fun addRepository(bn: Boolean) = ZaynI18n.t("+ Add Repository", "+ রিপো যোগ করুন")
     fun providersCount(bn: Boolean, n: Int) =
-        if (bn) "${bnNum(n)} প্রোভাইডার" else "$n providers"
-    fun onPill(bn: Boolean, n: Int) = if (bn) "${bnNum(n)} চালু" else "$n ON"
-    fun searchProviders(bn: Boolean) = tr("প্রোভাইডার খুঁজুন", "Search providers", bn)
+        ZaynI18n.t("\$n providers", "\$arg0 প্রোভাইডার", "n" to (n), "arg0" to (bnNum(n)))
+    fun onPill(bn: Boolean, n: Int) = ZaynI18n.t("\$n ON", "\$arg0 চালু", "n" to (n), "arg0" to (bnNum(n)))
+    fun searchProviders(bn: Boolean) = ZaynI18n.t("Search providers", "প্রোভাইডার খুঁজুন")
     fun showing(bn: Boolean, n: Int) =
-        if (bn) "${bnNum(n)}টি প্রোভাইডার দেখাচ্ছে" else "Showing $n providers"
-    fun edit(bn: Boolean) = tr("এডিট", "Edit", bn)
-    fun save(bn: Boolean) = tr("সেভ", "Save", bn)
-    fun cancel(bn: Boolean) = tr("বাতিল", "Cancel", bn)
+        ZaynI18n.t("Showing \$n providers", "\$arg0টি প্রোভাইডার দেখাচ্ছে", "n" to (n), "arg0" to (bnNum(n)))
+    fun edit(bn: Boolean) = ZaynI18n.t("Edit", "এডিট")
+    fun save(bn: Boolean) = ZaynI18n.t("Save", "সেভ")
+    fun cancel(bn: Boolean) = ZaynI18n.t("Cancel", "বাতিল")
     /** Pretty category label for the strip / row meta. */
     fun categoryLabel(type: String): String = when (type) {
         "TvSeries" -> "TV Series"
@@ -63,16 +65,16 @@ object ProvidersStrings {
         "CustomMedia" -> "Custom"
         else -> type
     }
-    fun delete(bn: Boolean) = tr("মুছুন", "Delete", bn)
-    fun deleteConfirm(bn: Boolean) = tr("আবার চাপুন — মুছে যাবে", "Tap again — it will be deleted", bn)
-    fun repoDeleted(bn: Boolean) = tr("রিপো মুছে ফেলা হয়েছে", "Repo deleted", bn)
-    fun onCountSuffix(bn: Boolean) = tr("চালু", "On", bn)
+    fun delete(bn: Boolean) = ZaynI18n.t("Delete", "মুছুন")
+    fun deleteConfirm(bn: Boolean) = ZaynI18n.t("Tap again — it will be deleted", "আবার চাপুন — মুছে যাবে")
+    fun repoDeleted(bn: Boolean) = ZaynI18n.t("Repo deleted", "রিপো মুছে ফেলা হয়েছে")
+    fun onCountSuffix(bn: Boolean) = ZaynI18n.t("On", "চালু")
 
     // ---- add repo (HTML:13072-13077, 14440-14466) ----
-    fun addRepoPlaceholder(bn: Boolean) = tr("repo.json URL বা শর্টকোড", "Enter a repo link or shortcode…", bn)
-    fun add(bn: Boolean) = tr("যোগ করুন", "Add", bn)
-    fun repoAddFailed(bn: Boolean) = tr("রিপো যোগ করা যায়নি — আবার চেষ্টা করুন", "Could not add the repo — try again", bn)
-    fun addingRepository(bn: Boolean) = tr("রিপো যোগ হচ্ছে…", "Adding repository…", bn)
+    fun addRepoPlaceholder(bn: Boolean) = ZaynI18n.t("Enter a repo link or shortcode…", "repo.json URL বা শর্টকোড")
+    fun add(bn: Boolean) = ZaynI18n.t("Add", "যোগ করুন")
+    fun repoAddFailed(bn: Boolean) = ZaynI18n.t("Could not add the repo — try again", "রিপো যোগ করা যায়নি — আবার চেষ্টা করুন")
+    fun addingRepository(bn: Boolean) = ZaynI18n.t("Adding repository…", "রিপো যোগ হচ্ছে…")
     fun repoAddError(bn: Boolean, code: String?): String = when (code) {
         "repo_not_found" -> tr(
             "এই শর্টকোড বা রিপো পাওয়া যায়নি — বানান দেখে আবার চেষ্টা করুন",
@@ -108,148 +110,105 @@ object ProvidersStrings {
     }
 
     // ---- plugin auto-update + update check (HTML:13072, 14501-14522, 11452-11469) ----
-    fun plugAutoUpd(bn: Boolean) = tr("প্লাগিন নিজে থেকে আপডেট", "Plugins update themselves", bn)
+    fun plugAutoUpd(bn: Boolean) = ZaynI18n.t("Plugins update themselves", "প্লাগিন নিজে থেকে আপডেট")
     fun plugAutoUpdDesc(bn: Boolean) = tr(
         "রিপো খুললেই প্লাগিন নিজে নিজে হালনাগাদ হয়",
         "Plugins update on their own when a repo is opened",
         bn,
     )
-    fun refresh(bn: Boolean) = tr("রিফ্রেশ", "Refresh", bn)
-    fun refreshing(bn: Boolean) = tr("রিফ্রেশ হচ্ছে…", "Refreshing…", bn)
-    fun update(bn: Boolean) = tr("আপডেট", "Update", bn)
-    fun updating(bn: Boolean) = tr("আপডেট হচ্ছে…", "Updating…", bn)
+    fun refresh(bn: Boolean) = ZaynI18n.t("Refresh", "রিফ্রেশ")
+    fun refreshing(bn: Boolean) = ZaynI18n.t("Refreshing…", "রিফ্রেশ হচ্ছে…")
+    fun update(bn: Boolean) = ZaynI18n.t("Update", "আপডেট")
+    fun updating(bn: Boolean) = ZaynI18n.t("Updating…", "আপডেট হচ্ছে…")
     fun repoRefreshDone(bn: Boolean, updated: Int, removed: Int, failed: Int): String {
-        val parts = mutableListOf<String>()
-        if (bn) {
-            parts.add("রিফ্রেশ শেষ ✓")
-            if (updated > 0) parts.add("${bnNum(updated)}টি আপডেট")
-            if (removed > 0) parts.add("${bnNum(removed)}টি সরানো প্রোভাইডার বাদ")
-            if (failed > 0) parts.add("${bnNum(failed)}টি হয়নি — আবার চেষ্টা করুন")
-            if (updated == 0 && removed == 0 && failed == 0) parts.add("সব হালনাগাদ আছে")
-        } else {
-            parts.add("Refresh done ✓")
-            if (updated > 0) parts.add("$updated updated")
-            if (removed > 0) parts.add("$removed removed provider(s) cleared")
-            if (failed > 0) parts.add("$failed failed — try again")
-            if (updated == 0 && removed == 0 && failed == 0) parts.add("everything up to date")
-        }
+        val parts = mutableListOf(ZaynI18n.t("Refresh done ✓", "রিফ্রেশ শেষ ✓"))
+        if (updated > 0) parts.add(ZaynI18n.t("\$updated updated", "\$updatedটি আপডেট", "updated" to updated))
+        if (removed > 0) parts.add(ZaynI18n.t("\$removed removed provider(s) cleared", "\$removedটি সরানো প্রোভাইডার বাদ", "removed" to removed))
+        if (failed > 0) parts.add(ZaynI18n.t("\$failed failed — try again", "\$failedটি হয়নি — আবার চেষ্টা করুন", "failed" to failed))
+        if (updated == 0 && removed == 0 && failed == 0) parts.add(ZaynI18n.t("everything up to date", "সব হালনাগাদ আছে"))
         return parts.joinToString(" · ")
     }
     /** (v2.9.6) Refresh = repo list only: new plugins appear,
      * removed disappear, nothing downloads. */
     fun repoRefreshResult(bn: Boolean, reposOk: Int, added: Int, removed: Int, failed: Int): String {
-        val parts = mutableListOf<String>()
-        if (bn) {
-            parts.add("রিফ্রেশ শেষ ✓")
-            if (added > 0) parts.add("${bnNum(added)}টি নতুন প্রোভাইডার")
-            if (removed > 0) parts.add("${bnNum(removed)}টি সরানো প্রোভাইডার বাদ")
-            if (added == 0 && removed == 0 && failed == 0) parts.add("তালিকায় কোনো বদল নেই")
-            if (failed > 0) parts.add("${bnNum(failed)}টি রিপো হয়নি — আবার চেষ্টা করুন")
-        } else {
-            parts.add("Refresh done ✓")
-            if (added > 0) parts.add("$added new provider(s)")
-            if (removed > 0) parts.add("$removed removed provider(s) cleared")
-            if (added == 0 && removed == 0 && failed == 0) parts.add("provider list unchanged")
-            if (failed > 0) parts.add("$failed repo(s) failed — try again")
-        }
+        val parts = mutableListOf(ZaynI18n.t("Refresh done ✓", "রিফ্রেশ শেষ ✓"))
+        if (added > 0) parts.add(ZaynI18n.t("\$added new provider(s)", "\$addedটি নতুন প্রোভাইডার", "added" to added))
+        if (removed > 0) parts.add(ZaynI18n.t("\$removed removed provider(s) cleared", "\$removedটি সরানো প্রোভাইডার বাদ", "removed" to removed))
+        if (added == 0 && removed == 0 && failed == 0) parts.add(ZaynI18n.t("provider list unchanged", "তালিকায় কোনো বদল নেই"))
+        if (failed > 0) parts.add(ZaynI18n.t("\$failed repo(s) failed — try again", "\$failedটি রিপো হয়নি — আবার চেষ্টা করুন", "failed" to failed))
         return parts.joinToString(" · ")
     }
     /** (v2.9.6) Update = download newer versions of existing
      * ON plugins. Never says "Refresh". */
-    fun pluginUpdateResult(bn: Boolean, updated: Int, notUpdated: Int): String {
-        return if (bn) {
-            when {
-                updated > 0 && notUpdated > 0 ->
-                    "আপডেট শেষ ✓ · ${bnNum(updated)}টি প্লাগিন আপডেট হয়েছে · ${bnNum(notUpdated)}টি হয়নি"
-                updated > 0 -> "আপডেট শেষ ✓ · ${bnNum(updated)}টি প্লাগিন আপডেট হয়েছে"
-                notUpdated > 0 -> "আপডেট শেষ · ${bnNum(notUpdated)}টি প্লাগিন আপডেট হয়নি — আবার চেষ্টা করুন"
-                else -> "আপডেট শেষ ✓ · সব প্লাগিন হালনাগাদ আছে"
-            }
-        } else {
-            when {
-                updated > 0 && notUpdated > 0 ->
-                    "Update done ✓ · $updated plugin(s) updated · $notUpdated not updated"
-                updated > 0 -> "Update done ✓ · $updated plugin(s) updated"
-                notUpdated > 0 -> "Update finished · $notUpdated plugin(s) not updated — try again"
-                else -> "Update done ✓ · all plugins up to date"
-            }
-        }
+    fun pluginUpdateResult(bn: Boolean, updated: Int, notUpdated: Int): String = when {
+        updated > 0 && notUpdated > 0 -> ZaynI18n.t(
+            "Update done ✓ · \$updated plugin(s) updated · \$notUpdated not updated",
+            "আপডেট শেষ ✓ · \$updatedটি প্লাগিন আপডেট হয়েছে · \$notUpdatedটি হয়নি",
+            "updated" to updated, "notUpdated" to notUpdated,
+        )
+        updated > 0 -> ZaynI18n.t(
+            "Update done ✓ · \$updated plugin(s) updated",
+            "আপডেট শেষ ✓ · \$updatedটি প্লাগিন আপডেট হয়েছে",
+            "updated" to updated,
+        )
+        notUpdated > 0 -> ZaynI18n.t(
+            "Update finished · \$notUpdated plugin(s) not updated — try again",
+            "আপডেট শেষ · \$notUpdatedটি প্লাগিন আপডেট হয়নি — আবার চেষ্টা করুন",
+            "notUpdated" to notUpdated,
+        )
+        else -> ZaynI18n.t("Update done ✓ · all plugins up to date", "আপডেট শেষ ✓ · সব প্লাগিন হালনাগাদ আছে")
     }
-    fun pluginUpdateDone(bn: Boolean, n: Int) = if (bn) {
-        "আপডেট শেষ — ${bnNum(n)}টি রিপো/প্লাগিন্স আপডেট হয়েছে ✓"
-    } else {
-        "Update done — $n repos/plugins updated ✓"
-    }
-    fun pluginUpdateNone(bn: Boolean) = tr("সব আপডেট করা আছে ✓", "Everything is up to date ✓", bn)
-    fun pluginUpdateFailed(bn: Boolean, n: Int) = if (bn) {
-        "$n টি আপডেট করা যায়নি — পরে আবার চেষ্টা হবে"
-    } else {
-        "$n could not be updated — will retry later"
-    }
-    fun pluginUpdateDoneFailed(bn: Boolean, done: Int, failed: Int) = if (bn) {
-        "$done টি আপডেট হয়েছে, $failed টি করা যায়নি"
-    } else {
-        "$done updated, $failed could not be updated"
-    }
+    fun pluginUpdateDone(bn: Boolean, n: Int) = ZaynI18n.t("Update done — \$n repos/plugins updated ✓", "আপডেট শেষ — \$arg0টি রিপো/প্লাগিন্স আপডেট হয়েছে ✓", "n" to (n), "arg0" to (bnNum(n)))
+    fun pluginUpdateNone(bn: Boolean) = ZaynI18n.t("Everything is up to date ✓", "সব আপডেট করা আছে ✓")
+    fun pluginUpdateFailed(bn: Boolean, n: Int) = ZaynI18n.t("\$n could not be updated — will retry later", "\$n টি আপডেট করা যায়নি — পরে আবার চেষ্টা হবে", "n" to (n))
+    fun pluginUpdateDoneFailed(bn: Boolean, done: Int, failed: Int) = ZaynI18n.t("\$done updated, \$failed could not be updated", "\$done টি আপডেট হয়েছে, \$failed টি করা যায়নি", "done" to (done), "failed" to (failed))
 
     // ---- Test All (HTML:13077-13122, 13421-13470, 14569-14572) ----
-    fun testAll(bn: Boolean) = tr("সব পরীক্ষা করুন", "Test all", bn)
-    fun testAllRepos(bn: Boolean) = tr("সব রিপো পরীক্ষা করুন", "Test all repos", bn)
-    fun testing(bn: Boolean) = tr("পরীক্ষা চলছে…", "Testing…", bn)
-    fun testAllDone(bn: Boolean, pass: Int, total: Int) = if (bn) {
-        "পরীক্ষা শেষ — ${bnNum(pass)}/${bnNum(total)} পাস"
-    } else {
-        "Testing done — $pass/$total passed"
-    }
-    fun testAllCancelled(bn: Boolean, done: Int, total: Int, pass: Int) = if (bn) {
-        "পরীক্ষা বাতিল — ${bnNum(done)}/${bnNum(total)} পরীক্ষা হয়েছে, ${bnNum(pass)} পাস"
-    } else {
-        "Testing cancelled — $done/$total tested, $pass passed"
-    }
-    fun test(bn: Boolean) = tr("পরীক্ষা", "Test", bn)
+    fun testAll(bn: Boolean) = ZaynI18n.t("Test all", "সব পরীক্ষা করুন")
+    fun testAllRepos(bn: Boolean) = ZaynI18n.t("Test all repos", "সব রিপো পরীক্ষা করুন")
+    fun testing(bn: Boolean) = ZaynI18n.t("Testing…", "পরীক্ষা চলছে…")
+    fun testAllDone(bn: Boolean, pass: Int, total: Int) = ZaynI18n.t("Testing done — \$pass/\$total passed", "পরীক্ষা শেষ — \$arg0/\$arg1 পাস", "pass" to (pass), "total" to (total), "arg0" to (bnNum(pass)), "arg1" to (bnNum(total)))
+    fun testAllCancelled(bn: Boolean, done: Int, total: Int, pass: Int) = ZaynI18n.t("Testing cancelled — \$done/\$total tested, \$pass passed", "পরীক্ষা বাতিল — \$arg0/\$arg1 পরীক্ষা হয়েছে, \$arg2 পাস", "done" to (done), "total" to (total), "pass" to (pass), "arg0" to (bnNum(done)), "arg1" to (bnNum(total)), "arg2" to (bnNum(pass)))
+    fun test(bn: Boolean) = ZaynI18n.t("Test", "পরীক্ষা")
     fun testLoadedPluginOnly(bn: Boolean, name: String) =
-        if (bn) "✓ $name — লোড হয়েছে, সব রিপো যোগ করে" else "✓ $name — loaded, adds repos"
+        ZaynI18n.t("✓ \$name — loaded, adds repos", "✓ \$name — লোড হয়েছে, সব রিপো যোগ করে", "name" to (name))
     fun testFailed(bn: Boolean, name: String) =
-        if (bn) "✗ $name — পরীক্ষা করা যায়নি" else "✗ $name — could not be tested"
+        ZaynI18n.t("✗ \$name — could not be tested", "✗ \$name — পরীক্ষা করা যায়নি", "name" to (name))
 
     // ---- repo detail (HTML:13237-13334) ----
-    fun repoNotFound(bn: Boolean) = tr("রিপোটি পাওয়া যায়নি।", "Repo not found.", bn)
-    fun loadingProviders(bn: Boolean) = tr("প্রোভাইডার লোড হচ্ছে…", "Loading providers…", bn)
-    fun all(bn: Boolean) = tr("সব", "All", bn)
+    fun repoNotFound(bn: Boolean) = ZaynI18n.t("Repo not found.", "রিপোটি পাওয়া যায়নি।")
+    fun loadingProviders(bn: Boolean) = ZaynI18n.t("Loading providers…", "প্রোভাইডার লোড হচ্ছে…")
+    fun all(bn: Boolean) = ZaynI18n.t("All", "সব")
     // (v2.1.39) Repo-detail bulk options, above the category strip.
-    fun allProvidersOn(bn: Boolean) = tr("সব প্রোভাইডার চালু", "All providers ON", bn)
-    fun allProvidersOff(bn: Boolean) = tr("সব প্রোভাইডার বন্ধ", "All providers OFF", bn)
-    fun turningAllOn(bn: Boolean) = tr("সব চালু হচ্ছে…", "Turning all on…", bn)
-    fun turningAllOff(bn: Boolean) = tr("সব বন্ধ হচ্ছে…", "Turning all off…", bn)
+    fun allProvidersOn(bn: Boolean) = ZaynI18n.t("All providers ON", "সব প্রোভাইডার চালু")
+    fun allProvidersOff(bn: Boolean) = ZaynI18n.t("All providers OFF", "সব প্রোভাইডার বন্ধ")
+    fun turningAllOn(bn: Boolean) = ZaynI18n.t("Turning all on…", "সব চালু হচ্ছে…")
+    fun turningAllOff(bn: Boolean) = ZaynI18n.t("Turning all off…", "সব বন্ধ হচ্ছে…")
     fun allProvidersOnDone(bn: Boolean) =
-        tr("এই রিপোর সব প্রোভাইডার চালু হয়েছে ✓", "All providers in this repo are ON ✓", bn)
+        ZaynI18n.t("All providers in this repo are ON ✓", "এই রিপোর সব প্রোভাইডার চালু হয়েছে ✓")
     fun allProvidersOffDone(bn: Boolean) =
-        tr("এই রিপোর সব প্রোভাইডার বন্ধ হয়েছে ✓", "All providers in this repo are OFF ✓", bn)
-    fun allProvidersPartial(bn: Boolean, failed: Int) = if (bn) {
-        "${bnNum(failed)}টি প্রোভাইডার বদলানো যায়নি — আবার চেষ্টা করুন"
-    } else {
-        "$failed providers could not be changed — try again"
-    }
-    fun dragToArrange(bn: Boolean) = tr("টেনে সাজান", "Drag to arrange", bn)
-    fun autoOff(bn: Boolean) = tr("অটো-অফ", "Auto-off", bn)
-    fun addSite(bn: Boolean) = tr("সাইট যোগ করুন", "Add site", bn)
-    fun removeSite(bn: Boolean) = tr("বাদ দিন", "Remove", bn)
+        ZaynI18n.t("All providers in this repo are OFF ✓", "এই রিপোর সব প্রোভাইডার বন্ধ হয়েছে ✓")
+    fun allProvidersPartial(bn: Boolean, failed: Int) = ZaynI18n.t("\$failed providers could not be changed — try again", "\$arg0টি প্রোভাইডার বদলানো যায়নি — আবার চেষ্টা করুন", "failed" to (failed), "arg0" to (bnNum(failed)))
+    fun dragToArrange(bn: Boolean) = ZaynI18n.t("Drag to arrange", "টেনে সাজান")
+    fun autoOff(bn: Boolean) = ZaynI18n.t("Auto-off", "অটো-অফ")
+    fun addSite(bn: Boolean) = ZaynI18n.t("Add site", "সাইট যোগ করুন")
+    fun removeSite(bn: Boolean) = ZaynI18n.t("Remove", "বাদ দিন")
     fun siteRemoved(bn: Boolean, name: String) =
-        if (bn) "“$name” বাদ দেওয়া হয়েছে" else "“$name” removed"
+        ZaynI18n.t("“\$name” removed", "“\$name” বাদ দেওয়া হয়েছে", "name" to (name))
 
     // ---- provider test chips (HTML:13278-13300) ----
-    fun chipLoad(bn: Boolean) = tr("লোড", "Load", bn)
-    fun chipContent(bn: Boolean) = tr("কনটেন্ট", "Content", bn)
-    fun chipVideo(bn: Boolean) = tr("ভিডিও", "Video", bn)
+    fun chipLoad(bn: Boolean) = ZaynI18n.t("Load", "লোড")
+    fun chipContent(bn: Boolean) = ZaynI18n.t("Content", "কনটেন্ট")
+    fun chipVideo(bn: Boolean) = ZaynI18n.t("Video", "ভিডিও")
 
     // ---- add site form (HTML:13335-13420) ----
-    fun chooseProvider(bn: Boolean) = tr("— প্রোভাইডার বাছুন —", "— Choose a provider —", bn)
-    fun siteName(bn: Boolean) = tr("সাইটের নাম", "Site name", bn)
-    fun siteUrl(bn: Boolean) = tr("সাইটের URL", "Site URL", bn)
-    fun language(bn: Boolean) = tr("ভাষা", "Language", bn)
-    fun siteAdded(bn: Boolean) = tr("সাইট যোগ হয়েছে ✓", "Site added ✓", bn)
-    fun pickProviderFirst(bn: Boolean) = tr("আগে একটি প্রোভাইডার বাছুন।", "Choose a provider first.", bn)
-    fun enterSiteName(bn: Boolean) = tr("সাইটের নাম লিখুন।", "Enter the site name.", bn)
+    fun chooseProvider(bn: Boolean) = ZaynI18n.t("— Choose a provider —", "— প্রোভাইডার বাছুন —")
+    fun siteName(bn: Boolean) = ZaynI18n.t("Site name", "সাইটের নাম")
+    fun siteUrl(bn: Boolean) = ZaynI18n.t("Site URL", "সাইটের URL")
+    fun language(bn: Boolean) = ZaynI18n.t("Language", "ভাষা")
+    fun siteAdded(bn: Boolean) = ZaynI18n.t("Site added ✓", "সাইট যোগ হয়েছে ✓")
+    fun pickProviderFirst(bn: Boolean) = ZaynI18n.t("Choose a provider first.", "আগে একটি প্রোভাইডার বাছুন।")
+    fun enterSiteName(bn: Boolean) = ZaynI18n.t("Enter the site name.", "সাইটের নাম লিখুন।")
     fun enterValidUrl(bn: Boolean) = tr(
         "ঠিকমতো URL দিন — https:// দিয়ে শুরু হতে হবে।",
         "Enter a valid URL — it must start with https://.",
@@ -257,24 +216,24 @@ object ProvidersStrings {
     )
 
     // ---- extensions summary (HTML:13123-13142) ----
-    fun extensions(bn: Boolean) = tr("এক্সটেনশন", "Extensions", bn)
-    fun downloaded(bn: Boolean) = tr("ডাউনলোড করা", "Downloaded", bn)
-    fun inactive(bn: Boolean) = tr("নিষ্ক্রিয়", "Off", bn)
+    fun extensions(bn: Boolean) = ZaynI18n.t("Extensions", "এক্সটেনশন")
+    fun downloaded(bn: Boolean) = ZaynI18n.t("Downloaded", "ডাউনলোড করা")
+    fun inactive(bn: Boolean) = ZaynI18n.t("Off", "নিষ্ক্রিয়")
 
     // ---- provider toggle toasts (HTML:11208-11224, 14859-14867) ----
     fun providerAutoOff(bn: Boolean, name: String) =
-        if (bn) "$name কাজ করছে না — অটো-অফ করা হয়েছে" else "$name is not working — auto-turned off"
+        ZaynI18n.t("\$name is not working — auto-turned off", "\$name কাজ করছে না — অটো-অফ করা হয়েছে", "name" to (name))
     fun providerAutoOn(bn: Boolean, name: String) =
-        if (bn) "$name আবার কাজ করছে — অটো-অন হয়েছে ✓" else "$name is working again — auto-turned on ✓"
-    fun providerDown(bn: Boolean) = tr("That provider is currently down", "That provider is currently down", bn)
+        ZaynI18n.t("\$name is working again — auto-turned on ✓", "\$name আবার কাজ করছে — অটো-অন হয়েছে ✓", "name" to (name))
+    fun providerDown(bn: Boolean) = ZaynI18n.t("That provider is currently down", "That provider is currently down")
 
     // ---- generic ----
-    fun back(bn: Boolean) = tr("পেছনে", "Back", bn)
-    fun settings(bn: Boolean) = tr("সেটিংস", "Settings", bn)
-    fun home(bn: Boolean) = tr("হোম", "Home", bn)
-    fun loading(bn: Boolean) = tr("লোড হচ্ছে…", "Loading…", bn)
-    fun retry(bn: Boolean) = tr("আবার চেষ্টা করুন", "Try again", bn)
-    fun loadFailed(bn: Boolean) = tr("লোড করা যায়নি — আবার চেষ্টা করুন", "Could not load — try again", bn)
+    fun back(bn: Boolean) = ZaynI18n.t("Back", "পেছনে")
+    fun settings(bn: Boolean) = ZaynI18n.t("Settings", "সেটিংস")
+    fun home(bn: Boolean) = ZaynI18n.t("Home", "হোম")
+    fun loading(bn: Boolean) = ZaynI18n.t("Loading…", "লোড হচ্ছে…")
+    fun retry(bn: Boolean) = ZaynI18n.t("Try again", "আবার চেষ্টা করুন")
+    fun loadFailed(bn: Boolean) = ZaynI18n.t("Could not load — try again", "লোড করা যায়নি — আবার চেষ্টা করুন")
 
     /** Bengali digits (bnNum in JS). */
     fun bnNum(n: Int): String {
