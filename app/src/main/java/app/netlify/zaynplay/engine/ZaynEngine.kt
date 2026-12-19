@@ -4476,7 +4476,12 @@ class ZaynEngine(
                 // provider) takes the reserved permit, never the
                 // bulk queue. A superseding toggle cancels the
                 // wait like any other phase.
-                (if (foreground) providerForegroundGate else providerLoadGate).withPermit {
+                // Instant path (already loaded / stored .cs3)
+                // never queues behind bulk downloads.
+                val instantDone = withTimeoutOrNull(35_000) {
+                    tryInstantProviderLoad(repo, repoId, providerName, key, gen, info)
+                } ?: false
+                if (!instantDone) (if (foreground) providerForegroundGate else providerLoadGate).withPermit {
                     // (repo fix §3) The job's own budget: a pathological load
                     // fails honestly instead of running past the UI's patience.
                     withTimeout(100_000) {
@@ -4504,15 +4509,16 @@ class ZaynEngine(
         providerLoadJobs[key] = job
     }
 
-    private suspend fun runProviderLoad(
+    /** Already-loaded / stored-.cs3 instant path. True when
+     * settled (done or superseded); false = needs download. */
+    private suspend fun tryInstantProviderLoad(
         repo: RepositoryData,
         repoId: String,
         providerName: String,
         key: String,
         gen: Long,
-        writtenKeys: List<String>,
         info: ProviderLoadInfo,
-    ) {
+    ): Boolean {
         // (v2.1.28 Fix 1) Instant path first: a provider that is
         // already loaded, or whose .cs3 is already on disk, turns ON
         // with NO manifest fetch and NO re-download. The old shape
@@ -4543,7 +4549,7 @@ class ZaynEngine(
                 }
                 if (!loadJobMayWrite(key, gen, repoId)) return
                 setLoadStateIfCurrent(key, info, "done", null, null, null)
-                return
+                return true
             }
             if (loadStoredPlugin(data, expectApis)) {
                 val loadedApis = APIHolder.allProviders.filter { it.sourcePlugin == data.filePath }
@@ -4563,13 +4569,26 @@ class ZaynEngine(
                     }
                     if (!loadJobMayWrite(key, gen, repoId)) return
                     setLoadStateIfCurrent(key, info, "done", null, null, null)
-                    return
+                    return true
                 }
             }
             // Stored .cs3 would not load (or loaded zero-API):
             // fall through to the manifest download below,
             // which repairs it.
         }
+        return false
+    }
+
+    private suspend fun runProviderLoad(
+        repo: RepositoryData,
+        repoId: String,
+        providerName: String,
+        key: String,
+        gen: Long,
+        writtenKeys: List<String>,
+        info: ProviderLoadInfo,
+    ) {
+        if (tryInstantProviderLoad(repo, repoId, providerName, key, gen, info)) return
         // Resolve the wrapper (manifest; cache usually warm from the
         // fast path). On failure, fall back to what is on disk: an
         // already-loaded plugin needs no manifest, and a stored .cs3 can
@@ -6358,6 +6377,21 @@ class ZaynEngine(
     }
 
     // ---- E26 / E27 (settingsGet is inline in call(); settingsSet here) ----
+
+
+    /** Restored/reset DNS + GitHub Proxy must become LIVE at
+     * once (flags, poster DNS, secure+insecure clients), not
+     * only after restart/manual toggle. */
+    private fun resyncNetworkFlags() {
+        try {
+            EngineApp.syncFlagsFromStore()
+            PosterLoader.setDnsMode(EngineApp.dnsMode)
+            app.initClient(activity)
+            com.lagradost.cloudstream3.insecureApp.initClient(activity, ignoreSSL = true)
+        } catch (t: Throwable) {
+            EngineLogger.log("bridge", "network flag resync failed: ${t.javaClass.simpleName}")
+        }
+    }
 
     private fun settingsSet(params: JSONObject): JSONObject {
         val key = params.str("key", "")
@@ -11215,6 +11249,7 @@ class ZaynEngine(
                 )
                 restoreProviderPlugins(applied)
             }
+            resyncNetworkFlags()
             return ok(JSONObject().put("restored", true).put("reposInstalled", restoredRepos))
         }
         // (profile isolation fix) A snapshot carrying a profiles
@@ -11340,6 +11375,7 @@ class ZaynEngine(
         // case the import landed while another account's mirror
         // was showing (account switch).
         store.reconcileProviderConfigSetting()
+        resyncNetworkFlags()
         return ok(
             JSONObject()
                 .put("restored", true)
@@ -12608,7 +12644,19 @@ class ZaynEngine(
             ensureFailures.remove(key, failedAt)
         }
         val lock = providerEnsureLocks.getOrPut(key) { Mutex() }
-        val loaded = lock.withLock { ensureProviderPluginLoadedLocked(repoId, providerName) }
+        val loaded = lock.withLock {
+            // Recheck inside the lock: queued callers must not
+            // each re-run a full ensure after the first one
+            // succeeded or failed (negative cache was only
+            // checked before queueing).
+            val failedAt = ensureFailures[key]
+            when {
+                failedAt != null &&
+                    SystemClock.elapsedRealtime() - failedAt < 60_000L -> false
+                resolveApi(providerName, null, repoId) != null -> true
+                else -> ensureProviderPluginLoadedLocked(repoId, providerName)
+            }
+        }
         if (loaded) {
             ensureFailures.remove(key)
         } else if (findRepo(repoId) != null) {
