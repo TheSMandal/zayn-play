@@ -54,7 +54,7 @@ let okCount=0,fail=0;const check=(n,ok)=>{ok?okCount++:(fail++,console.log('FAIL
  check('worker rate 240/min',worker.includes('Number(rate.count) > 240'));
  check('Refresh and Update separate buttons',pstr.includes('"Refresh"')&&pstr.includes('"Update"')&&pscr.includes('vm.runRepoRefresh()')&&pscr.includes('vm.runPluginUpdateCheck()'));
  check('Test all still present',pscr.includes('testAllRepos'));
- check('manual update plugin sweep honest',pvm.includes('pluginUpdateCheck')&&pvm.includes('repoRefreshDone'));
+ check('manual update plugin sweep honest',pvm.includes('pluginUpdateCheck')&&pvm.includes('pluginUpdateResult'));
  check('player captures exact Browse parent stack',main.includes('playerReturnBrowseStack')&&main.includes('backStack?.toList()'));
  check('player exit restores exact Browse parent stack',main.includes('restorePlayerReturnStack(returnBrowseStack)')&&bvm.includes('fun restorePlayerReturnStack'));
  check('version 2.9.6/2906',read('app/build.gradle.kts').includes('versionCode = 2906'));
