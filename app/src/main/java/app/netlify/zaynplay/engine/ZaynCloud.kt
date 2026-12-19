@@ -474,10 +474,20 @@ class ZaynCloud(
         return v
     }
 
+    /** Batch CNC titles via Worker (auth inside http()). Blocking: IO only. */
+    fun cncTitles(itemsJson: String): String {
+        val reply = http(JSONObject().put("path", "/cnc/titles")
+            .put("method", "POST").put("body", itemsJson).put("auth", true))
+        if (!reply.optBoolean("ok", false)) return ""
+        val data = reply.optJSONObject("data") ?: return ""
+        if (data.optInt("status", -1) != 200) return ""
+        return data.optJSONObject("json")?.optJSONObject("titles")?.toString() ?: ""
+    }
+
     private fun isAllowedPath(path: String): Boolean {
         if (!path.startsWith("/")) return false
         if (path.contains("..")) return false
-        return path == "/sync" || path == "/me" || path == "/me/status" ||
+        return path == "/sync" || path == "/cnc/titles" || path == "/me" || path == "/me/status" ||
             path.startsWith("/me/status?") || path == "/providers" || path.startsWith("/auth/")
     }
 }
