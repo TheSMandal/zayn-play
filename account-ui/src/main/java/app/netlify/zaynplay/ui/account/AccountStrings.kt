@@ -13,10 +13,26 @@ object AccountStrings {
      * pattern. Server-supplied `message` text is passed through as-is
      * (the server only sends English); the other 9 languages fall back
      * to English — no source tables exist for them. */
-    fun authReqError(status: Int, code: String, message: String, bn: Boolean = false): String = when {
+    fun authReqError(
+        status: Int,
+        code: String,
+        message: String,
+        bn: Boolean = false,
+        retryAfterSec: Long = 0L,
+    ): String = when {
         status == 404 -> if (bn) "অ্যাকাউন্ট পাওয়া যায়নি — প্রথমে সাইন আপ করুন।" else "Account not found — please sign up first."
         status == 409 -> if (bn) "এই ইমেলে অ্যাকাউন্ট আছে — লগ ইন করুন।" else "An account already exists for this email — please log in instead."
-        status == 429 -> message.ifBlank { if (bn) "অনেকবার কোড চাওয়া হয়েছে — পরে আবার চেষ্টা করুন।" else "Too many code requests. Please try again later." }
+        // (v2.9.0 F17) Honest retry wait from the server's
+        // retry_after, in minutes, single-language.
+        status == 429 -> {
+            val mins = ((retryAfterSec + 59) / 60).coerceAtLeast(1)
+            if (retryAfterSec > 0) {
+                if (bn) "অনেকবার কোড চাওয়া হয়েছে — $mins মিনিট পরে আবার চেষ্টা করুন।"
+                else "Too many code requests — please try again in $mins minute(s)."
+            } else {
+                message.ifBlank { if (bn) "অনেকবার কোড চাওয়া হয়েছে — পরে আবার চেষ্টা করুন।" else "Too many code requests. Please try again later." }
+            }
+        }
         code == "account_banned" || status == 403 -> if (bn) "এই অ্যাকাউন্ট বন্ধ করা হয়েছে — Zayn Play সাপোর্টে যোগাযোগ করুন।" else "This account has been banned — please contact Zayn Play support."
         code == "invalid_name" -> if (bn) "আপনার নাম লিখুন।" else "Please enter your name."
         code == "invalid_mobile_number" -> if (bn) "সঠিক মোবাইল নম্বর লিখুন।" else "Please enter a valid mobile number."
@@ -29,14 +45,33 @@ object AccountStrings {
 
     /** Updater manual-check error mapping (HTML:14165-14189, error-first:
      * a failed check is NEVER reported as "up to date"). */
-    fun updateCheckError(error: String, bn: Boolean = false): String = when (error) {
-        "network_error" -> if (bn) "ইন্টারনেট সমস্যা — আবার চেষ্টা করুন" else "Internet problem — please try again"
-        "rate_limited" -> if (bn) "অনেকবার চেষ্টা হয়েছে — একটু পরে চেষ্টা করুন" else "Too many tries — please try again later"
-        "no_usable_asset" -> if (bn) "আপডেটের তথ্য পাওয়া যায়নি — আবার চেষ্টা করুন" else "Update info not found — please try again"
+    fun updateCheckError(error: String, bn: Boolean = false, retryAtMs: Long = 0L): String {
+        // (v2.9.0) Honest retry time from the updater's persisted
+        // backoff/Retry-After — never a bare "try later" when the
+        // real retry moment is known. Numeric HH:mm local time,
+        // no month names (single-language rule).
+        val retrySuffix = if (retryAtMs > System.currentTimeMillis()) {
+            val time = java.time.Instant.ofEpochMilli(retryAtMs)
+                .atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+            val hhmm = "%02d:%02d".format(time.hour, time.minute)
+            if (bn) " — $hhmm-এর পরে আবার চেষ্টা করুন" else " — try again after $hhmm"
+        } else ""
+        return when (error) {
+        "network_error" -> (if (bn) "ইন্টারনেট সমস্যা — আবার চেষ্টা করুন" else "Internet problem — please try again") + retrySuffix
+        "rate_limited" -> (if (bn) "অনেকবার চেষ্টা হয়েছে — একটু পরে চেষ্টা করুন" else "Too many tries — please try again later") + retrySuffix
+        "no_usable_asset", "update_manifest_not_found", "invalid_update_manifest" ->
+            (if (bn) "আপডেটের তথ্য পাওয়া যায়নি — আবার চেষ্টা করুন" else "Update info not found — please try again") + retrySuffix
+        // (v2.9.0) Fail-closed hash errors are named honestly:
+        // the update exists but cannot be verified, so it is
+        // never offered for install.
+        "missing_apk_hash", "missing_zip_hash" ->
+            if (bn) "আপডেট যাচাইয়ের তথ্য নেই — নিরাপত্তার জন্য আপডেট দেওয়া হচ্ছে না, পরে আবার চেষ্টা করুন"
+            else "Update verification info is missing — the update is not offered for safety, please try again later"
         // (whole-app audit W9-U-C) Installed versionCode unknown (0):
         // the check cannot say "up to date" — fail open, not silent.
         "unknown_installed_version" -> if (bn) "ইনস্টল করা ভার্সন জানা যায়নি — আবার চেষ্টা করুন" else "Installed version unknown — please try again"
-        else -> if (bn) "আপডেট দেখা যায়নি ($error) — আবার চেষ্টা করুন" else "Could not check for updates ($error) — please try again"
+        else -> (if (bn) "আপডেট দেখা যায়নি ($error) — আবার চেষ্টা করুন" else "Could not check for updates ($error) — please try again") + retrySuffix
+        }
     }
 
     /** dlStateText (HTML:10828-10838). */
