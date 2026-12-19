@@ -105,7 +105,11 @@ class TitleEnricher(
         /** Visible-title lane while a feed refresh runs: ONE
          * title probe may compete with section fan-out; posters
          * and feed sections always win the network budget. */
-        private val feedTitleSemaphore = Semaphore(1)
+        // (v2.8.9) Visible lane 1 -> 2 during a feed: one-wide
+        // starved on-screen CNC names behind the whole section
+        // fan-out; two probes still leave the per-host HTTP cap
+        // (5) mostly to sections/posters.
+        private val feedTitleSemaphore = Semaphore(2)
         // (poster-regression fix) The plugin-auto round raised
         // probe budgets to 45 s/85 s and kept priority probes
         // alive across feed starts; on the owner's phone posters
@@ -114,7 +118,10 @@ class TitleEnricher(
         // feed vs its 2 x 25 s), and the timeout below starts
         // BEFORE semaphore waits so permit queues cannot extend
         // a probe's life. Background probes stay short.
-        private const val ATTEMPT_TIMEOUT_MS = 15_000L
+        // (v2.8.9) Background budget aligned with the heal call
+        // itself (25 s first leg): 15 s killed heals that were
+        // still legitimately running and counted them failures.
+        private const val ATTEMPT_TIMEOUT_MS = 25_000L
         private const val PRIORITY_ATTEMPT_TIMEOUT_MS = 40_000L
         private const val MAX_ROUNDS = 3
         private const val RETRY_WINDOW_MS = 5 * 60_000L
@@ -273,8 +280,16 @@ class TitleEnricher(
          * api|url): Home and Browse copies of one card can carry
          * different id forms, and the cooldown must still match. */
         private fun cooldownKeys(item: HomeItem): List<String> =
-            listOf(item.id, "${item.providerName}|${item.url}", "${item.apiName}|${item.url}")
-                .filter { it.isNotBlank() }.distinct()
+            listOf(
+                item.id,
+                "${item.providerName}|${item.url}",
+                "${item.apiName}|${item.url}",
+                // (v2.8.9) Repo-scoped identity: the same
+                // provider name + url string in two repos is
+                // two different cards; a heal/cooldown from one
+                // repo must not suppress the other's probe.
+                "${item.repoId}|${item.apiName.ifBlank { item.providerName }}|${item.url}",
+            ).filter { it.isNotBlank() }.distinct()
 
         private fun noteCooldown(item: HomeItem, durationMs: Long) {
             val until = System.currentTimeMillis() + durationMs
@@ -310,7 +325,9 @@ class TitleEnricher(
      * the previous provider must not re-queue its cards. */
     private val queueEpoch = AtomicLong(0)
     private fun itemKey(item: HomeItem): String =
-        "${item.apiName.ifBlank { item.providerName }}|${item.url}".ifBlank { item.id }
+        // (v2.8.9) repo|provider|url identity (see cooldownKeys).
+        "${item.repoId}|${item.apiName.ifBlank { item.providerName }}|${item.url}"
+            .ifBlank { item.id }
 
     private fun isBlankCard(item: HomeItem): Boolean {
         val blankTitle = item.title.isBlank() ||
@@ -663,25 +680,57 @@ class TitleEnricher(
             try {
                 val timeoutMs =
                     if (isPriority) PRIORITY_ATTEMPT_TIMEOUT_MS else ATTEMPT_TIMEOUT_MS
-                // Timeout OUTSIDE the semaphores: permit wait
-                // counts against the probe budget, so a queued
-                // probe can never extend its life past the cap.
+                // (v2.8.9) Timeout starts AFTER the permits are
+                // held: permit wait used to eat the whole budget,
+                // so queued probes timed out before ever starting
+                // and were counted as failures/backoff — on a
+                // 100+ blank CNC feed most cards never got one
+                // real attempt. A probe that never started now
+                // re-queues without a round/failure (below).
                 // Shared-probe/cooldown marks land only when the
                 // fetch actually starts (inside the permits).
-                suspend fun fetchOnce(): HomeItem {
+                var fetchStarted = false
+                suspend fun fetchOnce(): HomeItem? {
+                    fetchStarted = true
                     sharedProbeKeys.addAll(probeKeys)
                     noteCooldown(item, timeoutMs + 5_000L)
-                    return withContext(fetchHandle) { fetchHeal(item) }
-                }
-                withTimeoutOrNull(timeoutMs) {
-                    if (isForegroundFeedActive() && isPriority) {
-                        feedTitleSemaphore.withPermit {
-                            sharedSemaphore.withPermit { fetchOnce() }
-                        }
-                    } else {
-                        sharedSemaphore.withPermit { fetchOnce() }
+                    // Timeout INSIDE fetchHandle so its
+                    // cancellation really reaches fetchHeal
+                    // (a timeout job outside a switched Job
+                    // cannot cancel the switched coroutine).
+                    return withContext(fetchHandle) {
+                        withTimeoutOrNull(timeoutMs) { fetchHeal(item) }
                     }
                 }
+                val result = if (isForegroundFeedActive() && isPriority) {
+                    feedTitleSemaphore.withPermit {
+                        sharedSemaphore.withPermit { fetchOnce() }
+                    }
+                } else {
+                    sharedSemaphore.withPermit { fetchOnce() }
+                }
+                if (!fetchStarted) {
+                    // Never started (permit wait cancelled by a
+                    // foreground entry): not a failure — re-queue
+                    // at the front, no round, no backoff.
+                    lastAttemptAt.remove(key)
+                    clearCooldown(item)
+                    if (currentProviderName.isBlank() ||
+                        item.providerName == currentProviderName
+                    ) {
+                        synchronized(lock) {
+                            if (!pending.containsKey(key)) {
+                                val merged = LinkedHashMap<String, HomeItem>()
+                                merged[key] = item
+                                merged.putAll(pending)
+                                pending.clear()
+                                pending.putAll(merged)
+                            }
+                        }
+                    }
+                    return
+                }
+                result
             } finally {
                 inFlightAttemptJobs.remove(fetchHandle)
             }
