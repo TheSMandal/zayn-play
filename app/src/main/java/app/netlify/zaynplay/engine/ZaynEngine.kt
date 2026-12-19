@@ -2874,7 +2874,12 @@ class ZaynEngine(
             val parsed = withTimeoutOrNull(35_000) {
                 RepositoryManager.parseRepoUrl(input.trim()) ?: ""
             }
-            if (parsed == null && input.trim().matches(Regex("^[a-zA-Z0-9!_-]+$"))) {
+            val compactInput = input.trim().filterNot { it.isWhitespace() }
+            if (parsed == null && (compactInput.matches(Regex("^[a-zA-Z0-9!_-]+$")) ||
+                    compactInput.contains("cutt.ly/", ignoreCase = true) ||
+                    compactInput.contains("py.md/", ignoreCase = true) ||
+                    compactInput.startsWith("cloudstreamrepo://", ignoreCase = true) ||
+                    compactInput.contains("cs.repo", ignoreCase = true))) {
                 return err("shortcode_unreachable", "The shortcode service did not answer — check your connection and try again")
             }
             parsed?.takeIf { it.isNotEmpty() }
@@ -2958,10 +2963,18 @@ class ZaynEngine(
     private fun repoPlaceholderName(url: String): String {
         val path = url.substringAfter("://", url).substringBefore("?")
         val segments = path.split("/").filter { it.isNotBlank() }
+        // jsDelivr: .../owner/repo@main/repo.json -> "repo", not
+        // the branch. Raw: .../owner/repo/main/repo.json -> "repo",
+        // not "main". A branch segment is never the repo name.
+        val branchNames = setOf("main", "master", "develop", "dev", "trunk", "HEAD")
         val name = when {
-            segments.size >= 2 && segments.last().endsWith(".json", ignoreCase = true) ->
-                segments[segments.size - 2].substringAfter("@")
-            segments.isNotEmpty() -> segments.last().removeSuffix(".json")
+            segments.size >= 2 && segments.last().endsWith(".json", ignoreCase = true) -> {
+                val beforeFile = segments[segments.size - 2].substringBefore("@")
+                if (beforeFile in branchNames && segments.size >= 3)
+                    segments[segments.size - 3].substringBefore("@")
+                else beforeFile
+            }
+            segments.isNotEmpty() -> segments.last().substringBefore("@").removeSuffix(".json")
             else -> "Repository"
         }
         return name.ifBlank { "Repository" }
