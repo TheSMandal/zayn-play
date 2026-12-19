@@ -41,10 +41,11 @@ const newSim = simulate({ legMs: 800, callerCapMs: 12000, lane: 8, fallbackLane:
 console.log(`sim old done=${Math.round(oldSim.doneMs / 1000)}s new done=${Math.round(newSim.doneMs / 1000)}s`);
 check('sim: old sequential-leg queue takes minutes for 334 cards', oldSim.doneMs > 600_000);
 check('sim: raced legs heal 334 cards in <60s', newSim.doneMs < 60_000);
-check('resolver races DNS legs', cnc.includes('legs().map') && cnc.includes('async(Dispatchers.IO)'));
-check('resolver dispatcher per-host raised', cnc.includes('maxRequestsPerHost = 16'));
-check('home cheap wait 12s not 4s', hvm.includes('withTimeoutOrNull(12_000L) { CncTitleResolver.titleFor(item) }'));
-check('browse cheap wait 12s not 4s', bvm.includes('withTimeoutOrNull(12_000L) { CncTitleResolver.titleFor(item) }'));
+check('resolver batch coalesces 40', cnc.includes('batchTitle') && cnc.includes('ordered.take(40)'));
+check('resolver one client no leg race', !cnc.includes('legs()') && cnc.includes('Protocol.HTTP_2'));
+check('resolver dispatcher bounded 32', cnc.includes('maxRequestsPerHost = DIRECT_CONCURRENCY') && cnc.includes('DIRECT_CONCURRENCY = 32'));
+check('home cheap wait 12s not 4s', hvm.includes('withTimeoutOrNull(12_000L) { CncTitleResolver.titleFor(item, priority) }'));
+check('browse cheap wait 12s not 4s', bvm.includes('withTimeoutOrNull(12_000L) { CncTitleResolver.titleFor(item, priority) }'));
 check('warm delay 50ms', bvm.includes('delay(50L)') && !bvm.includes('delay(500L)'));
 
 // --- Playback 404 simulation ---
