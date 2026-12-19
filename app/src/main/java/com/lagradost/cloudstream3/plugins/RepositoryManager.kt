@@ -143,8 +143,23 @@ object RepositoryManager {
      * SAME repo whether or not fetching goes through jsDelivr — the old
      * proxy gate let the same repo mint two ids on a default install). */
     fun convertRawGitUrl(url: String): String {
-        if (!EngineApp.jsdelivrProxy) return url
-        return convertRawGitUrlAlways(url)
+        if (EngineApp.jsdelivrProxy) return convertRawGitUrlAlways(url)
+        // Stored repo URLs are the jsDelivr IDENTITY form; with
+        // the proxy OFF the fetch must go back to raw GitHub,
+        // otherwise the toggle never actually turns off for
+        // the manifest/plugin-list leg.
+        val prefix = "https://cdn.jsdelivr.net/gh/"
+        if (!url.startsWith(prefix)) return url
+        val rest = url.removePrefix(prefix)
+        val parts = rest.split("/", limit = 3)
+        if (parts.size < 2) return url
+        val repoBranch = parts[1]
+        val at = repoBranch.indexOf('@')
+        if (at <= 0) return url
+        val repo = repoBranch.substring(0, at)
+        val branch = repoBranch.substring(at + 1)
+        val path = if (parts.size == 3) "/${parts[2]}" else ""
+        return "https://raw.githubusercontent.com/${parts[0]}/$repo/$branch$path"
     }
 
     /** Identity form of convertRawGitUrl: raw -> jsDelivr regardless of
