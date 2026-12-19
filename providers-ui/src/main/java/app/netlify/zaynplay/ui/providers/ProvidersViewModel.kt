@@ -91,6 +91,7 @@ data class ProvidersUiState(
     /** Exact input being added; paints an honest pending card on tap. */
     val addRepoPendingInput: String? = null,
     val updateChecking: Boolean = false,
+    val refreshChecking: Boolean = false,
     val repoTypeFilter: String = "all",
     /** (v2.1.39 preview) Repo-detail provider name search. */
     val repoSearch: String = "",
@@ -1448,8 +1449,40 @@ class ProvidersViewModel(
      * repos, removed providers, updates and failures —
      * never a fake "up to date".
      */
+    /** (v2.9.5) Refresh button: repo manifests only —
+     * removed providers purge, ON/order preserved. */
+    fun runRepoRefresh() {
+        if (_uiState.value.refreshChecking || _uiState.value.updateChecking) return
+        _uiState.update { it.copy(refreshChecking = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val refresh = callData("repoRefresh", JSONObject())
+                lastAutoRefreshAt = System.currentTimeMillis()
+                val bn = _uiState.value.isBengali
+                toast(ProvidersStrings.repoRefreshDone(
+                    bn, 0,
+                    refresh.optInt("removed", 0),
+                    refresh.optInt("reposFailed", 0),
+                ))
+                loadCatalog()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val err = e as? EngineError
+                toast(ProvidersStrings.testReasonText(err?.code))
+            } finally {
+                _uiState.update { it.copy(refreshChecking = false) }
+            }
+        }
+    }
+
+    /** (v2.9.5) Update button restored alongside Refresh:
+     * v2.9.4 renamed the old Update button to Refresh, so
+     * the owner could no longer see a plugin Update option.
+     * Manual update forces manifests, then downloads newer
+     * ON plugins; honest updated/removed/failed result. */
     fun runPluginUpdateCheck() {
-        if (_uiState.value.updateChecking) return
+        if (_uiState.value.updateChecking || _uiState.value.refreshChecking) return
         _uiState.update { it.copy(updateChecking = true) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
