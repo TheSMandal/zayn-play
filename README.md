@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.8.3-00C2A8.svg" alt="Version 2.8.3" />
+  <img src="https://img.shields.io/badge/version-2.8.4-00C2A8.svg" alt="Version 2.8.4" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,7 +89,25 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.8.3
+### Verifying your download
+
+Zayn Play is distributed outside Google Play, so Android may show a
+Play Protect notice on first install. Every release APK is signed
+with the same certificate — verify a download before installing:
+
+- Package: `app.netlify.zaynplay`
+- Signing certificate SHA-256:
+  `2671b2dde354cb29cdbba3199596614ceed26e8c7b8c993548ca4fa2c0c75b44`
+- Each release page lists the SHA-256 of every APK asset.
+
+Only install APKs from this repository's Releases page or the
+official website, and check the hash matches the release notes.
+
+## What's new in v2.8.4
+
+- Scheduled maintenance, bug fixes and improvements.
+
+### v2.8.3
 
 - Scheduled maintenance, bug fixes and improvements.
 
@@ -101,9 +119,6 @@ this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
 - Scheduled maintenance, bug fixes and improvements.
 
-### v2.8.0
-
-- Scheduled maintenance, bug fixes and improvements.
 
 ### v2.7.0
 
