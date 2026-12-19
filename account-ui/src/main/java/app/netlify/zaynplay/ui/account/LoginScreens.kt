@@ -928,7 +928,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                 // Verify is disabled on failed (audit §3.1) — the user must request again.
                 HeroPrimaryButton(
                     hero, if (otp.verifying) if (bn) "যাচাই করা হচ্ছে…" else "Verifying…" else if (bn) "যাচাই করে লগ ইন" else "VERIFY & LOGIN",
-                    enabled = !otp.failed && !otp.verifying && otp.code.length == 6,
+                    enabled = !otp.failed && !otp.verifying && !otp.sending && otp.code.length == 6,
                 ) { vm.verifyOtp() }
                 val resendBlocked = otp.sending || otp.verifying || otp.resendCooldownSec > 0
                 Row(
