@@ -507,8 +507,10 @@ class EngineStore(context: Context) : HomeSettings {
             if (prefs.contains(SETTINGS_PREFIX + "warpMode")) {
                 prefs.removeWrapper(SETTINGS_PREFIX + "warpMode")
             }
-            context.getSharedPreferences("zayn_warp", Context.MODE_PRIVATE)
-                .edit().clear().apply()
+            // (ultimate opt) Only touch the file when it has keys:
+            // unconditional clear() ran on every init/recreate.
+            val warpPrefs = context.getSharedPreferences("zayn_warp", Context.MODE_PRIVATE)
+            if (warpPrefs.all.isNotEmpty()) warpPrefs.edit().clear().apply()
         } catch (e: Exception) {
             EngineLogger.log("store", "warp-leftover cleanup failed: ${e.javaClass.simpleName}")
         }
@@ -1936,7 +1938,11 @@ class EngineStore(context: Context) : HomeSettings {
                     prefs.setWrapper("zayn/adminLock", legacy)
                 }
             }
-            prefs.removeWrapper("zayn/providerConfig")
+            // (ultimate opt) Guarded: unconditional remove was a
+            // runBlocking DataStore edit on the main thread per init.
+            if (prefs.contains("zayn/providerConfig")) {
+                prefs.removeWrapper("zayn/providerConfig")
+            }
         } catch (e: Exception) {
             EngineLogger.log("store", "provider config migration failed: ${e.javaClass.simpleName}")
         }
