@@ -932,17 +932,17 @@ class HomeViewModel(
     }
 
     private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
-        // (plugin-auto round) Each details call gets its OWN
-        // 40 s budget (the Details screen's cap): the second
-        // apiName call used to share whatever was left of the
-        // probe timeout after a slow first call.
-        val first = withTimeoutOrNull(40_000L) {
+        // (poster-regression fix) Bounded heal calls: first
+        // 25 s, apiName retry 10 s — inside the 40 s priority
+        // attempt cap, never two 40 s calls (85 s probes
+        // starved feed/posters on the owner's phone).
+        val first = withTimeoutOrNull(25_000L) {
             detailsHealFor(item, item.providerName)
         } ?: item
         val merged = mergeHeal(item, first)
         if (merged.title.isNotBlank() && merged.poster.isNotBlank()) return merged
         if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
-            val second = withTimeoutOrNull(40_000L) {
+            val second = withTimeoutOrNull(10_000L) {
                 detailsHealFor(item, item.apiName)
             } ?: item
             return mergeHeal(merged, second)
@@ -1807,25 +1807,29 @@ class HomeViewModel(
             if (background) {
                 while (TitleEnricher.playbackActive) delay(400L)
             }
+            // Queue ownership follows the selected inner API
+            // before the fan-out starts.
+            if (_uiState.value.selectedKey == key) {
+                titleEnricher.onProviderSwitched(provider.name)
+            }
             _uiState.update { it.copy(feedLoading = true, feedError = null) }
             try {
                 // (v2.6.2) No whole-feed cap: per-section
                 // terminal budgets + progressive paint.
                 // (v2.1.74) A user refresh forces a NEW fetch instead of
                 // joining a prefetch that started before the refresh.
-                val sections = if (background) {
+                // Every feed fan-out (foreground, background
+                // stale-refresh, prefetch join) holds the feed
+                // token: non-visible title probes park and the
+                // one-wide visible lane yields to sections and
+                // posters. The plugin-auto round exempted
+                // background refreshes and posters stopped
+                // arriving on the owner's phone.
+                val feedToken = TitleEnricher.beginForegroundFeed()
+                val sections = try {
                     fetchFeedShared(provider, forceNew = force)
-                } else {
-                    // Foreground feed: park non-visible title
-                    // probes for the fan-out (visible lane keeps
-                    // running); token held even when joining a
-                    // fetch a background refresh started.
-                    val feedToken = TitleEnricher.beginForegroundFeed()
-                    try {
-                        fetchFeedShared(provider, forceNew = force)
-                    } finally {
-                        TitleEnricher.endForegroundFeed(feedToken)
-                    }
+                } finally {
+                    TitleEnricher.endForegroundFeed(feedToken)
                 }
                 // (v2.1.25 Fix 6e) Sections that all arrive empty are
                 // the same "no content" as no sections at all — without
@@ -2593,7 +2597,16 @@ class HomeViewModel(
         // priority marks first.
         if (state.selectedKey != lastEnrichProviderKey) {
             lastEnrichProviderKey = state.selectedKey
-            titleEnricher.clearPriority()
+            // Inner-API switch: previous provider's queued
+            // blanks drop instead of starving this screen.
+            val switchedName = (state.heroItems + state.trending)
+                .firstOrNull()?.providerName
+                ?: state.providers.firstOrNull { it.key == state.selectedKey }?.name
+            if (!switchedName.isNullOrBlank()) {
+                titleEnricher.onProviderSwitched(switchedName)
+            } else {
+                titleEnricher.clearPriority()
+            }
         }
         val firstRail = state.dynamicSections.firstOrNull { it.items.isNotEmpty() }
             ?.items?.take(6) ?: state.trending.take(6)
