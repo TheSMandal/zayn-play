@@ -478,7 +478,7 @@ class BrowseViewModel(
                     // never spin 2-3 minutes. Engine load() is
                     // capped at 35 s (APIRepository), dispatch
                     // at 45 s.
-                    withTimeoutOrNull(40_000L) {
+                    withTimeoutOrNull(if (item.providerName == "MovieLinkBD" || item.providerName == "MLSBD" || item.apiName == "MovieLinkBD" || item.apiName == "MLSBD") 160_000L else 40_000L) {
                         val params = JSONObject()
                             .put("url", item.url)
                             .put("providerName", item.providerName)
@@ -1261,13 +1261,9 @@ class BrowseViewModel(
                     delay(400L)
                     parkedMs += 400L
                 }
-                // (v2.6.2) Enrichment parks during retry feed work.
-                val feedToken = TitleEnricher.beginForegroundFeed()
-                try {
-                    retrySections(snapshot)
-                } finally {
-                    TitleEnricher.endForegroundFeed(feedToken)
-                }
+                // Background missing-section retry must not park
+                // visible title healing (mirrors Home).
+                retrySections(snapshot)
                 val merged = (0 until sectionCount)
                     .flatMap { snapshot[it] ?: emptyList() }
                 if (merged.any { it.items.isNotEmpty() }) {
@@ -1663,7 +1659,7 @@ class BrowseViewModel(
         // re-checks the store at attempt time, and the re-read's
         // healStateFromStore repaints what it healed.
         loadHealedIfNeeded()
-        titleEnricher.enqueue(candidates)
+        titleEnricher.enqueue(candidates, priorityCount = 24)
     }
 
     /**
@@ -3374,6 +3370,7 @@ class BrowseViewModel(
      * and re-run the real fetch for the open title. */
     fun retryDetails() {
         val item = _uiState.value.details?.item ?: return
+        titleEnricher.clearAttempts()
         detailsCache.remove(item.id)
         detailsCacheAt.remove(item.id)
         openDetailsData(item)
@@ -6314,10 +6311,10 @@ class BrowseViewModel(
                     it.copy(library = it.library.copy(entries = entries, history = history, loading = false))
                 }
                 scheduleTitleEnrichment(
-                    (entries.filter { it.title.isBlank() }.map {
-                        HomeItem(it.id, "", it.type, it.poster, it.year, null, it.url, it.providerName, it.providerName, "")
-                    } + history.filter { it.title.isBlank() }.map {
-                        HomeItem(it.base, "", "movie", it.poster, "", null, it.url, it.providerName, it.providerName, "")
+                    (entries.filter { it.title.isBlank() || it.poster.isBlank() }.map {
+                        HomeItem(it.id, it.title, it.type, it.poster, it.year, null, it.url, it.providerName, it.providerName, "")
+                    } + history.filter { it.title.isBlank() || it.poster.isBlank() }.map {
+                        HomeItem(it.base, it.title, "movie", it.poster, "", null, it.url, it.providerName, it.providerName, "")
                     }),
                 )
             } catch (e: CancellationException) {
