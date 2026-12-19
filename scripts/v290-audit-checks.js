@@ -95,12 +95,12 @@ check('F18 poll retry', avm.includes('stopDownloadsPolling'));
 check('F19 credential cache guard', req.includes('credentialCacheGuard'));
 
 // CNC
-check('CNC app dns client', cnc.includes('appDnsClient') && cnc.includes('PosterLoader.dnsForMode'));
+check('CNC app dns one client', cnc.includes('directClient()') && cnc.includes('PosterLoader.dnsForMode'));
 // (v2.9.1 speed) Fallback chain kept, clients cached +
 // duplicate legs deduped (see speed-checks.js).
-check('CNC fallback chain', cnc.includes('"system" to systemClient') && cnc.includes('"smart" to smartClient') && cnc.includes('if (mode != 0)') && cnc.includes('if (mode != 9)'));
+check('CNC fallback one HTTP/2 client', cnc.includes('Protocol.HTTP_2') && !cnc.includes('systemClient') && !cnc.includes('smartClient'));
 check('CNC negative 20s', cnc.includes('NEGATIVE_MS = 20_000L'));
-check('CNC cheap lane 10', te.includes('cheapTitleSemaphore = Semaphore(10)'));
+check('CNC cheap lane 32', te.includes('cheapTitleSemaphore = Semaphore(32)'));
 check('CNC cheap failure falls to Details load', !hvm.includes('isCheapTitleCard(item)) return item') && !bvm.includes('isCheapTitleCard(item)) return item'));
 check('CNC browse viewport', bvm.includes('fun prioritizeVisibleTitles') && list.includes('prioritizeVisibleTitles(visibleBlank)'));
 
