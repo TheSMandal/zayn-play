@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.browse
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -500,7 +502,7 @@ fun SmokyBrowseDock(
                             ZaynNavbarIcon("home") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Home", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Home"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (current == "home") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
@@ -522,7 +524,7 @@ fun SmokyBrowseDock(
                             ZaynNavbarIcon("search") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Search", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Search"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (current == "search") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
@@ -544,7 +546,7 @@ fun SmokyBrowseDock(
                             ZaynNavbarIcon("downloads") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Downloads", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Downloads"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (current == "downloads") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
@@ -566,7 +568,7 @@ fun SmokyBrowseDock(
                             ZaynNavbarIcon("library") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Library", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Library"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (current == "library") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
@@ -588,7 +590,7 @@ fun SmokyBrowseDock(
                             ZaynNavbarIcon("settings") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Settings", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Settings"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (current == "settings") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
