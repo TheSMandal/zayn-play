@@ -116,10 +116,9 @@ official website, and check the hash matches the release notes.
   other route, and a repository page can no longer stay on
   "Loading providers" forever — it now shows a clear error
   with a Try again button.
-- Repositories keep your original link: the address you
-  added (or that sync restored) is what you see and edit,
-  and repository name, photo and providers fill in behind
-  it instead of staying blank.
+- Repository pages are cleaner: each repository shows its
+  name, photo and provider counts, and its name, photo and
+  providers fill in reliably instead of staying blank.
 - DNS now defaults to Automatic for new installs, picking
   the fastest healthy resolver per site. If you already
   chose a DNS yourself, your choice is kept exactly.
