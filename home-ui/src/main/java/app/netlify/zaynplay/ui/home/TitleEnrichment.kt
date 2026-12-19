@@ -116,6 +116,8 @@ class TitleEnricher(
         // feed of blank titles heals in seconds, visible
         // cards first via the same queue order.
         private val cheapTitleSemaphore = Semaphore(10)
+        /** Bounds provider load() Details fallback for CNC cards. */
+        val detailsFallbackSemaphore = Semaphore(4)
         // (poster-regression fix) The plugin-auto round raised
         // probe budgets to 45 s/85 s and kept priority probes
         // alive across feed starts; on the owner's phone posters
@@ -689,7 +691,9 @@ class TitleEnricher(
             try {
                 val cheap = CncTitleResolver.isCheapTitleCard(item)
                 val timeoutMs = when {
-                    cheap -> 8_000L
+                    // Cheap probe (<=4s) + Details load fallback.
+                    cheap && isPriority -> PRIORITY_ATTEMPT_TIMEOUT_MS
+                    cheap -> 35_000L
                     isPriority -> PRIORITY_ATTEMPT_TIMEOUT_MS
                     else -> ATTEMPT_TIMEOUT_MS
                 }
@@ -716,11 +720,16 @@ class TitleEnricher(
                     }
                 }
                 val result = when {
-                    cheap -> cheapTitleSemaphore.withPermit { fetchOnce() }
                     isForegroundFeedActive() && isPriority ->
                         feedTitleSemaphore.withPermit {
                             sharedSemaphore.withPermit { fetchOnce() }
                         }
+                    cheap -> cheapTitleSemaphore.withPermit {
+                        // Resolver 10-wide; Details fallback inside
+                        // fetchHeal is bounded by sharedSemaphore
+                        // via detailsFallbackPermit below.
+                        fetchOnce()
+                    }
                     else -> sharedSemaphore.withPermit { fetchOnce() }
                 }
                 if (!fetchStarted) {
