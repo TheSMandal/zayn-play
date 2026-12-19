@@ -412,7 +412,7 @@ class BrowseViewModel(
         // provider load() per blank card. Non-CNC cards return
         // "" instantly and take the exact old path.
         if (item.title.isBlank()) {
-            val cncTitle = withTimeoutOrNull(4_000L) { CncTitleResolver.titleFor(item) } ?: ""
+            val cncTitle = withTimeoutOrNull(12_000L) { CncTitleResolver.titleFor(item) } ?: ""
             if (cncTitle.isNotBlank()) {
                 return item.copy(title = cncTitle)
             }
@@ -3259,7 +3259,7 @@ class BrowseViewModel(
             // Let the revealed frame + cast/provider images get
             // a head start; the user is reading, warm loses
             // nothing by starting half a second later.
-            delay(500L)
+            delay(50L)
             val still = pendingWarm ?: return@launch
             if (still.item.id != pending.item.id) return@launch
             val top = _uiState.value.backStack.lastOrNull()
