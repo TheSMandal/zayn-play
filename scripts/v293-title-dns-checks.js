@@ -38,10 +38,10 @@ let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:(fail++,console.log('FAIL',n));
  for(const [n,src] of [['home',hvm],['browse',bvm]]){
    const d=src.indexOf('detailsHealFor(item, item.providerName)');
    const r=src.indexOf('CncTitleResolver.titleFor(item, priority)');
-   check(n+' details primary before resolver',d>0&&r>d);
+   check(n+' race primary details fallback',r>0&&d>r);
  }
- check('cnc lane 8 + details gate 8',te.includes('CHEAP_CONCURRENCY = 8')&&te.includes('detailsFallbackSemaphore = Semaphore(8)'));
- check('visible reserve 2',te.includes('CHEAP_CONCURRENCY - 2'));
+ check('cnc lane 32 + details gate 8',te.includes('CHEAP_CONCURRENCY = 32')&&te.includes('detailsFallbackSemaphore = Semaphore(8)'));
+ check('visible reserve 8',te.includes('CHEAP_CONCURRENCY - 8'));
  check('cnc no max rounds/rest',te.includes('round >= MAX_ROUNDS && !cncMustHeal')&&te.includes('cncMustHeal'));
  check('cnc rest never alreadyKnown',te.includes('!cncMustHeal &&'));
  check('coverage counts logged',te.includes('coverage queued=')&&te.includes('cncHealed'));
@@ -51,7 +51,7 @@ let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:(fail++,console.log('FAIL',n));
  check('dns old incumbents reset',smart.includes('priorityVersion'));
  check('dns fallback fixed order not score',!smart.includes('.sortedBy {\n                    scores[scoreKey(host, it)]'));
  check('manual dns exact modes kept',req.includes('1 -> addGoogleDns()')&&req.includes('2 -> addCloudFlareDns()')&&poster.includes('if (mode == 9) return SmartDns'));
- check('version 2.9.3/2903',read('app/build.gradle.kts').includes('versionCode = 2903'));
+ check('version 2.9.4/2904',read('app/build.gradle.kts').includes('versionCode = 2904'));
  console.log(`v293 title/dns checks: ${pass} PASS / ${fail} FAIL`);
  process.exit(fail?1:0);
 })();
