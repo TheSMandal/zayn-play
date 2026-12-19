@@ -18,7 +18,7 @@ check('worker D1 cache',worker.includes('cnc_titles'));
 check('worker rate limit',worker.includes('cnc_title_rate'));
 check('app cloud batch auth path',cloud.includes('"/cnc/titles"')&&cloud.includes('fun cncTitles'));
 check('resolver batch first direct fallback',cnc.includes('batchTitle(ott, id, priority)')&&cnc.includes('fetchTitle(ott, id, priority)'));
-check('cheap lane 32',te.includes('CHEAP_CONCURRENCY = 32')&&te.includes('cheapTitleSemaphore = Semaphore(32)'));
+check('cheap lane 8 details-primary',te.includes('CHEAP_CONCURRENCY = 8')&&te.includes('cheapTitleSemaphore = Semaphore(8)'));
 check('one direct HTTP/2 client 32',cnc.includes('Protocol.HTTP_2')&&cnc.includes('DIRECT_CONCURRENCY = 32')&&cnc.includes('maxRequestsPerHost = DIRECT_CONCURRENCY')&&!cnc.includes('systemClient')&&!cnc.includes('smartClient'));
 check('direct visible reserve',cnc.includes('directBackgroundSemaphore = Semaphore(24)')&&cnc.includes('titleFor(item: HomeItem, priority: Boolean'));
 check('batch visible-first 4 lanes',cnc.includes('if (it.priority) 0 else 1')&&cnc.includes('(1..4).map'));
