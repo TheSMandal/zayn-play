@@ -421,7 +421,7 @@ class EngineStore(context: Context) : HomeSettings {
             "dlQuality" to { v -> isPick(v, "Auto", "4K", "2K", "1080p", "720p", "480p", "360p") },
             "wifiOnly" to { v -> isBool(v) },
             "dns" to { v ->
-                isPick(v, "system", "cloudflare", "google", "quad9", "adguard", "dnswatch", "dnssb", "canadianshield")
+                isPick(v, "automatic", "system", "cloudflare", "google", "quad9", "adguard", "dnswatch", "dnssb", "canadianshield")
             },
             "profileName" to { v -> v is String && v.length <= 40 },
             "profileBg" to { v -> v is String && v.length <= 200 },
@@ -661,6 +661,9 @@ class EngineStore(context: Context) : HomeSettings {
         if (!file.isFile || file.length() <= 0L || file.length() > 2_000_000L) {
             null
         } else {
+            // Access-order LRU: a read is a use.
+            try { file.setLastModified(System.currentTimeMillis()) }
+            catch (e: Exception) { }
             file.readText(Charsets.UTF_8)
         }
     } catch (e: Exception) {
@@ -685,8 +688,11 @@ class EngineStore(context: Context) : HomeSettings {
                 ?.sortedBy { it.lastModified() } ?: return
             var total = files.sumOf { it.length() }
             var count = files.size
+            // (v2.8.9) 24 files / 4 MB evicted preloaded
+            // neighbours before the tap; bounded raise to
+            // 64 / 16 MB with access-order (read touches).
             for (old in files) {
-                if (count <= 24 && total <= 4_000_000L) break
+                if (count <= 64 && total <= 16_000_000L) break
                 if (old == file) continue
                 total -= old.length()
                 count--
