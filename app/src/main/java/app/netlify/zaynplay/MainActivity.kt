@@ -1478,6 +1478,7 @@ class MainActivity : AppCompatActivity() {
         // onResume restarts it with an immediate poll.
         stopBanPolling()
         stopUpdatePopupWatcher()
+        if (!isInPictureInPictureMode) stopSystemVolumeObserver()
         // (v1.0.14 G2) Remember whether playback was playing BEFORE
         // pausing, so onResume can surface the paused state.
         wasPlayingAtPause = ::zaynPlayer.isInitialized && zaynPlayer.isPlaying()
