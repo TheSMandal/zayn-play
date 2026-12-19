@@ -415,6 +415,11 @@ class BrowseViewModel(
             if (cncTitle.isNotBlank()) {
                 return item.copy(title = cncTitle)
             }
+            // (CNC audit) Poster+id+ott known: post.php is the
+            // heal; a failed probe retries cheaply (20 s
+            // negative) instead of paying a 25 s provider
+            // load() per card that starved the whole queue.
+            if (CncTitleResolver.isCheapTitleCard(item)) return item
         }
         // (poster-regression fix) Bounded heal calls (Home
         // twin): first 25 s, apiName retry 10 s.
@@ -1688,6 +1693,13 @@ class BrowseViewModel(
      * genuinely supplies no name stays blank ("Untitled" is then
      * honest) — never invented.
      */
+    /** (CNC audit) Actually-visible Browse cards promote to
+     * the queue front on scroll, like Home rails. */
+    fun prioritizeVisibleTitles(items: List<HomeItem>) {
+        if (items.isEmpty()) return
+        titleEnricher.promoteVisible(items)
+    }
+
     private fun scheduleTitleEnrichment(candidates: List<HomeItem>) {
         // Enqueue re-read trigger (stale >30 s): pull in heals the
         // other VM wrote before probing blanks. Async — fetchHeal
