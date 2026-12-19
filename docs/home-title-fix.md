@@ -73,8 +73,17 @@ versionCode 2807, same signing cert
 - instant-loading checks 16 PASS / 0 FAIL
 - regression gate 97 PASS / 2 FAIL — the two intentional TEST
   pins (version-name-2.8.7, player-ZaynPlayer-baseline-hash)
-- CI / APK sizes / SHA-256: see delivery message + report copy
-  in your_files (filled after CI verification).
+- CI 50517876765 success (first dispatch 50517489062 failed
+  compile: suspension point in critical section, fixed),
+  artifact 17321184635, branch tip 12a874a18307.
+- Universal 52,262,620 B SHA-256
+  62151f59c15216ba093cdf5d6fea8514f7c815833a50173f83a2584ad20e9911
+- arm64-v8a 27,829,806 B SHA-256
+  0c40b8873a86b26e5038284ebe34bd87c43c0b52aea1aeebad17ef0f35b310d9
+- armeabi-v7a 26,580,478 B / x86 28,932,882 B /
+  x86_64 29,192,102 B; all five package
+  app.netlify.zaynplay, 2807, minSdk 26, targetSdk 34,
+  same cert, permissions unchanged.
 - Phone proof PENDING for every item below. BLOCKED in VM:
   on-device title timing, verify-dialog tap, theme flip.
 
