@@ -651,7 +651,7 @@ object RepositoryManager {
      * read timeout would have let it through; the live repo's
      * plugins.json is 9,953 B (~6 s at the screenshot's 1.7 KB/s),
      * so it is unaffected. */
-    private suspend fun fetchText(url: String): String {
+    private suspend fun fetchText(url: String, forceNetwork: Boolean = false): String {
         // (security/play-protect-audit) A repo manifest decides which
         // plugin code this app downloads and runs, so it must arrive
         // over HTTPS. A plain-http repo URL is refused, not fetched:
@@ -662,7 +662,21 @@ object RepositoryManager {
             throw RepoLoadException(RepoLoadError.NETWORK)
         }
         val response = try {
-            app.get(fetchUrl, cacheTime = 15, cacheUnit = TimeUnit.MINUTES, timeout = 30)
+            if (forceNetwork) {
+                // (plugin-auto round) A forced manifest refresh
+                // (manual / auto plugin-update check) must bypass
+                // the HTTP cache too, not only the 15-min repo
+                // cache: a just-published plugin update was
+                // invisible until the cached manifest aged out.
+                app.custom(
+                    "GET",
+                    fetchUrl,
+                    timeout = 30,
+                    cacheControlOverride = okhttp3.CacheControl.FORCE_NETWORK,
+                )
+            } else {
+                app.get(fetchUrl, cacheTime = 15, cacheUnit = TimeUnit.MINUTES, timeout = 30)
+            }
         } catch (e: java.io.IOException) {
             throw RepoLoadException(RepoLoadError.NETWORK, cause = e)
         }
@@ -688,7 +702,7 @@ object RepositoryManager {
 
     private suspend fun fetchRepository(url: String, forceRefresh: Boolean): Repository {
         if (!forceRefresh) cachedRepo(url)?.let { return it.repo }
-        val text = fetchText(url)
+        val text = fetchText(url, forceNetwork = forceRefresh)
         // kotlinx first (fields now have defaults, v0.2.1-d), Jackson fallback.
         val repo = try {
             AppUtils.parseJson<Repository>(text)
@@ -707,8 +721,11 @@ object RepositoryManager {
         return repo
     }
 
-    private suspend fun parsePlugins(pluginUrls: String): List<SitePlugin> {
-        val text = fetchText(pluginUrls)
+    private suspend fun parsePlugins(
+        pluginUrls: String,
+        forceNetwork: Boolean = false,
+    ): List<SitePlugin> {
+        val text = fetchText(pluginUrls, forceNetwork)
         // (v0.2.1-c) Decode element-by-element: one bad plugin entry used
         // to throw and emptyList() the WHOLE repo. Bad entries are skipped,
         // good ones kept. A non-empty list with zero decodable entries is a
@@ -814,7 +831,7 @@ object RepositoryManager {
             // updated — a deleted repo is never resurrected here.
             syncStoredRepoMetadata(repositoryData.url, repo)
             val list = repo.pluginLists.amap { url ->
-                parsePlugins(url).map {
+                parsePlugins(url, forceNetwork = forceRefresh).map {
                     PluginWrapper(repo, repositoryData, it)
                 }
             }.flatten()
