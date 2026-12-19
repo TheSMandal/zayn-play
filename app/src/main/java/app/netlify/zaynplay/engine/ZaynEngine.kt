@@ -2376,7 +2376,7 @@ class ZaynEngine(
                 // and work past the JS rejection is wasted. Both are
                 // cancellable, so the kill is clean (JS timeout cancels
                 // the native job). Decision recorded: bound, not accept.
-                "homeFeed" -> withTimeout(150_000) {
+                "homeFeed" -> withTimeout(60_000) {
                     homeFeed(
                         params.str("repoId", "").takeIf { it.isNotBlank() },
                         params.str("providerName", ""),
@@ -2384,7 +2384,7 @@ class ZaynEngine(
                     )
                 }
                 // (v1.0.14 P7 F5) Per-section feed: one section per call.
-                "homeFeedSection" -> withTimeout(150_000) {
+                "homeFeedSection" -> withTimeout(45_000) {
                     homeFeedSection(
                         params.str("repoId", "").takeIf { it.isNotBlank() },
                         params.str("providerName", ""),
@@ -2406,7 +2406,7 @@ class ZaynEngine(
                     params.optInt("page", 1),
                     params.str("repoId", "").takeIf { it.isNotBlank() },
                 ) }
-                "details" -> withTimeout(150_000) { details(
+                "details" -> withTimeout(45_000) { details(
                     params.str("url", ""),
                     params.str("providerName", ""),
                     params.str("repoId", "").takeIf { it.isNotBlank() },
