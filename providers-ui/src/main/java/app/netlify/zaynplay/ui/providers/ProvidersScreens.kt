@@ -241,15 +241,15 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 pal,
                 if (state.refreshChecking) ProvidersStrings.refreshing(bn)
                 else ProvidersStrings.refresh(bn),
-                enabled = !state.refreshChecking && !state.updateChecking && state.repos.isNotEmpty(),
+                enabled = !state.refreshChecking && state.repos.isNotEmpty(),
                 modifier = Modifier.weight(1f),
-                tileColors = ZaynTiles.update,
+                tileColors = ZaynTiles.providers,
             ) { vm.runRepoRefresh() }
             ProvidersPrimaryButton(
                 pal,
                 if (state.updateChecking) ProvidersStrings.updating(bn)
                 else ProvidersStrings.update(bn),
-                enabled = !state.updateChecking && !state.refreshChecking && state.repos.isNotEmpty(),
+                enabled = !state.updateChecking && state.repos.isNotEmpty(),
                 modifier = Modifier.weight(1f),
                 tileColors = ZaynTiles.update,
             ) { vm.runPluginUpdateCheck() }
@@ -264,6 +264,15 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 vm.navigateTo(ProvidersDestination.TestAll)
                 vm.runTestAll()
             }
+        }
+        // (v2.9.6) Separate Refresh / Update progress+result.
+        state.refreshStatus?.let { msg ->
+            Text(msg, color = pal.muted, fontSize = 12.5.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp))
+        }
+        state.updateStatus?.let { msg ->
+            Text(msg, color = pal.muted, fontSize = 12.5.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp))
         }
         if (state.catalogLoading && state.repos.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -584,18 +593,30 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         pal,
                         if (state.refreshChecking) ProvidersStrings.refreshing(bn)
                         else ProvidersStrings.refresh(bn),
-                        enabled = !state.refreshChecking && !state.updateChecking,
+                        enabled = !state.refreshChecking,
                         modifier = Modifier.weight(1f),
-                        tileColors = ZaynTiles.update,
+                        tileColors = ZaynTiles.providers,
                     ) { vm.runRepoRefresh() }
                     ProvidersPrimaryButton(
                         pal,
                         if (state.updateChecking) ProvidersStrings.updating(bn)
                         else ProvidersStrings.update(bn),
-                        enabled = !state.updateChecking && !state.refreshChecking,
+                        enabled = !state.updateChecking,
                         modifier = Modifier.weight(1f),
                         tileColors = ZaynTiles.update,
                     ) { vm.runPluginUpdateCheck() }
+                }
+            }
+            item(key = "refresh-update-status") {
+                Column {
+                    state.refreshStatus?.let { msg ->
+                        Text(msg, color = pal.muted, fontSize = 12.5.sp,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp))
+                    }
+                    state.updateStatus?.let { msg ->
+                        Text(msg, color = pal.muted, fontSize = 12.5.sp,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp))
+                    }
                 }
             }
             // All providers ON / OFF — whole repo, any filter.
