@@ -929,7 +929,8 @@ class ProvidersViewModel(
             try {
                 val data = callData(
                     "providerSetOn",
-                    JSONObject().put("repoId", repoId).put("providerName", providerName).put("on", nowOn),
+                    JSONObject().put("repoId", repoId).put("providerName", providerName)
+                        .put("on", nowOn).put("foreground", true),
                 )
                 val ddOn = data.optBoolean("on", nowOn)
                 val ddAutoOff = data.optBoolean("autoOff", false)
