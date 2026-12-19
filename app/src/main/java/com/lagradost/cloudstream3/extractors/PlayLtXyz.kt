@@ -49,7 +49,7 @@ open class PlayLtXyz : ExtractorApi() {
             val data = app.post(postUrl, headers = ajaxHead, data = ajaxData)
             if (data.isSuccessful) {
                 val itemStr = data.text
-                Log.i(this.name, "Result => (data) $itemStr")
+                // (engineering audit) response contains stream link; not logged
                 tryParseJson<ResponseData>(itemStr)?.let { item ->
                     val linkUrl = item.data ?: ""
                     if (linkUrl.isNotBlank()) {
