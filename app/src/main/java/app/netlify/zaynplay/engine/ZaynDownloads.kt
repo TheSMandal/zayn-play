@@ -1175,7 +1175,12 @@ class ZaynDownloads(
                 val rangeStart = response.header("Content-Range")
                     ?.substringAfter("bytes ", "")?.substringBefore("-")
                     ?.trim()?.toLongOrNull()
-                if (rangeStart != null && rangeStart != downloaded) {
+                // (final-opt) A 206 without a parseable Content-Range
+                // start is not proof the body begins at the resume
+                // offset: appending it could splice two different
+                // byte ranges into one corrupt file. Restart from
+                // zero once, exactly like a mismatched start.
+                if (rangeStart != downloaded) {
                     response.close()
                     if (attempt >= 2) throw IllegalStateException("bad Content-Range")
                     outFile.delete()
@@ -1659,6 +1664,21 @@ class ZaynDownloads(
         trackCall(id, call)
         call.execute().use { resp ->
             if (!resp.isSuccessful && resp.code != 206) throw IllegalStateException("HTTP ${resp.code}")
+            // (final-opt) The .part below is always written from
+            // scratch, so a 206 body is only a complete segment when
+            // its Content-Range starts at 0. A suffix 206 (server
+            // honouring a Range this path did not ask to resume
+            // from, or a lying range) used to be renamed into place
+            // as a truncated "complete" segment. Reject it as a
+            // retryable I/O failure instead.
+            if (resp.code == 206) {
+                val rangeStart = resp.header("Content-Range")
+                    ?.substringAfter("bytes ", "")?.substringBefore("-")
+                    ?.trim()?.toLongOrNull()
+                if (rangeStart != 0L) {
+                    throw IOException("segment bad Content-Range start=$rangeStart")
+                }
+            }
             val body = resp.body ?: throw IllegalStateException("empty body")
             // (v2.1.43 audit) Expected body size when the server
             // declares one; verified below before the rename.
@@ -1679,6 +1699,18 @@ class ZaynDownloads(
                         if (n < 0) break
                         fos.write(buf, 0, n)
                         written += n
+                        // (final-opt) Abort during the stream, not
+                        // after it, when the body outgrows its
+                        // declared length: an endless/wrong body
+                        // could fill storage before the post-loop
+                        // length check ever ran.
+                        if (expectedBytes != null && expectedBytes >= 0 &&
+                            written > expectedBytes
+                        ) {
+                            throw IOException(
+                                "segment length mismatch (got $written, expected $expectedBytes)",
+                            )
+                        }
                         onBytes?.invoke(written)
                     }
                 }
