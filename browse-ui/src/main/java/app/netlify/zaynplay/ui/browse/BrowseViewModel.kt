@@ -185,7 +185,7 @@ class BrowseViewModel(
         private const val TITLES_MAX = 1600
         // (v2.1.30) 2000: whole-feed enrichment heals 100+ cards per
         // provider; 500 evicted heals back to "Untitled" on revisit.
-        private const val HEALED_MAX = 2000
+        private const val HEALED_MAX = 10000
         // (v2.1.23 Fix 14) "all" removed — only the three real lists.
         private val LIB_FILTERS = listOf("watching", "plantowatch", "completed")
         // (v2.1.42 filter-speed) Precompiled once: provenYear used
@@ -344,8 +344,24 @@ class BrowseViewModel(
                 saveHealed(healedItem.copy(providerName = healedItem.apiName))
             }
             applyTitleToState(healedItem)
+            TitleEnricher.publishHealed(healedItem)
         },
     )
+
+    init {
+        // (v2.9.4) Cross-ViewModel heal bus: a heal proven
+        // on the other surface (incl. Details open+back)
+        // repaints every duplicate here at once.
+        TitleEnricher.addHealListener { healedItem ->
+            saveHealed(healedItem)
+            if (healedItem.apiName.isNotBlank() &&
+                healedItem.apiName != healedItem.providerName
+            ) {
+                saveHealed(healedItem.copy(providerName = healedItem.apiName))
+            }
+            applyTitleToState(healedItem)
+        }
+    }
 
     /** Real title from a `details` reply: title first, then the
      * alternate-name fields the engine now carries. */
@@ -407,42 +423,33 @@ class BrowseViewModel(
      * under apiName before giving the queue a blank to retry.
      */
     private suspend fun fetchDetailsHeal(item: HomeItem, priority: Boolean = false): HomeItem {
-        // (v2.8.9) CNC inners: real title from the plugin's own
-        // backend first (~0.5 s, post.php) instead of a full
-        // provider load() per blank card. Non-CNC cards return
-        // "" instantly and take the exact old path.
-        // (v2.9.3 owner rule) CNC blank title: the exact
-        // Details-page provider load() below is PRIMARY.
-        // Worker/direct post.php is only a later accelerator
-        // if that load returns blank; the queue then retries
-        // Details again until a real title lands.
+        // (v2.9.4) CNC blank title, fastest reliable order:
+        // worker-batch/direct race first (live-measured
+        // ~1.5-3 s for a whole first screen at 32-wide
+        // multiplex; Details load() per card at 8-wide was
+        // the v2.9.3 bottleneck — Top Movies 0/3 on the
+        // owner's phone). The exact Details-page provider
+        // load() remains the fallback when the race returns
+        // blank, and the queue retries until a real title
+        // lands. Non-CNC cards take the exact old path.
         val isCncBlank = item.title.isBlank() &&
             CncTitleResolver.isCheapTitleCard(item)
-        // (poster-regression fix) Bounded heal calls (Home
-        // twin): first 25 s, apiName retry 10 s.
-        val first = TitleEnricher.detailsFallbackSemaphore.withPermit {
+        if (isCncBlank) {
+            val raced = withTimeoutOrNull(12_000L) {
+                CncTitleResolver.titleFor(item, priority)
+            } ?: ""
+            if (raced.isNotBlank()) return item.copy(title = raced)
+        }
+        val first = TitleEnricher.withDetailsPermit(priority) {
             withTimeoutOrNull(25_000L) { detailsHealFor(item, item.providerName) }
         } ?: item
         val merged = mergeHeal(item, first)
         if (merged.title.isNotBlank() && merged.poster.isNotBlank()) return merged
         if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
-            val second = TitleEnricher.detailsFallbackSemaphore.withPermit {
+            val second = TitleEnricher.withDetailsPermit(priority) {
                 withTimeoutOrNull(10_000L) { detailsHealFor(item, item.apiName) }
             } ?: item
-            val merged2 = mergeHeal(merged, second)
-            if (merged2.title.isNotBlank() || !isCncBlank) return merged2
-            val cncTitle = withTimeoutOrNull(12_000L) {
-                CncTitleResolver.titleFor(item, priority)
-            } ?: ""
-            return if (cncTitle.isNotBlank()) {
-                merged2.copy(title = cncTitle)
-            } else merged2
-        }
-        if (merged.title.isBlank() && isCncBlank) {
-            val cncTitle = withTimeoutOrNull(12_000L) {
-                CncTitleResolver.titleFor(item, priority)
-            } ?: ""
-            if (cncTitle.isNotBlank()) return merged.copy(title = cncTitle)
+            return mergeHeal(merged, second)
         }
         return merged
     }
@@ -578,6 +585,13 @@ class BrowseViewModel(
                                     applyHealed(item), data,
                                 )
                                 cacheDetails(item.id, parsed)
+                                // (v2.9.4) Prefetch-proven title
+                                // heals the originating card too.
+                                if (parsed.item.title.isNotBlank()) {
+                                    saveHealed(parsed.item, parsed.syn)
+                                    applyTitleToState(parsed.item)
+                                    TitleEnricher.publishHealed(parsed.item)
+                                }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -3382,6 +3396,23 @@ class BrowseViewModel(
                 detailsCache[item.id] = cached
                 detailsCacheAt[cachedRaw.item.id]?.let { detailsCacheAt[item.id] = it }
             }
+            // (v2.9.4) Cached Details title must still heal
+            // the originating card + duplicates; the old
+            // early return never published it, so Back
+            // showed the blank card forever.
+            if (cached.item.title.isNotBlank()) {
+                saveHealed(cached.item, cached.syn)
+                if (cached.item.apiName.isNotBlank() &&
+                    cached.item.apiName != cached.item.providerName
+                ) {
+                    saveHealed(
+                        cached.item.copy(providerName = cached.item.apiName),
+                        cached.syn,
+                    )
+                }
+                applyTitleToState(cached.item)
+                TitleEnricher.publishHealed(cached.item)
+            }
             _uiState.update { it.copy(details = cached, detailsLoading = false) }
             viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
             prefetchTopicSearches(cached)
@@ -3445,9 +3476,7 @@ class BrowseViewModel(
                 // to the healed store + painted on every card
                 // surface, so the feed card never stays blank
                 // after the user has seen its name here.
-                if (parsed.item.title.isNotBlank() &&
-                    (healedItem.title.isBlank() || healedItem.poster.isBlank())
-                ) {
+                if (parsed.item.title.isNotBlank()) {
                     saveHealed(parsed.item, parsed.syn)
                     if (parsed.item.apiName.isNotBlank() &&
                         parsed.item.apiName != parsed.item.providerName
@@ -3458,6 +3487,7 @@ class BrowseViewModel(
                         )
                     }
                     applyTitleToState(parsed.item)
+                    TitleEnricher.publishHealed(parsed.item)
                 }
                 _uiState.update { it.copy(details = parsed, detailsLoading = false) }
                 armWarmLinkPrefetch(parsed)
