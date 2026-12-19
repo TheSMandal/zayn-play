@@ -170,6 +170,9 @@ data class ProviderTestResult(
     val error: String?,
     val detail: String?,
     val down: Boolean,
+    // (v2.8.9) Honest verdict + stage from the engine.
+    val verdict: String = "",
+    val stage: String = "",
 ) {
     /** Pass = video == true OR error == 'plugin_only' (v31RunTestAll / per-provider Test). */
     val passed: Boolean get() = video || error == "plugin_only"
