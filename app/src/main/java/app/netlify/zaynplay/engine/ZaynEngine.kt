@@ -799,6 +799,17 @@ class ZaynEngine(
     )
     private val providerLoadStates = ConcurrentHashMap<String, ProviderLoadInfo>()
     private val providerLoadJobs = ConcurrentHashMap<String, Job>()
+    // (phase3 fresh-account) Cap concurrent provider download+dex
+    // loads at 4, the same bound boot plugin load already uses
+    // (MainActivity bootSem: unbounded load saturated cold start).
+    // A fresh account / All-Providers-ON started up to 16 jobs at
+    // once (restoreProviderPlugins + sequential providerSetOn calls
+    // each launching a background job): 16 .cs3 downloads and dex
+    // loads competing with the first feed/details/posters for CPU,
+    // network and IO threads, so everything felt delayed. Jobs
+    // queue in launch order; restore launches the selected
+    // provider first (below), so the first feed is never last.
+    private val providerLoadGate = Semaphore(4)
     private val providerLoadSeq = AtomicLong(0)
     // Per-key generation: every toggle bumps it; a background task
     // (load job, unload job) acts only while its generation is current.
@@ -4454,10 +4465,17 @@ class ZaynEngine(
         providerLoadStates[key] = info
         val job = bridgeScope.launch {
             try {
-                // (repo fix §3) The job's own budget: a pathological load
-                // fails honestly instead of running past the UI's patience.
-                withTimeout(100_000) {
-                    runProviderLoad(repo, repoId, providerName, key, gen, writtenKeys, info)
+                // (phase3) Queue for a load permit BEFORE the job
+                // budget starts: time spent queued behind other
+                // providers is not this provider's load time, and
+                // must not eat its 100 s budget. A superseding
+                // toggle cancels the wait like any other phase.
+                providerLoadGate.withPermit {
+                    // (repo fix §3) The job's own budget: a pathological load
+                    // fails honestly instead of running past the UI's patience.
+                    withTimeout(100_000) {
+                        runProviderLoad(repo, repoId, providerName, key, gen, writtenKeys, info)
+                    }
                 }
             } catch (e: TimeoutCancellationException) {
                 failProviderLoad(key, gen, writtenKeys, info, "timeout", "Load timed out")
@@ -11297,7 +11315,16 @@ class ZaynEngine(
                     startProviderUnloadJob(repo, rid, name, key, gen)
                 }
                 val started = mutableSetOf<String>()
-                for ((rid, name) in store.providerOnPairs()) {
+                // (phase3 fresh-account) Selected provider first,
+                // like boot load order: with the 4-permit load gate
+                // above, launch order decides who downloads first,
+                // and the first Home feed needs the selected one.
+                val selectedKey = store.getSettingString("savedProvider", "")
+                val onPairs = store.providerOnPairs()
+                    .sortedBy { (rid, name) ->
+                        if ("$rid|$name" == selectedKey) 0 else 1
+                    }
+                for ((rid, name) in onPairs) {
                     val repo = findRepo(rid) ?: continue
                     if (store.isProviderAutoOff(rid, name)) continue
                     if (resolveApi(name, null, rid) != null) continue
