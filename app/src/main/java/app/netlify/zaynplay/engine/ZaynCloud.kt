@@ -15,6 +15,7 @@ import com.lagradost.cloudstream3.network.addDnsSbDns
 import com.lagradost.cloudstream3.network.addGoogleDns
 import com.lagradost.cloudstream3.network.addQuad9Dns
 import org.json.JSONObject
+import app.netlify.zaynplay.ui.home.SmartDns
 
 /**
  * (v2.1.7) Zayn Play cloud — OTP auth + sync against the Cloudflare
@@ -61,6 +62,13 @@ class ZaynCloud(
             .retryOnConnectionFailure(true)
             .apply {
                 when (mode) {
+                    // (DNS audit) Automatic was unwired here:
+                    // mode 9 fell to system-only. Smart DNS
+                    // per-host, same as provider traffic.
+                    9 -> {
+                        EngineApp.appContext?.let { SmartDns.init(it) }
+                        dns(SmartDns)
+                    }
                     1 -> addGoogleDns()
                     2 -> addCloudFlareDns()
                     4 -> addAdGuardDns()
@@ -256,6 +264,19 @@ class ZaynCloud(
             if (method == "GET" && path == "/sync" && etag.isNotBlank()) {
                 reqBuilder.addHeader("If-None-Match", etag)
             }
+            // (v2.9.0 F1) Push precondition: the ETag of the
+            // snapshot this device pulled before pushing. The
+            // server answers 412 when another device pushed in
+            // between, instead of silently overwriting it.
+            val ifMatch = params.str("ifMatch", "")
+            if (method == "POST" && path == "/sync" && ifMatch.isNotBlank()) {
+                reqBuilder.addHeader("If-Match", ifMatch)
+            }
+            if (method == "POST" && path == "/sync" &&
+                params.optBoolean("ifNoneMatchStar", false)
+            ) {
+                reqBuilder.addHeader("If-None-Match", "*")
+            }
             if (method == "GET") {
                 reqBuilder.get()
             } else {
@@ -266,6 +287,7 @@ class ZaynCloud(
             executeWithDnsFallback(reqBuilder.build()).use { resp ->
                 val status = resp.code
                 // (v2.1.29 E-35) Bounded body (2 MB).
+                var truncated = false
                 val raw = resp.body?.let { b ->
                     val src = b.source()
                     val buf = okio.Buffer()
@@ -274,11 +296,18 @@ class ZaynCloud(
                         val n = src.read(buf, 64 * 1024)
                         if (n == -1L) break
                         total += n
-                        if (total > 2L * 1024 * 1024) break
+                        if (total > 2L * 1024 * 1024) {
+                            // (v2.9.0 F17) Never hand a silently
+                            // truncated snapshot to the importer:
+                            // flag it so the caller fails honestly.
+                            truncated = true
+                            break
+                        }
                     }
                     buf.readUtf8()
                 } ?: ""
                 val out = JSONObject().put("status", status).put("text", raw)
+                if (truncated) out.put("truncated", true)
                 resp.header("ETag")?.let { out.put("etag", it) }
                 val parsed = try {
                     JSONObject(raw)
