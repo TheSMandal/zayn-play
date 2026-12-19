@@ -972,11 +972,17 @@ class MainActivity : AppCompatActivity() {
             // restore landing while it is open must repaint ON/OFF
             // from the merged rows, not the pre-restore catalog.
             runOnUiThread {
-                // (v2.2.0) Restore can replace the active bundle:
-                // full profile invalidation, not just Home.
-                homeViewModel?.onProfileSwitched()
-                browseViewModel?.onProfileSwitched()
-                providersViewModel?.onProfileSwitched()
+                // (v2.9.6) Restore/sync can replace account data,
+                // but it is NOT a profile switch and must never
+                // move the user: onProfileSwitched() resets the
+                // Browse stack to Search, so a changed snapshot
+                // arriving on the once-a-minute quiet pull yanked
+                // Details/List/Library scrolling straight to
+                // Search. Refresh data in place on every surface;
+                // navigation stacks stay exactly as they are.
+                homeViewModel?.onReturnedToHome()
+                browseViewModel?.onAccountStateRestored()
+                providersViewModel?.refreshFromStore()
                 savedProviderMemory = null
                 readSavedProvider(allowOverride = false)
             }
