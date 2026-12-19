@@ -114,8 +114,25 @@ object ProvidersStrings {
         "Plugins update on their own when a repo is opened",
         bn,
     )
-    fun update(bn: Boolean) = tr("আপডেট", "Update", bn)
-    fun updating(bn: Boolean) = tr("আপডেট হচ্ছে…", "Updating…", bn)
+    fun update(bn: Boolean) = tr("রিফ্রেশ", "Refresh", bn)
+    fun updating(bn: Boolean) = tr("রিফ্রেশ হচ্ছে…", "Refreshing…", bn)
+    fun repoRefreshDone(bn: Boolean, updated: Int, removed: Int, failed: Int): String {
+        val parts = mutableListOf<String>()
+        if (bn) {
+            parts.add("রিফ্রেশ শেষ ✓")
+            if (updated > 0) parts.add("${bnNum(updated)}টি আপডেট")
+            if (removed > 0) parts.add("${bnNum(removed)}টি সরানো প্রোভাইডার বাদ")
+            if (failed > 0) parts.add("${bnNum(failed)}টি হয়নি — আবার চেষ্টা করুন")
+            if (updated == 0 && removed == 0 && failed == 0) parts.add("সব হালনাগাদ আছে")
+        } else {
+            parts.add("Refresh done ✓")
+            if (updated > 0) parts.add("$updated updated")
+            if (removed > 0) parts.add("$removed removed provider(s) cleared")
+            if (failed > 0) parts.add("$failed failed — try again")
+            if (updated == 0 && removed == 0 && failed == 0) parts.add("everything up to date")
+        }
+        return parts.joinToString(" · ")
+    }
     fun pluginUpdateDone(bn: Boolean, n: Int) = if (bn) {
         "আপডেট শেষ — ${bnNum(n)}টি রিপো/প্লাগিন্স আপডেট হয়েছে ✓"
     } else {
