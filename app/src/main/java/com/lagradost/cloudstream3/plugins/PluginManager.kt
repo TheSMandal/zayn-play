@@ -4,20 +4,13 @@ import app.netlify.zaynplay.engine.ZaynLogRedactor
 
 import android.Manifest
 import android.app.Activity
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.content.res.AssetManager
 import android.content.res.Resources
 import android.os.Build
 import android.os.Environment
 import android.util.Log
 import androidx.annotation.WorkerThread
-import androidx.core.app.ActivityCompat
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.APIHolder.removePluginMapping
@@ -75,10 +68,6 @@ import java.util.zip.ZipFile
 // Different keys for local and not since local can be removed at any time without app knowing, hence the local are getting rebuilt on every app start
 const val PLUGINS_KEY = "PLUGINS_KEY"
 const val PLUGINS_KEY_LOCAL = "PLUGINS_KEY_LOCAL"
-
-const val EXTENSIONS_CHANNEL_ID = "app.netlify.zaynplay.extensions"
-const val EXTENSIONS_CHANNEL_NAME = "Extensions"
-const val EXTENSIONS_CHANNEL_DESCRIPT = "Extension notification channel"
 
 // Data class for internal storage
 @Serializable
@@ -270,7 +259,6 @@ object PluginManager {
 
     const val TAG = "PluginManager"
 
-    private var hasCreatedNotChanel = false
 
     /**
      * Store data about the plugin for fetching later
@@ -1586,77 +1574,4 @@ object PluginManager {
         }
     }
 
-    /**
-     * DO NOT USE THIS IN A PLUGIN! It may case an infinite recursive loop lagging or crashing everyone's devices.
-     * If you use it from a plugin, do not expect a stable jvmName, SO DO NOT USE IT!
-     */
-    @Suppress("FunctionName")
-    @InternalAPI
-    @Throws
-    private fun Context.createNotificationChannel() {
-        hasCreatedNotChanel = true
-        // Create the NotificationChannel, but only on API 26+ because
-        // the NotificationChannel class is new and not in the support library
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val name = EXTENSIONS_CHANNEL_NAME
-            val descriptionText =
-                EXTENSIONS_CHANNEL_DESCRIPT
-            val importance = NotificationManager.IMPORTANCE_LOW
-            val channel = NotificationChannel(EXTENSIONS_CHANNEL_ID, name, importance).apply {
-                description = descriptionText
-            }
-            // Register the channel with the system
-            val notificationManager: NotificationManager =
-                this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.createNotificationChannel(channel)
-        }
-    }
-
-    private fun createNotification(
-        context: Context,
-        uitext: UiText,
-        extensions: List<String>
-    ): Notification? {
-        try {
-
-            if (extensions.isEmpty()) return null
-
-            val content = extensions.joinToString(", ")
-//        main { // DON'T WANT TO SLOW IT DOWN
-            val builder = NotificationCompat.Builder(context, EXTENSIONS_CHANNEL_ID)
-                .setAutoCancel(false)
-                .setColorized(true)
-                .setOnlyAlertOnce(true)
-                .setSilent(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setColor(0xFFE20914.toInt())
-                .setContentTitle(uitext.asString(context))
-                //.setContentTitle(context.getString(title, extensionNames.size))
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setStyle(
-                    NotificationCompat.BigTextStyle()
-                        .bigText(content)
-                )
-                .setContentText(content)
-
-            if (!hasCreatedNotChanel) {
-                context.createNotificationChannel()
-            }
-
-            val notification = builder.build()
-            // notificationId is a unique int for each notification that you must define
-            if (ActivityCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-            ) {
-                NotificationManagerCompat.from(context)
-                    .notify((System.currentTimeMillis() / 1000).toInt(), notification)
-            }
-            return notification
-        } catch (e: Exception) {
-            logError(e)
-            return null
-        }
-    }
 }
