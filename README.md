@@ -113,6 +113,8 @@ official website, and check the hash matches the release notes.
   idle time, so switching providers paints names at once.
 - Providers again shows separate Refresh and Update
   buttons next to Test all repos.
+- Back from the player now returns to the exact page
+  playback started from.
 - Stability and bug fixes throughout.
 
 ## What's new in v2.9.4
