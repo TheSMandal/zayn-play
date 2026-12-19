@@ -96,7 +96,9 @@ check('F19 credential cache guard', req.includes('credentialCacheGuard'));
 
 // CNC
 check('CNC app dns client', cnc.includes('appDnsClient') && cnc.includes('PosterLoader.dnsForMode'));
-check('CNC fallback chain', cnc.includes('"system" to clientFor(Dns.SYSTEM)') && cnc.includes('"smart" to clientFor(SmartDns)'));
+// (v2.9.1 speed) Fallback chain kept, clients cached +
+// duplicate legs deduped (see speed-checks.js).
+check('CNC fallback chain', cnc.includes('"system" to systemClient') && cnc.includes('"smart" to smartClient') && cnc.includes('if (mode != 0)') && cnc.includes('if (mode != 9)'));
 check('CNC negative 20s', cnc.includes('NEGATIVE_MS = 20_000L'));
 check('CNC cheap lane 10', te.includes('cheapTitleSemaphore = Semaphore(10)'));
 check('CNC cheap failure falls to Details load', !hvm.includes('isCheapTitleCard(item)) return item') && !bvm.includes('isCheapTitleCard(item)) return item'));
