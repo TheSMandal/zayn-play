@@ -4,4 +4,9 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="zayn_accounts_enc.xml" />
     <exclude domain="sharedpref" path="rebuild_preference.xml" />
+    <!-- (engineering audit) Settings DataStore holds profile PIN hashes/photos/search; Room DB holds library/history. Cloud sync already covers restore. -->
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="database" path="zayn.db" />
+    <exclude domain="database" path="zayn.db-wal" />
+    <exclude domain="database" path="zayn.db-shm" />
 </full-backup-content>
