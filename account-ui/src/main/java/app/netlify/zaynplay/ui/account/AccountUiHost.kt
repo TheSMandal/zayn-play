@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.ZaynDirection
+
 import android.widget.Toast
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedContent
@@ -35,7 +37,7 @@ import androidx.compose.ui.unit.dp
  */
 object AccountUiHost {
     fun attach(composeView: ComposeView, viewModel: AccountViewModel) {
-        composeView.setContent { AccountScreen(viewModel) }
+        composeView.setContent { ZaynDirection { AccountScreen(viewModel) } }
     }
 }
 
