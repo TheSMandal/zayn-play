@@ -11,6 +11,10 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.lagradost.cloudstream3.app
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.concurrent.TimeUnit
+import okhttp3.Request
 import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
@@ -388,6 +392,12 @@ class ZaynUpdater(
         try {
             val zipFile = File(context.cacheDir, "ZaynPlay.zip")
             if (zipFile.exists()) zipFile.delete()
+            // (phase2) Identity-bound .part + sidecar survive for
+            // resume; a sidecar-less partial is garbage.
+            if (!File(context.cacheDir, "ZaynPlay.update.json").exists()) {
+                File(context.cacheDir, "ZaynPlay.apk.part").delete()
+                File(context.cacheDir, "ZaynPlay.zip.part").delete()
+            }
             val apkFile = File(context.cacheDir, "ZaynPlay.apk")
             if (!apkFile.exists()) return
             val info = readApkInfo(apkFile)
@@ -822,81 +832,70 @@ class ZaynUpdater(
         // try so the CancellationException path below can delete the
         // partial download.
         val file = if (isZip) zipFile else apkFile
+        // (phase2) Interrupted-download resume: bytes land in
+        // <final>.part bound to this exact update identity by a
+        // sidecar; installer only ever sees the renamed, verified
+        // final file. Cancel/IO failure/process death keep the
+        // partial; identity mismatch discards it, never appends.
+        val partFile = File(context.cacheDir, file.name + ".part")
+        val sidecar = File(context.cacheDir, "ZaynPlay.update.json")
         return try {
-            // Delete stale update files first (a verified APK was already
-            // returned above, so anything left here is stale or unverified).
-            context.cacheDir.listFiles()
-                ?.filter { it.name.startsWith("ZaynPlay") && (it.extension == "apk" || it.extension == "zip") }
-                ?.forEach { it.delete() }
-            // (v2.1.28) Progress visible from the first moment, not
-            // only after the first 500 ms chunk report.
+            val identity = JSONObject().put("url", url).put("expSize", expSize)
+                .put("expSha", expSha ?: "").put("expApkSha", expApkSha ?: "")
+                .put("expVc", expVc).put("isZip", isZip)
+            val saved = try { JSONObject(sidecar.readText()) } catch (e: Exception) { null }
+            val identityMatches = saved != null &&
+                listOf("url", "expSize", "expSha", "expApkSha", "expVc", "isZip")
+                    .all { saved.opt(it).toString() == identity.opt(it).toString() }
+            var etag: String? = null
+            var lastMod: String? = null
+            if (!identityMatches) {
+                partFile.delete(); sidecar.delete()
+                // Stale final from a different update must not stay
+                // installable while this one downloads.
+                apkFile.delete()
+            } else {
+                etag = saved!!.optString("etag").ifBlank { null }
+                lastMod = saved.optString("lastModified").ifBlank { null }
+            }
+            zipFile.delete()
+            apkFile.delete()
             downloadActive = true
-            lastDownloadedBytes = 0
+            lastDownloadedBytes = if (partFile.exists()) partFile.length() else 0L
             lastTotalBytes = expSize
-            val resp = app.get(url)
-            try {
-            val body = resp.body
-            if (!resp.isSuccessful || body == null) {
-                return JSONObject().put("started", false).put("error", "download_failed")
+            try { onProgress(lastDownloadedBytes, expSize) } catch (e: Exception) { }
+            downloadResumable(url, partFile, expSize, etag, lastMod) { e, lm ->
+                try {
+                    sidecar.writeText(
+                        JSONObject(identity.toString())
+                            .put("etag", e ?: "").put("lastModified", lm ?: "").toString(),
+                    )
+                } catch (ex: Exception) { }
             }
-            // (v1.0.4) F3: stream in 64 KB chunks and report progress (throttled to 500 ms, like video downloads) instead of one blocking copyTo with no feedback.
-            val total = try { body.contentLength() } catch (e: Exception) { -1L }
-            var written = 0L
-            var lastReport = 0L
-            file.outputStream().use { out ->
-                body.byteStream().use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        // (v2.1.29 E-22) Cancellation stops the copy.
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        written += n
-                        // (final-opt) Abort during the stream when
-                        // the body outgrows the release asset's
-                        // declared size: the post-loop size check
-                        // cannot stop a wrong/endless body from
-                        // filling storage first. The catch below
-                        // deletes the partial.
-                        if (expSize > 0 && written > expSize) {
-                            throw java.io.IOException(
-                                "update download exceeded expected size ($written > $expSize bytes)",
-                            )
-                        }
-                        val now = System.currentTimeMillis()
-                        if (now - lastReport >= 500) {
-                            lastReport = now
-                            lastDownloadedBytes = written
-                            lastTotalBytes = total
-                            try { onProgress(written, total) } catch (e: Exception) { }
-                            // (v2.1.28) Same 500 ms cadence drives the
-                            // visible progress notification.
-                        }
-                    }
-                }
-            }
-            lastDownloadedBytes = written
-            lastTotalBytes = total
-            try { onProgress(written, total) } catch (e: Exception) { }
-            // (v1.0.20 P20-B11) A truncated non-empty download must fail
-            // here, not later at the system installer with no message.
-            if (!file.exists() || file.length() <= 0) {
-                file.delete()
+            // Complete .part only past this point: size+SHA gate
+            // BEFORE rename to the installable final name.
+            if (!partFile.exists() || partFile.length() <= 0) {
+                partFile.delete(); sidecar.delete()
                 return JSONObject().put("started", false).put("error", "download_empty")
             }
-            if (total >= 0 && written != total) {
-                file.delete()
-                return JSONObject().put("started", false).put("error", "verification_failed:truncated")
+            if (expSize > 0 && partFile.length() != expSize) {
+                partFile.delete(); sidecar.delete()
+                return JSONObject().put("started", false)
+                    .put("error", "verification_failed:size")
             }
-            if (expSize > 0 && file.length() != expSize) {
-                file.delete()
-                return JSONObject().put("started", false).put("error", "verification_failed:size")
+            if (expSha != null && sha256Hex(partFile) != expSha.lowercase()) {
+                partFile.delete(); sidecar.delete()
+                return JSONObject().put("started", false)
+                    .put("error", "verification_failed:sha256")
             }
-            if (expSha != null && sha256Hex(file) != expSha.lowercase()) {
-                file.delete()
-                return JSONObject().put("started", false).put("error", "verification_failed:sha256")
+            file.delete()
+            if (!partFile.renameTo(file)) {
+                partFile.copyTo(file, overwrite = true); partFile.delete()
             }
+            sidecar.delete()
+            lastDownloadedBytes = file.length()
+            lastTotalBytes = if (expSize > 0) expSize else file.length()
+            try { onProgress(lastDownloadedBytes, lastTotalBytes) } catch (e: Exception) { }
             if (isZip) {
                 val extractErr = extractSingleApk(zipFile, apkFile)
                 if (extractErr != null) {
@@ -947,31 +946,145 @@ class ZaynUpdater(
                 EngineLogger.log("updater", "install intent failed after download")
                 JSONObject().put("started", false).put("downloaded", true).put("error", "install_failed")
             }
-            } finally {
-                // (v2.1.29 E-22) Close the HTTP body on every path.
-                try { resp.okhttpResponse.close() } catch (e: Exception) { }
-            }
         } catch (e: kotlinx.coroutines.CancellationException) {
-            // (v1.0.14 P4 rank 8) A cancelled download must stay cancelled
-            // (the old catch-all swallowed it and replied "not started")
-            // and must not leave a partial file behind for
-            // installDownloadedApk to fire later.
-            file.delete()
-            apkFile.delete()
+            // (phase2) Cancelled: keep .part+sidecar for resume.
+            // The partial is never at the installable final path.
             throw e
         } catch (e: Exception) {
-            // (final-opt) A failed download must not leave its
-            // partial behind (the cancellation path already
-            // deletes; a plain I/O failure did not, so a truncated
-            // APK/ZIP sat in cacheDir until the next attempt's
-            // stale-file sweep). Verification failures above return
-            // before this catch and delete their own file; a
-            // verified APK is never deleted here because every
-            // post-verification path returns, not throws.
-            file.delete()
-            if (isZip) apkFile.delete()
+            // (phase2) IO failure keeps .part+sidecar for resume;
+            // verification failures above delete their own
+            // complete-but-wrong file before returning.
             EngineLogger.log("updater", "download failed")
             JSONObject().put("started", false).put("error", "download_failed")
+        }
+    }
+
+    /** (phase2) Ranged download into [partFile] with the shared
+     * ResumeLogic decisions: append only with Content-Range proof
+     * plus If-Range or 64 KiB overlap proof; 200 rewrites; short
+     * 206 loops; 416 completes only on exact total match; body
+     * never streams past the declared asset size. */
+    private suspend fun downloadResumable(
+        url: String,
+        partFile: File,
+        expSize: Long,
+        etagIn: String?,
+        lastModIn: String?,
+        onValidators: (String?, String?) -> Unit,
+    ) {
+        var etag = etagIn
+        var lastMod = lastModIn
+        var freshRestarts = 0
+        val client = app.baseClient.newBuilder()
+            .apply {
+                interceptors().removeAll {
+                    it is com.lagradost.cloudstream3.network.CloudflareKiller
+                }
+            }
+            .cache(null)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val partial = if (partFile.exists()) partFile.length() else 0L
+            if (expSize > 0 && partial == expSize) return
+            if (expSize > 0 && partial > expSize) {
+                partFile.delete()
+                if (++freshRestarts > 2) throw IOException("update partial oversized")
+                continue
+            }
+            val validator = ResumeLogic.ifRange(etag, lastMod)
+            val reqOffset = ResumeLogic.requestOffset(partial, validator != null)
+            val overlap = partial - reqOffset
+            val tail = if (overlap > 0) {
+                RandomAccessFile(partFile, "r").use { raf ->
+                    raf.seek(reqOffset)
+                    ByteArray(overlap.toInt()).also { raf.readFully(it) }
+                }
+            } else ByteArray(0)
+            val request = Request.Builder().url(url).apply {
+                if (partial > 0) header("Range", "bytes=$reqOffset-")
+                if (partial > 0 && validator != null) header("If-Range", validator)
+            }.build()
+            var restartFresh = false
+            var complete = false
+            try {
+                client.newCall(request).execute().use { resp ->
+                    val cr = ResumeLogic.parseContentRange(resp.header("Content-Range"))
+                    val cl = resp.header("Content-Length")?.toLongOrNull()
+                    when (ResumeLogic.decide(
+                        resp.code, reqOffset, cr, cl,
+                        expSize.takeIf { it > 0 }, etag, resp.header("ETag"),
+                    )) {
+                        ResumeLogic.Action.COMPLETE -> complete = true
+                        ResumeLogic.Action.RESTART_FRESH -> restartFresh = true
+                        ResumeLogic.Action.RETRY ->
+                            throw IOException("update HTTP ${resp.code}")
+                        ResumeLogic.Action.FATAL ->
+                            throw IOException("update HTTP ${resp.code}")
+                        ResumeLogic.Action.REWRITE_200, ResumeLogic.Action.APPEND -> {
+                            val rewrite = resp.code == 200 && partial > 0
+                            resp.header("ETag")?.let { etag = it }
+                            resp.header("Last-Modified")?.let { lastMod = it }
+                            onValidators(etag, lastMod)
+                            val body = resp.body ?: throw IOException("empty body")
+                            var written = if (rewrite) 0L else partial
+                            var overlapLeft = if (rewrite) 0L else overlap
+                            var lastReport = 0L
+                            RandomAccessFile(partFile, "rw").use { raf ->
+                                if (rewrite) raf.setLength(0)
+                                raf.seek(written)
+                                body.byteStream().use { input ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        currentCoroutineContext().ensureActive()
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        var off = 0
+                                        if (overlapLeft > 0) {
+                                            val take = minOf(overlapLeft, n.toLong()).toInt()
+                                            val expect = tail.copyOfRange(
+                                                (overlap - overlapLeft).toInt(),
+                                                (overlap - overlapLeft).toInt() + take,
+                                            )
+                                            if (!buf.copyOfRange(0, take).contentEquals(expect)) {
+                                                throw IOException("update overlap mismatch")
+                                            }
+                                            overlapLeft -= take; off = take
+                                        }
+                                        if (off < n) {
+                                            raf.write(buf, off, n - off); written += n - off
+                                        }
+                                        if (expSize > 0 && written > expSize) {
+                                            throw IOException(
+                                                "update download exceeded expected size",
+                                            )
+                                        }
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastReport >= 500) {
+                                            lastReport = now
+                                            lastDownloadedBytes = written
+                                            lastTotalBytes = expSize
+                                            try { onProgress(written, expSize) } catch (e: Exception) { }
+                                        }
+                                    }
+                                }
+                            }
+                            if (overlapLeft > 0) throw IOException("update overlap truncated")
+                            lastDownloadedBytes = written
+                            complete = expSize <= 0 || written == expSize
+                        }
+                    }
+                }
+            } catch (e: IOException) {
+                if (e.message == "update overlap mismatch") restartFresh = true else throw e
+            }
+            if (complete) return
+            if (restartFresh) {
+                if (++freshRestarts > 2) throw IOException("update range restart loop")
+                partFile.delete(); etag = null; lastMod = null
+                onValidators(null, null)
+            }
         }
     }
 
@@ -990,6 +1103,10 @@ class ZaynUpdater(
     ): JSONObject {
         if (!ensureInstallPermission()) {
             return JSONObject().put("started", false).put("error", "install_permission")
+        }
+        // (phase2) No hash/version binding = no install.
+        if (expectedApkSha256.isNullOrBlank() || expectedVersionCode <= 0) {
+            return JSONObject().put("started", false).put("error", "stale_apk")
         }
         val file = File(context.cacheDir, "ZaynPlay.apk")
         if (!file.exists() || file.length() <= 0) {
