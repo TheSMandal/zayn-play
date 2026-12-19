@@ -12,9 +12,12 @@
          (the mandatory foreground-service notification object
          remains, shown by the system for the running service). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- (audit branch) No REQUEST_INSTALL_PACKAGES: updates are
-         handed to the browser, which downloads the APK and owns
-         the install prompt. The app itself cannot install
+    <!-- (audit branch, Downloads flow) No
+         REQUEST_INSTALL_PACKAGES: the app downloads and verifies
+         the update APK in-app, saves it to the public
+         Download/Zayn Play folder, and opens Downloads; the
+         Files/Downloads app owns the install prompt when the
+         user taps the APK. The app itself cannot install
          packages. -->
     <!-- (v2.1.29 E-19) Foreground service for active downloads. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
