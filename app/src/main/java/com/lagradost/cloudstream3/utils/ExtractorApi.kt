@@ -914,6 +914,9 @@ suspend fun loadExtractor(
     var emitted = false
     val trackedCallback: (ExtractorLink) -> Unit = { emitted = true; callback(it) }
     val trackedSubtitle: (SubtitleFile) -> Unit = { emitted = true; subtitleCallback(it) }
+    // (ultimate opt) Host-matched extractors that emitted nothing must
+    // not be retried by the fuzzy loop below (duplicate network fetch).
+    val triedExtractors = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ExtractorApi, Boolean>())
     // Iterate in reverse order so the new registered ExtractorApi takes priority
     for (index in extractorApis.lastIndex downTo 0) {
         val extractor = extractorApis[index]
@@ -924,6 +927,7 @@ suspend fun loadExtractor(
             compareUrl.startsWith("$main?") || compareUrl.startsWith("$main#") ||
             (main.isNotEmpty() && compareUrl.substringBefore('/').endsWith(".$main"))
         if (hostMatch) {
+            triedExtractors.add(extractor)
             try {
                 emitted = false
                 extractor.getUrl(currentUrl, referer, trackedSubtitle, trackedCallback)
@@ -945,6 +949,7 @@ suspend fun loadExtractor(
     // this is to match mirror domains - like example.com, example.net
     for (index in extractorApis.lastIndex downTo 0) {
         val extractor = extractorApis[index]
+        if (extractor in triedExtractors) continue
         if (Levenshtein.partialRatio(
                 extractor.mainUrl,
                 currentUrl
