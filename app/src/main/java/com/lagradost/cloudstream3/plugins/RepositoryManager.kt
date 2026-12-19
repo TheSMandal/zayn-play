@@ -227,7 +227,14 @@ object RepositoryManager {
         }
     }
 
-    suspend fun parseRepoUrl(url: String): String? {
+    suspend fun parseRepoUrl(url: String): String? =
+        parseRepoUrlWithOriginal(url)?.first
+
+    /** (v2.9.0) Canonical identity + the original link as
+     * supplied/resolved (raw form), so repoAdd can remember the
+     * user's link instead of only its jsDelivr transform. For a
+     * shortcode the original is the resolved manifest link. */
+    suspend fun parseRepoUrlWithOriginal(url: String): Pair<String, String>? {
         var input = url.trim().trim('\uFEFF', '\u200B', '\u200C', '\u200D')
         // The cs.repo / cloudstreamrepo payload lives IN the query
         // string, which canonicalisation strips — so this branch is
@@ -248,7 +255,9 @@ object RepositoryManager {
                 // normalization as a plain paste, so
                 // cloudstreamrepo://github.com/owner/repo and
                 // cs.repo/?raw.githubusercontent.com/... work.
-                return validatedRepoUrl(canonicalRepoUrl(normalizeRepoInputUrl(inner)))
+                val normalized = normalizeRepoInputUrl(inner)
+                return validatedRepoUrl(canonicalRepoUrl(normalized)) to
+                    validatedRepoUrl(normalized)
             }
         }
         // A pasted redirector link is the same identity as its bare
@@ -287,7 +296,8 @@ object RepositoryManager {
             throw RepoUrlException("repo_url_malformed", "That raw link has no branch — use the full Raw link including the branch")
         }
         return if (fixedUrl.contains("^https?://".toRegex())) {
-            validatedRepoUrl(fixedUrl)
+            validatedRepoUrl(fixedUrl) to
+                validatedRepoUrl(normalizeRepoInputUrl(input))
         } else if (fixedUrl.matches("^[a-zA-Z0-9!_-]+$".toRegex())) {
             resolveShortcode(fixedUrl)
         } else null
@@ -335,7 +345,7 @@ object RepositoryManager {
 
     // Worst case 6+5 + 4+5 + 4+5 = 29 s, inside the engine's
     // 35 s repo-add cap, so a case rescue is never cut off.
-    private suspend fun resolveShortcode(code: String): String? {
+    private suspend fun resolveShortcode(code: String): Pair<String, String>? {
         val candidates = shortcodeCandidates(code)
         for ((index, candidate) in candidates.withIndex()) {
             val isPy = candidate.startsWith("!")
@@ -344,7 +354,7 @@ object RepositoryManager {
             val invalidPrefix = if (isPy) "https://py.md/404" else "https://cutt.ly/404"
             val homeUrl = if (isPy) "https://py.md" else "https://cutt.ly"
 
-            fun usableLocation(raw: String?): String? {
+            fun usableLocation(raw: String?): Pair<String, String>? {
                 if (raw.isNullOrBlank()) return null
                 val absolute = try {
                     java.net.URI(shortUrl).resolve(raw.trim()).toString()
@@ -354,9 +364,9 @@ object RepositoryManager {
                 if (absolute.startsWith(invalidPrefix) ||
                     absolute.removeSuffix("/") == homeUrl
                 ) return null
-                return validatedRepoUrl(
-                    canonicalRepoUrl(normalizeRepoInputUrl(absolute))
-                )
+                val normalized = normalizeRepoInputUrl(absolute)
+                return validatedRepoUrl(canonicalRepoUrl(normalized)) to
+                    validatedRepoUrl(normalized)
             }
 
             val primary = shortcodeAttempt(shortUrl, fallbackClient = false,
@@ -532,6 +542,81 @@ object RepositoryManager {
         return convertRawGitUrlForIdentity(u)
     }
 
+    // (v2.9.0) Original-link separation. The stored RepositoryData
+    // url is the canonical identity form (raw -> jsDelivr), which
+    // repoId/provOn/providerOrder all key on — that identity must
+    // not move. But canonicalisation overwrote the link the user
+    // actually added: the card, edit field and sync export all
+    // showed the jsDelivr transform instead of the original raw
+    // link (owner report). The original now lives in a side map
+    // (canonical -> original, device-local store, rides sync via
+    // the export url field); display/edit/export read it back.
+    // RepositoryData itself is untouched — its constructor shape
+    // is a compiled-plugin ABI.
+    private const val ORIGINAL_URLS_KEY = "repoOriginalUrls"
+
+    private fun originalUrls(): org.json.JSONObject = try {
+        org.json.JSONObject(EngineApp.getKey<String>(ORIGINAL_URLS_KEY) ?: "{}")
+    } catch (e: Exception) {
+        org.json.JSONObject()
+    }
+
+    /** Remember the link the user/sync actually supplied for a
+     * canonical repo identity. A jsDelivr spelling never
+     * overwrites a remembered raw original. */
+    fun rememberOriginalUrl(canonicalUrl: String, originalUrl: String) {
+        val canonical = canonicalRepoUrl(canonicalUrl)
+        val original = originalUrl.trim()
+        if (original.isBlank() || canonicalRepoUrl(original) != canonical) return
+        val map = originalUrls()
+        val existing = map.optString(canonical, "")
+        if (existing.isNotBlank() &&
+            existing.startsWith("https://raw.githubusercontent.com/") &&
+            !original.startsWith("https://raw.githubusercontent.com/")
+        ) return
+        if (existing == original) return
+        map.put(canonical, original)
+        try { EngineApp.setKey(ORIGINAL_URLS_KEY, map.toString()) } catch (e: Exception) { }
+    }
+
+    fun forgetOriginalUrl(canonicalUrl: String) {
+        val map = originalUrls()
+        val canonical = canonicalRepoUrl(canonicalUrl)
+        if (!map.has(canonical)) return
+        map.remove(canonical)
+        try { EngineApp.setKey(ORIGINAL_URLS_KEY, map.toString()) } catch (e: Exception) { }
+    }
+
+    /** The link to show/edit/export for a stored repo: remembered
+     * original first, else the raw form reverse-derived from a
+     * jsDelivr gh identity (existing installs heal with no data
+     * migration), else the stored url itself. */
+    fun displayUrlFor(storedUrl: String): String {
+        val canonical = canonicalRepoUrl(storedUrl)
+        val remembered = originalUrls().optString(canonical, "")
+        if (remembered.isNotBlank() && canonicalRepoUrl(remembered) == canonical) {
+            return remembered
+        }
+        return rawFormOfJsDelivr(canonical) ?: storedUrl
+    }
+
+    /** cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/<path> ->
+     * raw.githubusercontent.com/<owner>/<repo>/<branch>/<path>.
+     * Null for anything that is not exactly that shape. */
+    fun rawFormOfJsDelivr(url: String): String? {
+        val prefix = "https://cdn.jsdelivr.net/gh/"
+        if (!url.startsWith(prefix)) return null
+        val parts = url.removePrefix(prefix).split("/", limit = 3)
+        if (parts.size < 2) return null
+        val at = parts[1].indexOf('@')
+        if (at <= 0) return null
+        val repo = parts[1].substring(0, at)
+        val branch = parts[1].substring(at + 1)
+        if (branch.isBlank() || branch.endsWith(".json", ignoreCase = true)) return null
+        val path = if (parts.size == 3) "/${parts[2]}" else ""
+        return "https://raw.githubusercontent.com/${parts[0]}/$repo/$branch$path"
+    }
+
     suspend fun parseRepository(url: String): Repository? {
         return parseRepository(url, forceRefresh = false)
     }
@@ -627,8 +712,21 @@ object RepositoryManager {
 
     private fun putCachedRepo(url: String, repo: Repository, wrappers: List<PluginWrapper>?) {
         synchronized(repoCache) {
-            repoCache[url] = CachedRepo(System.currentTimeMillis(), repo, wrappers)
-            if (wrappers != null) lastGoodWrappers[url] = wrappers
+            // (v2.9.0 F4) An empty plugin list never overwrites a
+            // non-empty last-good list (upstream accident / CDN
+            // stub): keep serving the known providers.
+            val keep = if (wrappers != null && wrappers.isEmpty() &&
+                !lastGoodWrappers[url].isNullOrEmpty()
+            ) {
+                lastGoodWrappers[url]
+            } else {
+                wrappers
+            }
+            repoCache[url] = CachedRepo(System.currentTimeMillis(), repo, keep)
+            if (!keep.isNullOrEmpty()) lastGoodWrappers[url] = keep
+            else if (keep != null && lastGoodWrappers[url].isNullOrEmpty()) {
+                lastGoodWrappers[url] = keep
+            }
         }
     }
 
@@ -657,46 +755,90 @@ object RepositoryManager {
         // over HTTPS. A plain-http repo URL is refused, not fetched:
         // on an open network anyone could rewrite the manifest (and
         // the plugin hashes inside it) in transit.
-        val fetchUrl = convertRawGitUrl(url)
-        if (!fetchUrl.startsWith("https://", ignoreCase = true)) {
+        val primary = convertRawGitUrl(url)
+        if (!primary.startsWith("https://", ignoreCase = true)) {
             throw RepoLoadException(RepoLoadError.NETWORK)
         }
-        val response = try {
-            if (forceNetwork) {
-                // (plugin-auto round) A forced manifest refresh
-                // (manual / auto plugin-update check) must bypass
-                // the HTTP cache too, not only the 15-min repo
-                // cache: a just-published plugin update was
-                // invisible until the cached manifest aged out.
-                app.custom(
-                    "GET",
-                    fetchUrl,
-                    timeout = 30,
-                    cacheControlOverride = okhttp3.CacheControl.FORCE_NETWORK,
-                )
-            } else {
-                app.get(fetchUrl, cacheTime = 15, cacheUnit = TimeUnit.MINUTES, timeout = 30)
+        try {
+            return fetchTextOnce(primary, forceNetwork)
+        } catch (e: RepoLoadException) {
+            // (v2.9.0) Alternate-host fallback: raw and jsDelivr
+            // serve the identical file, but only one was ever
+            // tried — with GitHub Proxy OFF the fetch went to raw
+            // only, so an ISP/DNS block on raw.githubusercontent
+            // .com left the repo at 0 providers forever while the
+            // jsDelivr copy was healthy (and vice versa with the
+            // proxy ON). One retry on the other host, cache-bypass
+            // so a poisoned/stale cache entry cannot replay the
+            // failure. Parse failures never reach here (fetchText
+            // does not parse), so a genuinely broken manifest is
+            // not masked.
+            val alternate = alternateFetchUrl(primary) ?: throw e
+            EngineLogger.log(
+                "repo",
+                "manifest fetch fallback host=${alternate.substringAfter("://").substringBefore("/")}",
+            )
+            return fetchTextOnce(alternate, forceNetwork = true)
+        }
+    }
+
+    /** The other spelling of a GitHub raw/jsDelivr URL, or null
+     * when the URL has no alternate host. */
+    private fun alternateFetchUrl(fetchUrl: String): String? {
+        rawFormOfJsDelivr(fetchUrl)?.let { return it }
+        val converted = convertRawGitUrlAlways(fetchUrl)
+        return converted.takeIf { it != fetchUrl }
+    }
+
+    private suspend fun fetchTextOnce(fetchUrl: String, forceNetwork: Boolean): String {
+        // (v2.9.0) Manifest/plugin-list JSON never goes through
+        // CloudflareKiller: a 403/503 from a CDN could otherwise
+        // block this leg in a WebView challenge solve. Cloned
+        // client keeps the selected DNS/DoH, pool and shared HTTP
+        // cache; only the killer interceptor is stripped.
+        val client = app.baseClient.newBuilder()
+            .apply {
+                interceptors().removeAll {
+                    it is com.lagradost.cloudstream3.network.CloudflareKiller
+                }
             }
+            .callTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+        val request = okhttp3.Request.Builder()
+            .url(fetchUrl)
+            .header("User-Agent", com.lagradost.cloudstream3.USER_AGENT)
+            .header("Accept", "application/json")
+            .cacheControl(
+                if (forceNetwork) okhttp3.CacheControl.FORCE_NETWORK
+                else okhttp3.CacheControl.Builder()
+                    .maxAge(15, TimeUnit.MINUTES).build()
+            )
+            .build()
+        val response = try {
+            withContext(Dispatchers.IO) { client.newCall(request).execute() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: java.io.IOException) {
             throw RepoLoadException(RepoLoadError.NETWORK, cause = e)
         }
-        // (audit #49) One cache-hit log line on the manifest path:
-        // the 50 MiB HTTP disk cache exists (RequestsHelper.kt:47-54)
-        // but whether it actually serves manifest hits was unproven
-        // — response.cacheResponse != null is the OkHttp verdict.
-        // No URL is logged (repo URLs are public, but the verdict +
-        // code is all the question needs).
-        EngineLogger.log(
-            "repo",
-            "manifest fetch cache=${if (response.okhttpResponse.cacheResponse != null) "hit" else "miss"} code=${response.code}",
-        )
-        if (!response.isSuccessful) {
-            throw RepoLoadException(RepoLoadError.HTTP, httpCode = response.code)
-        }
-        return try {
-            response.text
-        } catch (e: java.io.IOException) {
-            throw RepoLoadException(RepoLoadError.NETWORK, cause = e)
+        response.use {
+            EngineLogger.log(
+                "repo",
+                "manifest fetch cache=${if (it.cacheResponse != null) "hit" else "miss"} code=${it.code}",
+            )
+            if (!it.isSuccessful) {
+                throw RepoLoadException(RepoLoadError.HTTP, httpCode = it.code)
+            }
+            return try {
+                it.body?.string() ?: throw RepoLoadException(RepoLoadError.NETWORK)
+            } catch (e: RepoLoadException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                throw RepoLoadException(RepoLoadError.NETWORK, cause = e)
+            }
         }
     }
 
@@ -835,6 +977,17 @@ object RepositoryManager {
                     PluginWrapper(repo, repositoryData, it)
                 }
             }.flatten()
+            // (v2.9.0 F4) Empty manifest/plugin list for a repo
+            // that previously had providers is a broken upstream
+            // answer, not truth: fail honestly (error + Retry)
+            // and keep the last-good snapshot/counts instead of
+            // overwriting them with zero.
+            if (list.isEmpty() &&
+                !lastGoodWrappers(repositoryData.url).isNullOrEmpty()
+            ) {
+                EngineLogger.log("repo", "empty manifest refused, last-good kept")
+                return RepoPluginsResult.Err(RepoLoadError.PARSE)
+            }
             putCachedRepo(repositoryData.url, repo, list)
             RepoPluginsResult.Ok(list)
         } catch (e: RepoLoadException) {
@@ -1236,10 +1389,16 @@ object RepositoryManager {
             val index = current.indexOfFirst { canonicalRepoUrl(it.url) == canonicalRepoUrl(url) }
             if (index == -1) return
             val stored = current[index]
+            // (v2.9.0) Never downgrade: a manifest that omits
+            // icon/description must not erase the stored photo.
             val updated = stored.copy(
-                iconUrl = manifest.iconUrl,
+                // (v2.9.0 F10) Blank string downgrades exactly
+                // like null did not: "" must not erase the photo.
+                iconUrl = manifest.iconUrl?.takeIf { it.isNotBlank() }
+                    ?: stored.iconUrl,
                 name = manifest.name.ifBlank { stored.name },
-                description = manifest.description,
+                description = manifest.description
+                    ?.takeIf { it.isNotBlank() } ?: stored.description,
             )
             if (updated == stored) return
             current[index] = updated
@@ -1252,25 +1411,48 @@ object RepositoryManager {
     // Don't want to read before we write in another thread
     private val repoLock = Mutex()
     suspend fun addRepository(repository: RepositoryData) {
+        // (v2.9.0) Identity is stored canonical at this one choke
+        // point: an original raw link arriving from sync/import
+        // can never mint a second identity (or a repoId that
+        // misses the synced provOn keys). The original itself is
+        // remembered separately for display/edit/export.
+        val canonical = canonicalRepoUrl(repository.url)
+        rememberOriginalUrl(canonical, repository.url)
+        val incoming = repository.copy(url = canonical)
         repoLock.withLock {
-            // No duplicates, but we want the new repository instead of the old one
             var currentRepos = getRepositories()
             // (repo fix §4) Dedup compares canonical URLs: a re-add of
             // the same repo under another spelling (trailing slash,
             // scheme/host case, raw-vs-jsDelivr) replaces in place
             // instead of minting a second repo with split ON state.
-            val index = currentRepos.indexOfFirst { canonicalRepoUrl(it.url) == canonicalRepoUrl(repository.url) }
-            if(index == -1) {
-                currentRepos += repository
+            val index = currentRepos.indexOfFirst { canonicalRepoUrl(it.url) == canonical }
+            if (index == -1) {
+                currentRepos += incoming
             } else {
-                /** We want to keep the ordering here, as that is the addition order */
-                currentRepos[index] = repository
+                // (v2.9.0) Never downgrade good metadata: a
+                // placeholder record (no icon/description, URL-
+                // derived name) re-added over a filled record —
+                // sync restore, re-add, edit — must not erase the
+                // manifest name/photo. Filled incoming metadata
+                // still wins field by field.
+                val existing = currentRepos[index]
+                currentRepos[index] = incoming.copy(
+                    iconUrl = incoming.iconUrl?.takeIf { it.isNotBlank() }
+                        ?: existing.iconUrl,
+                    description = incoming.description
+                        ?.takeIf { it.isNotBlank() }
+                        ?: existing.description,
+                    name = if (incoming.iconUrl.isNullOrBlank() &&
+                        incoming.description.isNullOrBlank() &&
+                        !existing.iconUrl.isNullOrBlank()
+                    ) existing.name else incoming.name.ifBlank { existing.name },
+                )
             }
             setKey(REPOSITORIES_KEY, currentRepos)
             reposMemo = null
         }
         // (v0.2.1-p) A re-added / renamed repo must not serve a stale manifest.
-        invalidateRepoCache(repository.url)
+        invalidateRepoCache(canonical)
     }
 
     /**
@@ -1309,7 +1491,23 @@ object RepositoryManager {
                 // the canonical key BEFORE the invalidations below wipe
                 // it: the R2 findWrapper fallback must survive the fold.
                 val warm = group.firstNotNullOfOrNull { lastGoodWrappers(it.url) }
-                val survivor = group.first().copy(url = canonicalUrl)
+                // (v2.9.0 F14) Survivor keeps the best metadata
+                // of the group: a placeholder first record must
+                // not erase a filled duplicate's name/photo.
+                val filled = group.firstOrNull { !it.iconUrl.isNullOrBlank() }
+                val survivor = group.first().copy(
+                    url = canonicalUrl,
+                    iconUrl = group.first().iconUrl
+                        ?.takeIf { it.isNotBlank() } ?: filled?.iconUrl,
+                    description = group.first().description
+                        ?.takeIf { it.isNotBlank() }
+                        ?: group.firstNotNullOfOrNull {
+                            it.description?.takeIf { d -> d.isNotBlank() }
+                        },
+                    name = if (group.first().iconUrl.isNullOrBlank() &&
+                        filled != null
+                    ) filled.name else group.first().name,
+                )
                 if (survivor.url != group.first().url) {
                     folds += RepoFold(group.first(), survivor)
                     changed = true
@@ -1346,6 +1544,7 @@ object RepositoryManager {
         }
         // (v0.2.1-p) Drop the cached manifest / plugin list with the repo.
         invalidateRepoCache(repository.url)
+        forgetOriginalUrl(repository.url)
 
         val file = File(
             extensionsDir,
