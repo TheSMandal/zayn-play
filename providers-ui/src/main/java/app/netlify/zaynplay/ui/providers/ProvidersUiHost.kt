@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.providers
 
+import app.netlify.zaynplay.ui.home.ZaynDirection
+
 import android.widget.Toast
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedContent
@@ -35,7 +37,7 @@ import androidx.compose.ui.platform.LocalContext
  */
 object ProvidersUiHost {
     fun attach(composeView: ComposeView, viewModel: ProvidersViewModel) {
-        composeView.setContent { ProvidersScreen(viewModel) }
+        composeView.setContent { ZaynDirection { ProvidersScreen(viewModel) } }
     }
 }
 
