@@ -53,6 +53,20 @@ fun ListScreen(
     Column(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal))) {
         BrowseHeader(pal = pal, title = list?.title ?: "", onBack = onBack)
         if (list != null) {
+            // (CNC audit) Viewport promotion: visible blank
+            // titles jump the enrichment queue on scroll.
+            LaunchedEffect(gridState, list.items) {
+                snapshotFlow {
+                    gridState.layoutInfo.visibleItemsInfo.map { it.index }
+                }.collect { indices ->
+                    val visibleBlank = indices
+                        .mapNotNull { list.items.getOrNull(it) }
+                        .filter { it.title.isBlank() }
+                    if (visibleBlank.isNotEmpty()) {
+                        viewModel.prioritizeVisibleTitles(visibleBlank)
+                    }
+                }
+            }
             // Sentinel: when the last item becomes visible, load the next page.
             LaunchedEffect(gridState, list.items.size) {
                 snapshotFlow {
