@@ -815,7 +815,7 @@ object PluginManager {
             Log.e(TAG, "Failed to load plugin $fileName: file missing")
             return null
         }
-        val fileSha = try { sha256(file) } catch (_: Throwable) { "?" }
+        val fileSha by lazy { try { sha256(file) } catch (_: Throwable) { "?" } }
         val zip: ZipFile = try {
             ZipFile(file)
         } catch (e: ZipException) {
@@ -1270,7 +1270,7 @@ object PluginManager {
                 else -> "${e.javaClass.simpleName}: ${e.message ?: "no message"}"
                     .replace('\n', ' ').take(200)
             }
-            val fileSha = try { sha256(file) } catch (_: Throwable) { "?" }
+            val fileSha by lazy { try { sha256(file) } catch (_: Throwable) { "?" } }
             EngineLogger.log(
                 "load",
                 "load failed ${data.internalName}: $lastLoadError detail=${lastLoadDetail} " +
