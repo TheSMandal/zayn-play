@@ -966,6 +966,11 @@ class HomeViewModel(
             if (cncTitle.isNotBlank()) {
                 return item.copy(title = cncTitle)
             }
+            // (CNC audit) Poster+id+ott known: post.php is the
+            // heal; a failed probe retries cheaply (20 s
+            // negative) instead of paying a 25 s provider
+            // load() per card that starved the whole queue.
+            if (CncTitleResolver.isCheapTitleCard(item)) return item
         }
         // (poster-regression fix) Bounded heal calls: first
         // 25 s, apiName retry 10 s — inside the 40 s priority
@@ -3330,8 +3335,15 @@ class HomeViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // The optimistic order stands for this session; the
-                // next provider load re-reads the stored order.
+                // (F12) Write failed: roll the optimistic order
+                // back (only if nothing newer replaced it) and
+                // never schedule the account push for an order
+                // that was not saved.
+                _uiState.update { state ->
+                    if (state.providers.map { it.key } == visibleKeys) {
+                        state.copy(providers = current)
+                    } else state
+                }
             }
         }
     }
