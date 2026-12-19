@@ -46,6 +46,10 @@ class PlayerViewModel(
         runtime.onStageVisible()
     }
 
+    fun onStageHidden() {
+        runtime.onStageHidden()
+    }
+
     /** Metadata for the current play, set by MainActivity from the
      *  played item when the player enters. */
     fun setMetadata(
