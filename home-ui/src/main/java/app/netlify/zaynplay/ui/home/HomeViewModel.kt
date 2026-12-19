@@ -488,8 +488,9 @@ class HomeViewModel(
      * pre-load. This supersedes the v2.1.95 background-off rule
      * ONLY within these bounds — it is not a background content
      * download:
-     *  - targets are the immediate previous + next tab only
-     *    (no wrap-around, never the whole provider list);
+     *  - targets are nearest tabs first, then gradually
+     *    farther (distance 1..3 each side, max 6, no
+     *    wrap-around, ON tabs only, one at a time);
      *  - a target with ANY cached feed (memory or disk) is
      *    skipped — its tap already paints instantly and
      *    refreshes behind, so pre-loading it would be waste;
@@ -497,9 +498,10 @@ class HomeViewModel(
      *    read only, no network);
      *  - at most 4 sections per target (hero-scored
      *    latest/trending rails first, then earliest rails),
-     *    fetched one at a time; whole-feed providers
-     *    (sectionCount <= 1) are skipped, because their only
-     *    call is the full feed;
+     *    fetched one at a time; a whole-feed provider
+     *    (sectionCount <= 1) gets its one bounded feed call;
+     *    a target that yields nothing rests 10 min
+     *    (negative cache);
      *  - starts only after the selected feed settles + 4 s
      *    idle, one target at a time, and aborts the round if
      *    a foreground feed / details / playback is active at
@@ -539,10 +541,19 @@ class HomeViewModel(
             val providers = _uiState.value.providers
             val idx = providers.indexOfFirst { it.key == selectedKey }
             if (idx < 0 || providers.size < 2) return@launch
-            val neighbours = listOfNotNull(
-                providers.getOrNull(idx - 1),
-                providers.getOrNull(idx + 1),
-            ).distinctBy { it.key }
+            // (repo-fix round, owner smart-preload 22:15)
+            // Nearest first, then gradually farther ON tabs
+            // (distance 1..3 each side, max 6 targets), one at
+            // a time, same checkpoints: any foreground feed/
+            // details/playback aborts the round, a tap cancels
+            // the job outright. Providers list here is the ON
+            // tab list only, so OFF providers never preload.
+            val neighbours = (1..3).flatMap { d ->
+                listOfNotNull(
+                    providers.getOrNull(idx - d),
+                    providers.getOrNull(idx + d),
+                )
+            }.distinctBy { it.key }
             for (provider in neighbours) {
                 if (_uiState.value.selectedKey != selectedKey) return@launch
                 if (prefetchCompeting()) return@launch
@@ -569,10 +580,19 @@ class HomeViewModel(
 
     /** One neighbour target, within the bounds documented on
      * [scheduleProviderPrefetch]. */
+    // (repo-fix round) Negative cache: a neighbour whose
+    // preload produced nothing rests 10 min instead of being
+    // re-probed on every settle (dead provider, e.g. a hanging
+    // upstream, must not burn the idle budget repeatedly).
+    private val prefetchNegativeUntil = ConcurrentHashMap<String, Long>()
+
     private suspend fun prefetchNeighbourFeed(
         provider: HomeProvider,
         selectedKey: String,
     ) {
+        if ((prefetchNegativeUntil[provider.key] ?: 0L) >
+            System.currentTimeMillis()
+        ) return
         if (feedMem.containsKey(provider.key)) return
         if (feedInFlight[provider.key]?.isActive == true) return
         val disk = FeedCacheCodec.decode(
@@ -595,9 +615,43 @@ class HomeViewModel(
             return
         }
         val sectionCount = listData.optInt("sectionCount", 0)
-        // Whole-feed provider: its only call downloads the full
-        // feed — outside the bounded pre-load, skip it.
-        if (sectionCount <= 1) return
+        // Whole-feed provider: its only call is the full feed.
+        // (repo-fix round) Skipping it meant such a neighbour
+        // could NEVER switch instantly. Its one bounded call
+        // (engine section cap 30 s, items capped per section)
+        // is the same work the tap would do; run it in idle,
+        // cache stale like a partial, paint instantly on tap.
+        if (sectionCount <= 1) {
+            if (prefetchCompeting()) return
+            try {
+                val data = callData(
+                    "homeFeed",
+                    JSONObject().put("providerName", provider.name)
+                        .put("repoId", provider.repoId).put("page", 1),
+                )
+                verifyFeedProvider(data, provider)
+                val arrived = parseFeedSections(data, provider)
+                if (arrived.isEmpty() || arrived.all { it.items.isEmpty() }) {
+                    prefetchNegativeUntil[provider.key] =
+                        System.currentTimeMillis() + 10 * 60_000L
+                    return
+                }
+                val existingItems = feedMem[provider.key]
+                    ?.sections?.sumOf { it.items.size } ?: 0
+                if (arrived.sumOf { it.items.size } > existingItems) {
+                    cacheFeed(
+                        provider.key, arrived,
+                        System.currentTimeMillis() - FEED_FRESH_MS,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                prefetchNegativeUntil[provider.key] =
+                    System.currentTimeMillis() + 10 * 60_000L
+            }
+            return
+        }
         val sequential = listData.optBoolean("sequential", false)
         val delayMs = listData.optLong("sequentialDelayMs", 0L)
         // Choose at most 4 sections: hero-scored rails first so
@@ -643,7 +697,11 @@ class HomeViewModel(
                 // One failing section never kills the pre-load.
             }
         }
-        if (arrived.isEmpty() || arrived.all { it.items.isEmpty() }) return
+        if (arrived.isEmpty() || arrived.all { it.items.isEmpty() }) {
+            prefetchNegativeUntil[provider.key] =
+                System.currentTimeMillis() + 10 * 60_000L
+            return
+        }
         // A fuller cache may have landed meanwhile (tap path):
         // a partial pre-load never replaces it.
         val existingItems = feedMem[provider.key]
