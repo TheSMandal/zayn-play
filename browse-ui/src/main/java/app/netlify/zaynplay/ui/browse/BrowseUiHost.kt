@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -41,7 +42,11 @@ object BrowseUiHost {
 
 @Composable
 fun BrowseScreen(viewModel: BrowseViewModel) {
-    val state by viewModel.uiState.collectAsState()
+    val stateState = viewModel.uiState.collectAsState()
+    val toast by remember { derivedStateOf { stateState.value.toast } }
+    val backStack by remember { derivedStateOf { stateState.value.backStack } }
+    val cwMenu by remember { derivedStateOf { stateState.value.cwMenu } }
+    val library by remember { derivedStateOf { stateState.value.library } }
     val dark = isSystemInDarkTheme()
     // (v2.1.22) Smoky Noir in dark mode: the glass palette (bg
     // Transparent) over the ember mesh drawn behind; light mode
@@ -53,7 +58,6 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
     val context = LocalContext.current
 
     // Q5 decision: Android Toast (as MainActivity does for double-back).
-    val toast = state.toast
     LaunchedEffect(toast) {
         if (toast != null) {
             Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
@@ -61,7 +65,7 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
         }
     }
 
-    val dest = state.backStack.lastOrNull()
+    val dest = backStack.lastOrNull()
     if (dest == null) {
         Box(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)))
         return
@@ -85,7 +89,7 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
             // (v2.1.29 P1) Screen transition: fade 180 ms + slide
             // 12dp, direction by back-stack depth (push forward,
             // pop/root-switch back). Dock stays outside, unanimated.
-            val depth = state.backStack.size
+            val depth = backStack.size
             var prevDepth by remember { mutableIntStateOf(depth) }
             val forward = depth >= prevDepth
             LaunchedEffect(depth) { prevDepth = depth }
@@ -159,8 +163,8 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
     // (v2.1.23 Fix 13) Host-level Continue Watching menu, opened from a
     // Home CW long-press (MainActivity → showCwMenu). Same menu and same
     // real actions as the CW list's long-press — no second menu system.
-    state.cwMenu?.let { entry ->
-        val hist = state.library.history.firstOrNull { it.base == entry.base }
+    cwMenu?.let { entry ->
+        val hist = library.history.firstOrNull { it.base == entry.base }
             ?: HistoryEntry(
                 base = entry.base, title = entry.title, url = entry.url,
                 providerName = entry.providerName, poster = entry.poster,
@@ -177,7 +181,7 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
             pal = pal,
             item = item,
             cw = entry,
-            inLibrary = state.library.entries.any { it.url == entry.url },
+            inLibrary = library.entries.any { it.url == entry.url },
             onDismiss = { viewModel.dismissCwMenu() },
             onDetails = { viewModel.dismissCwMenu(); viewModel.navigateTo(BrowseDestination.Details(item)) },
             onPlay = { viewModel.dismissCwMenu(); viewModel.playHistory(hist) },
@@ -190,7 +194,7 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
             },
             onLibraryToggle = {
                 viewModel.dismissCwMenu()
-                val libEntry = state.library.entries.firstOrNull { it.url == entry.url }
+                val libEntry = library.entries.firstOrNull { it.url == entry.url }
                 if (libEntry != null) viewModel.toggleLibraryMembership(libEntry)
                 else viewModel.addToLibraryAsPlanToWatch(item)
             },
