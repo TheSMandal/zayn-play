@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import app.netlify.zaynplay.accountui.R
 
 import android.content.pm.PackageManager
@@ -143,13 +145,13 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp), // (v2.1.30) clear floating pill nav
             ) {
                 Text(
-                    if (bn) "ডাউনলোড" else "Downloads",
+                    ZaynI18n.t("Downloads", "ডাউনলোড"),
                     style = spal.gradientHeadingStyle(22.sp, FontWeight.ExtraBold),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 2.dp, top = 6.dp),
                 )
                 Text(
-                    if (bn) "অফলাইনে দেখুন, যেকোনো সময়" else "Watch offline, anytime",
+                    ZaynI18n.t("Watch offline, anytime", "অফলাইনে দেখুন, যেকোনো সময়"),
                     color = spal.muted, fontSize = 13.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 14.dp),
@@ -162,7 +164,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                             ZaynIconTile(ZaynGlyph.DOWNLOAD, ZaynTiles.update)
                             Spacer(Modifier.width(12.dp))
                             Text(
-                                if (bn) "স্টোরেজ" else "Storage",
+                                ZaynI18n.t("Storage", "স্টোরেজ"),
                                 color = spal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
@@ -205,9 +207,9 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text((if (bn) "ব্যবহৃত: " else "Used: ") + AccountStrings.formatBytes(dl.usedBytes), color = spal.muted, fontSize = 12.5.sp, maxLines = 1)
-                            Text((if (bn) "খালি: " else "Free: ") + AccountStrings.formatBytes(dl.freeBytes), color = spal.muted, fontSize = 12.5.sp, maxLines = 1)
-                            Text((if (bn) "মোট: " else "Total: ") + AccountStrings.formatBytes(dl.totalBytes), color = spal.muted, fontSize = 12.5.sp, maxLines = 1)
+                            Text((ZaynI18n.t("Used: ", "ব্যবহৃত: ")) + AccountStrings.formatBytes(dl.usedBytes), color = spal.muted, fontSize = 12.5.sp, maxLines = 1)
+                            Text((ZaynI18n.t("Free: ", "খালি: ")) + AccountStrings.formatBytes(dl.freeBytes), color = spal.muted, fontSize = 12.5.sp, maxLines = 1)
+                            Text((ZaynI18n.t("Total: ", "মোট: ")) + AccountStrings.formatBytes(dl.totalBytes), color = spal.muted, fontSize = 12.5.sp, maxLines = 1)
                         }
                         if (dl.path.isNotBlank()) {
                             Text(
@@ -217,11 +219,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                             )
                         }
                         Text(
-                            if (bn) {
-                                "ডাউনলোড ফোনের Download/Zayn Play ফোল্ডারে থাকে।"
-                            } else {
-                                "Downloads are saved in your phone's Download/Zayn Play folder."
-                            },
+                            ZaynI18n.t("Downloads are saved in your phone's Download/Zayn Play folder.", "ডাউনলোড ফোনের Download/Zayn Play ফোল্ডারে থাকে।"),
                             color = spal.muted, fontSize = 12.sp, lineHeight = 16.sp,
                             modifier = Modifier.padding(top = 6.dp),
                         )
@@ -234,17 +232,13 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 ZaynIconTile(ZaynGlyph.TRASH, ZaynTiles.general)
                                 Spacer(Modifier.width(12.dp))
                                 Text(
-                                    if (bn) {
-                                        "${dl.orphans.size}টি অনাথ ফাইল — কোনো ডাউনলোডের সঙ্গে নেই।"
-                                    } else {
-                                        "${dl.orphans.size} orphan file(s) — files with no download row."
-                                    },
+                                    ZaynI18n.t("\$arg0 orphan file(s) — files with no download row.", "\$arg0টি অনাথ ফাইল — কোনো ডাউনলোডের সঙ্গে নেই।", "arg0" to (dl.orphans.size)),
                                     color = spal.text, fontSize = 13.sp,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
                             Spacer(Modifier.height(12.dp))
-                            AccountSecondaryButton(spal, if (bn) "অনাথ ফাইল মুছুন" else "Delete orphan files") { vm.deleteOrphans() }
+                            AccountSecondaryButton(spal, ZaynI18n.t("Delete orphan files", "অনাথ ফাইল মুছুন")) { vm.deleteOrphans() }
                         }
                     }
                 }
@@ -278,7 +272,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                             ZaynIconTile(ZaynGlyph.DOWNLOAD, ZaynTiles.update)
                             Spacer(Modifier.width(12.dp))
                             Text(
-                                if (bn) "এখনো কোনো ডাউনলোড নেই।" else "No downloads yet.",
+                                ZaynI18n.t("No downloads yet.", "এখনো কোনো ডাউনলোড নেই।"),
                                 color = spal.muted, fontSize = 13.sp,
                             )
                         }
@@ -320,23 +314,18 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                             Text(
                                 when {
-                                    dlNow.isNotEmpty() -> (if (bn) "ডাউনলোড হচ্ছে: " else "Downloading: ") +
+                                    dlNow.isNotEmpty() -> (ZaynI18n.t("Downloading: ", "ডাউনলোড হচ্ছে: ")) +
                                         dlNow.joinToString(", ") { "${it.title} ${it.progressPct.coerceIn(0, 100)}%" }
-                                    waitN > 0 -> if (bn) "অপেক্ষায় আছে: ${waitN}টি" else "Waiting: $waitN"
-                                    else -> if (bn) "কোনো ডাউনলোড চলছে না" else "No active downloads"
+                                    waitN > 0 -> ZaynI18n.t("Waiting: \$waitN", "অপেক্ষায় আছে: \$arg0টি", "waitN" to (waitN), "arg0" to (waitN))
+                                    else -> ZaynI18n.t("No active downloads", "কোনো ডাউনলোড চলছে না")
                                 },
                                 color = spal.text, fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                if (bn) {
-                                    "চলছে ${dlNow.size} • অপেক্ষা $waitN • হয়েছে $doneN" +
-                                        if (failN > 0) " • ব্যর্থ $failN" else ""
-                                } else {
-                                    "Downloading ${dlNow.size} • Waiting $waitN • Done $doneN" +
-                                        if (failN > 0) " • Failed $failN" else ""
-                                },
+                                ZaynI18n.t("Downloading \$arg0 • Waiting \$waitN • Done \$doneN", "চলছে \$arg0 • অপেক্ষা \$waitN • হয়েছে \$doneN", "arg0" to (dlNow.size), "waitN" to (waitN), "doneN" to (doneN)) +
+                                    if (failN > 0) ZaynI18n.t(" • Failed \$failN", " • ব্যর্থ \$failN", "failN" to (failN)) else "",
                                 color = spal.muted, fontSize = 12.5.sp,
                                 modifier = Modifier.padding(top = 2.dp),
                             )
@@ -424,7 +413,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                             val pos = queuedIds.indexOf(row.id) + 1
                                             if (pos > 0) {
                                                 add(
-                                                    if (bn) "লাইনে #$pos" else "Queue #$pos",
+                                                    ZaynI18n.t("Queue #\$pos", "লাইনে #\$pos", "pos" to (pos)),
                                                 )
                                             }
                                         }
@@ -438,7 +427,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     }
                                     if (row.status == "failed" && row.error.isNotBlank()) {
                                         Text(
-                                            (if (bn) "সমস্যা: " else "Error: ") + row.error,
+                                            (ZaynI18n.t("Error: ", "সমস্যা: ")) + row.error,
                                             color = spal.danger, fontSize = 13.sp,
                                             maxLines = 2, overflow = TextOverflow.Ellipsis,
                                         )
@@ -447,7 +436,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 if (row.status == "done" && !row.fileMissing) {
                                     val green = ZaynTiles.update.second
                                     Text(
-                                        if (bn) "✓ ডাউনলোড হয়েছে" else "✓ Downloaded",
+                                        ZaynI18n.t("✓ Downloaded", "✓ ডাউনলোড হয়েছে"),
                                         color = green, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(99.dp))
@@ -510,17 +499,17 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 when {
                                     row.fileMissing -> {
                                         TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.redownload(row) }) {
-                                            Text(if (bn) "আবার ডাউনলোড" else "Re-download", color = spal.accentText, fontSize = 15.sp)
+                                            Text(ZaynI18n.t("Re-download", "আবার ডাউনলোড"), color = spal.accentText, fontSize = 15.sp)
                                         }
                                     }
                                     row.status == "done" -> {
                                         TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.openDownload(row.id) }) {
-                                            Text(if (bn) "খুলুন" else "Open", color = spal.accentText, fontSize = 15.sp)
+                                            Text(ZaynI18n.t("Open", "খুলুন"), color = spal.accentText, fontSize = 15.sp)
                                         }
                                     }
                                     row.status == "downloading" -> {
                                         TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.downloadControl(row.id, "pause") }) {
-                                            Text(if (bn) "থামান" else "Pause", color = spal.accentText, fontSize = 15.sp)
+                                            Text(ZaynI18n.t("Pause", "থামান"), color = spal.accentText, fontSize = 15.sp)
                                         }
                                         TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                                             if (armedAction == armKey("cancel")) {
@@ -532,9 +521,9 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                         }) {
                                             Text(
                                                 if (armedAction == armKey("cancel")) {
-                                                    if (bn) "আবার ট্যাপ — বাতিল হবে" else "Tap again to cancel"
+                                                    ZaynI18n.t("Tap again to cancel", "আবার ট্যাপ — বাতিল হবে")
                                                 } else {
-                                                    if (bn) "বাতিল" else "Cancel"
+                                                    ZaynI18n.t("Cancel", "বাতিল")
                                                 },
                                                 color = spal.danger, fontSize = 15.sp,
                                             )
@@ -543,12 +532,12 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     row.status == "queued" || row.status == "paused" || row.status == "failed" -> {
                                         if (row.status == "paused") {
                                             TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.downloadControl(row.id, "resume") }) {
-                                                Text(if (bn) "চালু করুন" else "Resume", color = spal.accentText, fontSize = 15.sp)
+                                                Text(ZaynI18n.t("Resume", "চালু করুন"), color = spal.accentText, fontSize = 15.sp)
                                             }
                                         }
                                         if (row.status == "failed") {
                                             TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.downloadControl(row.id, "retry") }) {
-                                                Text(if (bn) "আবার চেষ্টা" else "Retry", color = spal.accentText, fontSize = 15.sp)
+                                                Text(ZaynI18n.t("Retry", "আবার চেষ্টা"), color = spal.accentText, fontSize = 15.sp)
                                             }
                                         }
                                         TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
@@ -561,9 +550,9 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                         }) {
                                             Text(
                                                 if (armedAction == armKey("cancel")) {
-                                                    if (bn) "আবার ট্যাপ — বাতিল হবে" else "Tap again to cancel"
+                                                    ZaynI18n.t("Tap again to cancel", "আবার ট্যাপ — বাতিল হবে")
                                                 } else {
-                                                    if (bn) "বাতিল" else "Cancel"
+                                                    ZaynI18n.t("Cancel", "বাতিল")
                                                 },
                                                 color = spal.danger, fontSize = 15.sp,
                                             )
@@ -580,9 +569,9 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 }) {
                                     Text(
                                         if (armedAction == armKey("delete")) {
-                                            if (bn) "আবার ট্যাপ — মুছে যাবে" else "Tap again to delete"
+                                            ZaynI18n.t("Tap again to delete", "আবার ট্যাপ — মুছে যাবে")
                                         } else {
-                                            if (bn) "মুছুন" else "Delete"
+                                            ZaynI18n.t("Delete", "মুছুন")
                                         },
                                         color = spal.danger, fontSize = 15.sp,
                                     )
@@ -628,20 +617,14 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
     val dark = isSmokyDark()
     val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
     val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
-    SettingsScaffold(spal, vm, if (bn) "ব্যাকআপ" else "Backup", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
+    SettingsScaffold(spal, vm, ZaynI18n.t("Backup", "ব্যাকআপ"), onBack, smoky = true, subtitle = ZaynI18n.t("Your account sync", "আপনার অ্যাকাউন্ট সিঙ্ক"), currentTab = "g-upd") {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.Top) {
                     ZaynIconTile(ZaynGlyph.BACKUP, ZaynTiles.backup)
                     Spacer(Modifier.width(12.dp))
                     Text(
-                    if (bn) {
-                        "আপনার সেটিংস, লাইব্রেরি, অগ্রগতি ও ডাউনলোডের তালিকা ডাউনলোডে একটি ফাইলে ব্যাকআপ করুন। " +
-                            "সাইন-ইন টোকেন কখনো রপ্তানি হয় না — নতুন ইনস্টলে রিস্টোরের পর আবার সাইন ইন করুন।"
-                    } else {
-                        "Back up your settings, library, progress and downloads list to a file in Downloads. " +
-                            "Your sign-in token is never exported — sign in again after a restore on a fresh install."
-                    },
+                    ZaynI18n.t("Back up your settings, library, progress and downloads list to a file in Downloads. Your sign-in token is never exported — sign in again after a restore on a fresh install.", "আপনার সেটিংস, লাইব্রেরি, অগ্রগতি ও ডাউনলোডের তালিকা ডাউনলোডে একটি ফাইলে ব্যাকআপ করুন। সাইন-ইন টোকেন কখনো রপ্তানি হয় না — নতুন ইনস্টলে রিস্টোরের পর আবার সাইন ইন করুন।"),
                     color = spal.text, fontSize = 15.sp,
                     modifier = Modifier.weight(1f),
                     )
@@ -661,20 +644,16 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
                 }
                 if (!backup.lastFile.isNullOrBlank()) {
                     Spacer(Modifier.height(12.dp))
-                    Text((if (bn) "রাখা হয়েছে: " else "Saved: ") + backup.lastFile, color = spal.text, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 0.dp))
+                    Text((ZaynI18n.t("Saved: ", "রাখা হয়েছে: ")) + backup.lastFile, color = spal.text, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 0.dp))
                     if (!backup.lastPath.isNullOrBlank()) Text(backup.lastPath!!, color = spal.muted, fontSize = 13.sp)
                     Text("${AccountStrings.formatBytes(backup.lastBytes)}", color = spal.muted, fontSize = 13.sp)
                 }
                 ErrorText(spal, backup.error)
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    (if (bn) "স্বয়ংক্রিয় ব্যাকআপ: " else "Automatic backup: ") +
+                    (ZaynI18n.t("Automatic backup: ", "স্বয়ংক্রিয় ব্যাকআপ: ")) +
                         "${vm.settingString("backupFreq", "weekly")} → ${vm.settingString("backupFolder", "/Zayn Play/Backup")}. " +
-                        if (bn) {
-                            "সেটিংস → ব্যাকআপ ও রিস্টোরে বদলান। সর্বশেষ ৪টি ব্যাকআপ ফাইল রাখা হয়।"
-                        } else {
-                            "Change it in Settings → Backup & Restore. The latest 4 backup files are kept."
-                        },
+                        ZaynI18n.t("Change it in Settings → Backup & Restore. The latest 4 backup files are kept.", "সেটিংস → ব্যাকআপ ও রিস্টোরে বদলান। সর্বশেষ ৪টি ব্যাকআপ ফাইল রাখা হয়।"),
                     color = spal.muted, fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 0.dp),
                 )
@@ -694,18 +673,14 @@ fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     val dark = isSmokyDark()
     val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
     val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
-    SettingsScaffold(spal, vm, if (bn) "রিস্টোর" else "Restore", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
+    SettingsScaffold(spal, vm, ZaynI18n.t("Restore", "রিস্টোর"), onBack, smoky = true, subtitle = ZaynI18n.t("Your account sync", "আপনার অ্যাকাউন্ট সিঙ্ক"), currentTab = "g-upd") {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.Top) {
                     ZaynIconTile(ZaynGlyph.BACKUP, ZaynTiles.backup)
                     Spacer(Modifier.width(12.dp))
                     Text(
-                    if (bn) {
-                        "রিস্টোর ব্যাকআপ ফাইল এই ডিভাইসে মিশিয়ে দেয়। ডিভাইসের কিছু হারাবে না।"
-                    } else {
-                        "Restore merges a backup file into this device. Nothing on the device is lost."
-                    },
+                    ZaynI18n.t("Restore merges a backup file into this device. Nothing on the device is lost.", "রিস্টোর ব্যাকআপ ফাইল এই ডিভাইসে মিশিয়ে দেয়। ডিভাইসের কিছু হারাবে না।"),
                     color = spal.text, fontSize = 15.sp,
                     modifier = Modifier.weight(1f),
                     )
@@ -795,7 +770,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     // (v2.1.27 Fix 5) The direct Update screen: Settings → Update
     // lands here (see FIX5-REPORT.md for the one-line hub change in
     // SettingsScreens.kt) with the "Check for updates" option on it.
-    SettingsScaffold(spal, vm, if (bn) "আপডেট" else "Update", onBack, smoky = true, subtitle = if (bn) "আপডেট দেখুন" else "Check for updates", currentTab = "updater") {
+    SettingsScaffold(spal, vm, ZaynI18n.t("Update", "আপডেট"), onBack, smoky = true, subtitle = ZaynI18n.t("Check for updates", "আপডেট দেখুন"), currentTab = "updater") {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 // (v2.1.36 owner: update popup/screen must match the
@@ -812,7 +787,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     Spacer(Modifier.height(14.dp))
                     Text(
                         if (record != null && record.updateAvailable) {
-                            if (bn) "নতুন আপডেট এসেছে" else "New update available"
+                            ZaynI18n.t("New update available", "নতুন আপডেট এসেছে")
                         } else {
                             "Zayn Play"
                         },
@@ -828,7 +803,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     if (update.installedVersionCode > 0) {
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            (if (bn) "ইনস্টল করা versionCode: " else "Installed versionCode: ") +
+                            (ZaynI18n.t("Installed versionCode: ", "ইনস্টল করা versionCode: ")) +
                                 update.installedVersionCode,
                             color = spal.muted, fontSize = 12.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -859,7 +834,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                 }
                 Spacer(Modifier.height(16.dp))
                 if (record != null && record.updateAvailable) {
-                    Text((if (bn) "ফাইল: " else "Asset: ") + record.assetName, color = spal.muted, fontSize = 13.sp)
+                    Text((ZaynI18n.t("Asset: ", "ফাইল: ")) + record.assetName, color = spal.muted, fontSize = 13.sp)
                     // (v2.1.27 Fix 5) What's new — the FULL real release
                     // notes, machine-metadata lines stripped
                     // (cleanUpdateChangelog), never the old 500-char
@@ -875,7 +850,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                                 ZaynIconTile(ZaynGlyph.UPDATE, ZaynTiles.update, size = 24.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    if (record.version.isNotBlank()) (if (bn) "v${record.version}-এ নতুন কী" else "What's new in v${record.version}") else (if (bn) "নতুন কী" else "What's new"),
+                                    if (record.version.isNotBlank()) (ZaynI18n.t("What's new in v\$arg0", "v\$arg0-এ নতুন কী", "arg0" to (record.version))) else (ZaynI18n.t("What's new", "নতুন কী")),
                                     color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -897,13 +872,13 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     AccountPrimaryButton(
                         spal,
                         when {
-                            update.installing -> if (bn) "ইনস্টল হচ্ছে…" else "Installing…"
-                            update.downloading -> if (bn) "ডাউনলোড হচ্ছে…" else "Downloading…"
-                            update.downloaded -> if (bn) "এখন ইনস্টল করুন" else "Install now"
+                            update.installing -> ZaynI18n.t("Installing…", "ইনস্টল হচ্ছে…")
+                            update.downloading -> ZaynI18n.t("Downloading…", "ডাউনলোড হচ্ছে…")
+                            update.downloaded -> ZaynI18n.t("Install now", "এখন ইনস্টল করুন")
                             // (v2.1.33) Owner order: one Install tap —
                             // download with progress, then the install
                             // screen opens automatically.
-                            else -> if (bn) "ইনস্টল করুন" else "Install"
+                            else -> ZaynI18n.t("Install", "ইনস্টল করুন")
                         },
                         enabled = !update.downloading && !update.installing,
                     ) {
@@ -938,11 +913,11 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             when {
                                 update.downloadPct >= 0 && update.downloadTotalBytes > 0 ->
                                     "${update.downloadPct}% • ${AccountStrings.formatBytes(update.downloadedBytes)} / ${AccountStrings.formatBytes(update.downloadTotalBytes)}" +
-                                        if (bn) " — অ্যাপ বন্ধ করবেন না।" else " — do not close the app."
+                                        ZaynI18n.t(" — do not close the app.", " — অ্যাপ বন্ধ করবেন না।")
                                 update.downloadedBytes > 0 ->
                                     AccountStrings.formatBytes(update.downloadedBytes) +
-                                        if (bn) " ডাউনলোড হয়েছে — অ্যাপ বন্ধ করবেন না।" else " downloaded — do not close the app."
-                                else -> if (bn) "ডাউনলোড শুরু হচ্ছে…" else "Starting download…"
+                                        ZaynI18n.t(" downloaded — do not close the app.", " ডাউনলোড হয়েছে — অ্যাপ বন্ধ করবেন না।")
+                                else -> ZaynI18n.t("Starting download…", "ডাউনলোড শুরু হচ্ছে…")
                             },
                             color = spal.muted, fontSize = 13.sp,
                         )
@@ -969,10 +944,10 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     // colour (no explicit colour, so it greys out).
                     if (update.downloading || update.installing) {
                         AccountSecondaryButton(
-                            spal, if (bn) "আবার বসান" else "Reinstall", enabled = false,
+                            spal, ZaynI18n.t("Reinstall", "আবার বসান"), enabled = false,
                         ) { }
                     } else {
-                        AccountSecondaryButton(spal, if (bn) "আবার বসান" else "Reinstall") { vm.installUpdate() }
+                        AccountSecondaryButton(spal, ZaynI18n.t("Reinstall", "আবার বসান")) { vm.installUpdate() }
                     }
                     // (v2.1.27 Fix 5) The "check your update" option
                     // stays on the screen even when an update is
@@ -985,14 +960,14 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         AccountSecondaryButton(
                             spal,
                             if (update.checking) {
-                                if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
+                                ZaynI18n.t("Checking for updates…", "আপডেট দেখা হচ্ছে…")
                             } else {
-                                if (bn) "আপডেট দেখুন" else "Check for updates"
+                                ZaynI18n.t("Check for updates", "আপডেট দেখুন")
                             },
                             enabled = false,
                         ) { }
                     } else {
-                        AccountSecondaryButton(spal, if (bn) "আপডেট দেখুন" else "Check for updates") { vm.checkUpdate(manual = true) }
+                        AccountSecondaryButton(spal, ZaynI18n.t("Check for updates", "আপডেট দেখুন")) { vm.checkUpdate(manual = true) }
                     }
                 } else {
                     // (v2.1.25 Fix 5-ext) The check auto-runs on open,
@@ -1002,18 +977,18 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     StatusText(
                         spal,
                         update.statusText ?: (if (update.checking) {
-                            if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
+                            ZaynI18n.t("Checking for updates…", "আপডেট দেখা হচ্ছে…")
                         } else {
-                            if (bn) "আপডেট দেখতে নিচে ট্যাপ করুন।" else "Tap below to check for updates."
+                            ZaynI18n.t("Tap below to check for updates.", "আপডেট দেখতে নিচে ট্যাপ করুন।")
                         }),
                     )
                     Spacer(Modifier.height(8.dp))
                     AccountPrimaryButton(
                         spal,
                         if (update.checking) {
-                            if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
+                            ZaynI18n.t("Checking for updates…", "আপডেট দেখা হচ্ছে…")
                         } else {
-                            if (bn) "আপডেট দেখুন" else "Check for updates"
+                            ZaynI18n.t("Check for updates", "আপডেট দেখুন")
                         },
                         enabled = !update.checking,
                     ) {
@@ -1021,7 +996,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     }
                     if (update.downloaded) {
                         Spacer(Modifier.height(10.dp))
-                        AccountSecondaryButton(spal, if (bn) "ডাউনলোড করা আপডেট বসান" else "Install downloaded update") { vm.installUpdate() }
+                        AccountSecondaryButton(spal, ZaynI18n.t("Install downloaded update", "ডাউনলোড করা আপডেট বসান")) { vm.installUpdate() }
                     }
                 }
                 ErrorText(spal, update.error)
@@ -1031,11 +1006,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                 // downloaded/installing status next to the buttons.
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    if (bn) {
-                        "বসানোর আগে আপডেট যাচাই করা হয়। খারাপ ফাইলে ইনস্টলার কখনো চালু হয় না।"
-                    } else {
-                        "Updates are verified before installing. The installer never fires on bad bytes."
-                    },
+                    ZaynI18n.t("Updates are verified before installing. The installer never fires on bad bytes.", "বসানোর আগে আপডেট যাচাই করা হয়। খারাপ ফাইলে ইনস্টলার কখনো চালু হয় না।"),
                     color = spal.muted, fontSize = 12.sp, lineHeight = 16.sp,
                     modifier = Modifier.padding(horizontal = 0.dp),
                 )
