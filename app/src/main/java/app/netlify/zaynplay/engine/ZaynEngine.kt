@@ -6377,7 +6377,6 @@ class ZaynEngine(
                     // never fail the settings write itself.
                     try {
                         app.initClient(activity)
-            com.lagradost.cloudstream3.insecureApp.initClient(activity, ignoreSSL = true)
                         com.lagradost.cloudstream3.insecureApp.initClient(activity, ignoreSSL = true)
                     } catch (t: Throwable) {
                         EngineLogger.log("bridge", "HTTP client rebuild failed after $key change: ${t.javaClass.simpleName}")
@@ -11766,6 +11765,7 @@ class ZaynEngine(
             EngineApp.syncFlagsFromStore()
             PosterLoader.setDnsMode(EngineApp.dnsMode)
             app.initClient(activity)
+            com.lagradost.cloudstream3.insecureApp.initClient(activity, ignoreSSL = true)
         } catch (t: Throwable) {
             EngineLogger.log("bridge", "reset client rebuild failed: ${t.javaClass.simpleName}")
         }
