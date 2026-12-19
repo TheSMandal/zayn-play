@@ -300,6 +300,8 @@ object PosterLoader {
 
     private fun clearMemCache() {
         synchronized(memCache) { memCache.clear(); memIndex.clear(); memBytes = 0L }
+        // (ultimate opt) Icon cache also evicts under memory pressure.
+        synchronized(centeredIconCache) { centeredIconCache.clear() }
     }
 
     /** D9: evict the in-memory cache under memory pressure. */
@@ -329,16 +331,25 @@ object PosterLoader {
      * honoured exactly, like CloudStream. */
     private class PosterCachedDns(private val primary: Dns) : Dns {
         private val cache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
+        // (ultimate opt) Striped single-flight + bound: first paint of a
+        // rail used to fire parallel DoH lookups for one poster host,
+        // and the cache map never evicted.
+        private val locks = Array(64) { Any() }
 
         override fun lookup(hostname: String): List<InetAddress> {
-            val now = System.currentTimeMillis()
             cache[hostname]?.let { (ips, ts) ->
-                if (now - ts < DNS_CACHE_MS) return ips
+                if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
             }
-            val ips = primary.lookup(hostname)
-                .ifEmpty { throw UnknownHostException(hostname) }
-            cache[hostname] = ips to now
-            return ips
+            synchronized(locks[(hostname.hashCode() and Int.MAX_VALUE) % locks.size]) {
+                cache[hostname]?.let { (ips, ts) ->
+                    if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
+                }
+                val ips = primary.lookup(hostname)
+                    .ifEmpty { throw UnknownHostException(hostname) }
+                if (cache.size > 512) cache.clear()
+                cache[hostname] = ips to System.currentTimeMillis()
+                return ips
+            }
         }
 
         fun evict(hostname: String) {
