@@ -113,6 +113,52 @@ class ZaynDownloads(
         /** (v2.1.29 E-19) Foreground-service notification id. */
         const val FGS_NOTIFICATION_ID = 3099
 
+        /** (v2.9.0 F9) Canonical download identity: provider +
+         * content path (host/title independent) + season/episode.
+         * The old id hashed title+page URL+episodeData, so a
+         * healed/localised title or a provider host change
+         * minted a duplicate download of the same content, and
+         * two providers sharing title+URL collided. */
+        fun canonicalDownloadId(
+            providerName: String,
+            mediaUrl: String,
+            season: Int?,
+            episode: Int?,
+            episodeUrl: String?,
+        ): String {
+            val base = ZaynLibrary.canonicalContentKey(
+                episodeUrl?.takeIf { it.isNotBlank() } ?: mediaUrl,
+                providerName,
+            )
+            val input = base + "|s" + (season ?: -1) + "e" + (episode ?: -1)
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(input.toByteArray(Charsets.UTF_8))
+            return "dl-" + digest.joinToString("") { "%02x".format(it) }
+                .take(16)
+        }
+
+        /** Identity of a stored row, from its own fields. */
+        fun rowCanonicalId(entry: JSONObject): String? {
+            val provider = entry.str("providerName", "")
+            val media = entry.str("mediaId", "")
+                .takeIf { it.isNotBlank() && it != "null" }
+                ?: entry.str("episodeUrl", "")
+                    .takeIf { it.isNotBlank() && it != "null" }
+                ?: return null
+            if (provider.isBlank()) return null
+            return canonicalDownloadId(
+                provider,
+                media,
+                if (entry.has("season") && !entry.isNull("season")) {
+                    entry.optInt("season")
+                } else null,
+                if (entry.has("episode") && !entry.isNull("episode")) {
+                    entry.optInt("episode")
+                } else null,
+                null,
+            )
+        }
+
         /** (v2.1.29 E-19) Notification the FGS shows; reuses the
          * download progress title/text/pct. */
         fun buildFgsNotification(
@@ -409,7 +455,63 @@ class ZaynDownloads(
         }
     }
 
+    /** (v2.9.0 F9) Re-key inactive rows onto the canonical id.
+     * Active jobs keep their id (jobs/files are keyed by it);
+     * start() reuses them by identity instead. A partial file
+     * is renamed with the row; when the rename fails the old
+     * id stands so resume never breaks. Duplicates merge:
+     * done/active/newest wins. */
+    private fun migrateDownloadIds() {
+        try {
+            val map = store.readJsonMap(EngineStore.KEY_DOWNLOADS)
+            val keys = map.keys().asSequence().toList()
+            for (k in keys) {
+                if (jobs.containsKey(k)) continue
+                val entry = store.mapEntry(EngineStore.KEY_DOWNLOADS, k)
+                    ?: continue
+                val canonical = rowCanonicalId(entry) ?: continue
+                if (canonical == k) continue
+                val clash = store.mapEntry(EngineStore.KEY_DOWNLOADS, canonical)
+                if (clash != null) {
+                    val keepNew = entry.str("status") == "done" &&
+                        clash.str("status") != "done" ||
+                        entry.optLong("updatedAt", 0L) >
+                        clash.optLong("updatedAt", 0L)
+                    if (!keepNew) {
+                        store.removeMapEntry(EngineStore.KEY_DOWNLOADS, k)
+                        continue
+                    }
+                    if (jobs.containsKey(canonical)) continue
+                    store.removeMapEntry(EngineStore.KEY_DOWNLOADS, canonical)
+                }
+                // Rename the partial/finished app-folder file base.
+                val title = sanitizeFilename(entry.str("title", "video"))
+                val oldBase = File(downloadDir(), "$title-$k")
+                val newBase = File(downloadDir(), "$title-$canonical")
+                var renameOk = true
+                for (suffix in listOf("", ".part", ".mp4", ".mkv", ".m3u8")) {
+                    val from = File(oldBase.path + suffix)
+                    if (!from.exists()) continue
+                    val to = File(newBase.path + suffix)
+                    if (to.exists() || !from.renameTo(to)) {
+                        renameOk = false
+                    } else if (entry.str("path", "") == from.absolutePath) {
+                        entry.put("path", to.absolutePath)
+                    }
+                }
+                if (!renameOk) continue
+                entry.put("id", canonical)
+                store.putMapEntry(EngineStore.KEY_DOWNLOADS, canonical, entry)
+                store.removeMapEntry(EngineStore.KEY_DOWNLOADS, k)
+                progressStates.remove(k)?.let { progressStates[canonical] = it }
+            }
+        } catch (e: Exception) {
+            EngineLogger.log("download", "id migration failed ${e.javaClass.simpleName}")
+        }
+    }
+
     fun downloads(): JSONObject {
+        migrateDownloadIds()
         val map = store.readJsonMap(EngineStore.KEY_DOWNLOADS)
         val entries = mutableListOf<JSONObject>()
         val keys = map.keys()
@@ -642,6 +744,26 @@ class ZaynDownloads(
         episodeName: String = "",
     ): String? {
         if (store.getSettingBoolean("wifiOnly", false) && !isWifi()) return null
+        // (v2.9.0 F9) Same content under a pre-F9 id: reuse that
+        // row (and its partial file) instead of duplicating.
+        val identityId = canonicalDownloadId(
+            providerName, episodeUrl ?: link.url, season, episode, episodeUrl,
+        )
+        val effectiveId = if (store.mapEntry(EngineStore.KEY_DOWNLOADS, id) != null) {
+            id
+        } else {
+            val map = store.readJsonMap(EngineStore.KEY_DOWNLOADS)
+            var found: String? = null
+            val ks = map.keys()
+            while (ks.hasNext() && found == null) {
+                val k = ks.next()
+                val row = map.optJSONObject(k) ?: continue
+                if (rowCanonicalId(row) == identityId) found = k
+            }
+            found ?: id
+        }
+        @Suppress("NAME_SHADOWING")
+        val id = effectiveId
         val existing = store.mapEntry(EngineStore.KEY_DOWNLOADS, id)
         // (v0.2.11) C-15: a "done" entry whose file was deleted outside
         // the app is not done — fall through and re-download it.
