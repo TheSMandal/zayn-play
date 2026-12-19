@@ -30,10 +30,10 @@ const settings = read('account-ui/src/main/java/app/netlify/zaynplay/ui/account/
 const doh = read('app/src/main/java/com/lagradost/cloudstream3/network/DohProviders.kt');
 
 // --- version / README -------------------------------------------------
-check('version 2.9.2/2902', gradle.includes('versionCode = 2902') && gradle.includes('versionName = "2.9.2"'));
-check('readme badge 2.9.2', readme.includes('badge/version-2.9.2'));
+check('version 2.9.3/2903', gradle.includes('versionCode = 2903') && gradle.includes('versionName = "2.9.3"'));
+check('readme badge 2.9.3', readme.includes('badge/version-2.9.3'));
 const whatsNew = [...readme.matchAll(/## What's new in v([\d.]+)/g)].map((m) => m[1]);
-check('readme last3 whats-new', JSON.stringify(whatsNew) === '["2.9.2","2.9.1","2.9.0"]');
+check('readme last3 whats-new', JSON.stringify(whatsNew) === '["2.9.3","2.9.2","2.9.1"]');
 
 // --- updater routes ---------------------------------------------------
 check('no github REST api in updater', !updater.includes('api.github.com'));
