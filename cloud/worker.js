@@ -3516,6 +3516,79 @@ async function handleAppUpdateJson(request, env) {
 }
 
 
+// (v2.9.4) Shared CNC title fetch/upsert + scheduled
+// prewarm. Free-plan bound: <=50 subrequests/invocation,
+// so one cron run fetches main.php x3 + at most 40
+// post.php misses and one D1 upsert. Every 15 min that
+// is up to ~3,840 title fetches/day against ~965 live
+// unique ids (nf 350 + pv 427 + hs 188 measured
+// 2026-12-20), so the shared cache stays warm for every
+// user/device/reinstall; app batch then answers from D1.
+const CNC_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36";
+async function fetchCncTitle(ott, id) {
+  try {
+    const up = await fetch(
+      "https://tv.imgcdn.kim/newtv/post.php?id=" + encodeURIComponent(id),
+      { headers: { "ott": ott, "Referer": "https://tv.imgcdn.kim/newtv/",
+          "User-Agent": CNC_UA, "Accept": "application/json" },
+        redirect: "manual", signal: AbortSignal.timeout(6000) });
+    if (!up.ok) return "";
+    const obj = JSON.parse((await up.text()).slice(0, 65536));
+    const t = typeof obj.title === "string" ? obj.title.trim() :
+      (typeof obj.title_name === "string" ? obj.title_name.trim() : "");
+    return t && t.toLowerCase() !== "null" ? t.slice(0, 300) : "";
+  } catch { return ""; }
+}
+async function ensureCncTables(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS cnc_titles (
+    key TEXT PRIMARY KEY, title TEXT NOT NULL, fetched_at INTEGER NOT NULL)`).run();
+}
+async function prewarmCncTitles(env) {
+  await ensureCncTables(env);
+  const now = Math.floor(Date.now() / 1000);
+  const wanted = [];
+  const seen = new Set();
+  for (const ott of ["nf", "pv", "hs"]) {
+    try {
+      const r = await fetch("https://tv.imgcdn.kim/newtv/main.php",
+        { headers: { "ott": ott, "Referer": "https://tv.imgcdn.kim/newtv/",
+            "User-Agent": CNC_UA, "Accept": "application/json" },
+          redirect: "manual", signal: AbortSignal.timeout(8000) });
+      if (!r.ok) continue;
+      const doc = JSON.parse((await r.text()).slice(0, 1048576));
+      for (const p of (doc.post || [])) {
+        for (const id of String(p.ids || "").split(",")) {
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) continue;
+          const key = ott + "|" + id;
+          if (!seen.has(key)) { seen.add(key); wanted.push({ ott, id, key }); }
+        }
+      }
+    } catch { /* next ott / next cron run */ }
+  }
+  if (!wanted.length) return;
+  // Fresh positive rows are skipped; fetch misses/stale
+  // in feed order (first rails first), max 40 per run.
+  const rows = await env.DB.prepare(
+    "SELECT key,title,fetched_at FROM cnc_titles").all();
+  const cached = new Map((rows.results || []).map(r => [r.key, r]));
+  const misses = wanted.filter(x => {
+    const r = cached.get(x.key);
+    if (!r) return true;
+    const ttl = r.title ? 14 * 86400 : 600;
+    return now - Number(r.fetched_at) >= ttl;
+  }).slice(0, 40);
+  if (!misses.length) return;
+  const fetched = await Promise.all(misses.map(async x =>
+    ({ ...x, title: await fetchCncTitle(x.ott, x.id) })));
+  const vals = fetched.map(() => "(?,?,?)").join(",");
+  const binds = [];
+  for (const x of fetched) binds.push(x.key, x.title, now);
+  await env.DB.prepare(
+    `INSERT INTO cnc_titles(key,title,fetched_at) VALUES ${vals}
+     ON CONFLICT(key) DO UPDATE SET title=excluded.title, fetched_at=excluded.fetched_at`
+  ).bind(...binds).run();
+}
+
 // POST /cnc/titles {items:[{ott,id}]} (auth, max 40): batch real
 // titles for CNC cards. Fixed upstream host only; D1 shared cache.
 async function handleCncTitles(request, env) {
@@ -3602,6 +3675,9 @@ async function handleCncTitles(request, env) {
 // ---------------------------------------------------------------------------
 
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(prewarmCncTitles(env));
+  },
   async fetch(request, env, ctx) {
     try {
       const url = new URL(request.url);
