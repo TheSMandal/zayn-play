@@ -46,7 +46,7 @@ check('new inner explicit OFF', ze.includes('store.setProviderOn(id, name, false
 check('removed inner tombstone', ze.includes('store.tombstoneProviderKeys(removed.map'));
 check('normalised rename migrate', ze.includes('normaliseName(it) == normaliseName(old)'));
 check('snapshot refresh + silent notify', ze.includes('"pluginsUpdated"') && ma.includes('onPluginsUpdatedSilently'));
-check('manual honest failed text', pvm.includes('repoRefreshDone'));
+check('manual honest failed text', pvm.includes('pluginUpdateResult'));
 check('refresh strings honest counts', read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersStrings.kt').includes('repoRefreshDone'));
 check('no toast in auto path', !ze.includes('toast('));
 check('title promoteVisible', te.includes('fun promoteVisible'));
