@@ -3515,6 +3515,88 @@ async function handleAppUpdateJson(request, env) {
   return new Response(serve.body, { status: 200, headers });
 }
 
+
+// POST /cnc/titles {items:[{ott,id}]} (auth, max 40): batch real
+// titles for CNC cards. Fixed upstream host only; D1 shared cache.
+async function handleCncTitles(request, env) {
+  const { session, response } = await requireAuth(request, env);
+  if (!session) return response;
+  const body = await readJsonBody(request);
+  const items = body && Array.isArray(body.items) ? body.items : null;
+  if (!items || items.length === 0 || items.length > 40) {
+    return errorResponse(400, "invalid_items", "items must contain 1-40 entries.");
+  }
+  const clean = [];
+  const seen = new Set();
+  for (const it of items) {
+    const ott = it && typeof it.ott === "string" ? it.ott : "";
+    const id = it && typeof it.id === "string" ? it.id : "";
+    if (!["nf", "pv", "hs"].includes(ott) || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+      return errorResponse(400, "invalid_item", "Invalid ott or id.");
+    }
+    const key = ott + "|" + id;
+    if (!seen.has(key)) { seen.add(key); clean.push({ ott, id, key }); }
+  }
+  const now = Math.floor(Date.now() / 1000);
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS cnc_titles (
+    key TEXT PRIMARY KEY, title TEXT NOT NULL, fetched_at INTEGER NOT NULL)`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS cnc_title_rate (
+    user_id INTEGER NOT NULL, minute INTEGER NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY(user_id, minute))`).run();
+  const minute = Math.floor(now / 60);
+  const rate = await env.DB.prepare(
+    `INSERT INTO cnc_title_rate(user_id,minute,count) VALUES(?,?,1)
+     ON CONFLICT(user_id,minute) DO UPDATE SET count=count+1 RETURNING count`
+  ).bind(session.userId, minute).first();
+  if (rate && Number(rate.count) > 60) {
+    return errorResponse(429, "rate_limited", "Too many title requests.");
+  }
+  const titles = {};
+  const misses = [];
+  const ph = clean.map(() => "?").join(",");
+  const rows = await env.DB.prepare(
+    `SELECT key,title,fetched_at FROM cnc_titles WHERE key IN (${ph})`
+  ).bind(...clean.map(x => x.key)).all();
+  const cached = new Map((rows.results || []).map(r => [r.key, r]));
+  for (const x of clean) {
+    const r = cached.get(x.key);
+    const ttl = r && r.title ? 14 * 86400 : 600;
+    if (r && now - Number(r.fetched_at) < ttl) {
+      if (r.title) titles[x.key] = r.title;
+    } else misses.push(x);
+  }
+  const fetched = await Promise.all(misses.map(async (x) => {
+    let title = "";
+    try {
+      const up = await fetch(
+        "https://tv.imgcdn.kim/newtv/post.php?id=" + encodeURIComponent(x.id),
+        { headers: { "ott": x.ott, "Referer": "https://tv.imgcdn.kim/newtv/",
+            "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
+            "Accept": "application/json" },
+          redirect: "manual", signal: AbortSignal.timeout(6000) });
+      if (up.ok) {
+        const text = (await up.text()).slice(0, 65536);
+        const obj = JSON.parse(text);
+        const t = typeof obj.title === "string" ? obj.title.trim() :
+          (typeof obj.title_name === "string" ? obj.title_name.trim() : "");
+        if (t && t.toLowerCase() !== "null") title = t.slice(0, 300);
+      }
+    } catch { title = ""; }
+    return { ...x, title };
+  }));
+  for (const x of fetched) if (x.title) titles[x.key] = x.title;
+  if (fetched.length) {
+    const vals = fetched.map(() => "(?,?,?)").join(",");
+    const binds = [];
+    for (const x of fetched) binds.push(x.key, x.title, now);
+    await env.DB.prepare(
+      `INSERT INTO cnc_titles(key,title,fetched_at) VALUES ${vals}
+       ON CONFLICT(key) DO UPDATE SET title=excluded.title, fetched_at=excluded.fetched_at`
+    ).bind(...binds).run();
+  }
+  return jsonResponse(200, { titles });
+}
+
 // ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
@@ -3537,6 +3619,7 @@ export default {
       // return of a rejected promise escapes this try/catch in an async
       // function, so a handler failure would surface as an unhandled
       // Worker exception instead of the 500 JSON below.
+      if (method === "POST" && path === "/cnc/titles") return await handleCncTitles(request, env);
       if (method === "POST" && path === "/auth/otp/request") return await handleOtpRequest(request, env);
       if (method === "POST" && path === "/auth/otp/verify") return await handleOtpVerify(request, env);
       if (method === "POST" && path === "/auth/signout") return await handleSignout(request, env);
