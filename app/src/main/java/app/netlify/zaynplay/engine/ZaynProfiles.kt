@@ -50,6 +50,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
 
     companion object {
         private const val KEY = "zayn/profiles"
+        private const val KEY_CORRUPT_BACKUP = "zayn/profilesCorruptBackup"
         private val LOCK = Any()
 
         /** Settings that belong to a profile (swapped on switch).
@@ -72,11 +73,25 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
 
     private fun loadDoc(): JSONObject? {
         val raw = prefs.getWrapper(KEY) ?: return null
-        return try {
+        val doc = try {
             JSONObject(raw).optJSONObject("v")
         } catch (e: Exception) {
             null
         }
+        if (doc == null) {
+            // (v2.9.0 F6) Corrupt document: quarantine the raw
+            // bytes before docLocked() creates a fresh profile
+            // over them — the old shape silently overwrote the
+            // only copy of every profile bundle.
+            try {
+                if (prefs.getWrapper(KEY_CORRUPT_BACKUP) == null) {
+                    prefs.setWrapper(KEY_CORRUPT_BACKUP, raw)
+                }
+            } catch (e: Exception) {
+            }
+            EngineLogger.log("profiles", "corrupt profiles document quarantined")
+        }
+        return doc
     }
 
     private fun saveDoc(doc: JSONObject): Boolean =
@@ -137,6 +152,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 .also { profile.put("bundle", it) }
             edit(bundle)
             profile.put("updatedAt", System.currentTimeMillis())
+            // (v2.9.0 F6) Report the real save outcome: callers
+            // acked admin commands as applied even when the
+            // bundle write never landed.
             saveDoc(doc)
         }
 
@@ -442,6 +460,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         if (photo != null) profile.put("photo", photo)
         profile.put("updatedAt", System.currentTimeMillis())
         touchMeta(doc)
+        // (v2.9.0 F6) Save first; live settings only after the
+        // document write lands.
+        if (!saveDoc(doc)) return err("write_failed", "Could not save the profile")
         if (isActive) {
             store.setSetting("profileName", cleanName)
             if (photo != null) {
@@ -449,7 +470,6 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 store.setSetting("profilePhotoSource", if (photo.isNotBlank()) "manual" else "")
             }
         }
-        if (!saveDoc(doc)) return err("write_failed", "Could not save the profile")
         ok()
     }
 
@@ -506,10 +526,20 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         if (doc.str("activeId", "") == id) return ok()
         if (!pinOk(target, pin)) return err("wrong_pin", "Wrong PIN")
         captureActiveLocked(doc)
-        val changed = applyBundleLocked(target)
         doc.put("activeId", id)
         touchMeta(doc)
+        // (v2.9.0 F6) Persist BEFORE applying the bundle: the
+        // old order swapped the live stores first, so a failed
+        // save left live data on the new profile while the
+        // document still named the old one active.
         if (!saveDoc(doc)) return err("write_failed", "Could not switch profile")
+        val changed = applyBundleLocked(target)
+        // (v2.9.0 F19) Cached responses belong to the previous
+        // profile's provider set/cookies: evict on switch.
+        try {
+            com.lagradost.cloudstream3.network.clearSharedHttpCache()
+        } catch (e: Exception) {
+        }
         EngineLogger.log("profiles", "profile switched")
         ok(JSONObject().put("changedProviders", JSONArray(changed)))
     }
@@ -640,9 +670,11 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             return JSONObject().put("entry", "pin").put("id", target.str("id", ""))
         }
         captureActiveLocked(doc)
-        val changed = applyBundleLocked(target)
         doc.put("activeId", target.str("id", ""))
-        saveDoc(doc)
+        if (!saveDoc(doc)) {
+            return JSONObject().put("entry", "home")
+        }
+        val changed = applyBundleLocked(target)
         JSONObject()
             .put("entry", "home")
             // (v2.2.0) Explicit switched flag: UI must clear every
@@ -734,6 +766,82 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         }
     }
 
+    /** (v2.9.0 F14) Re-key every profile bundle when a repo
+     * identity folds: provOn/provOnAt keys, hiddenRepos,
+     * providerOrder and savedProvider in NON-active bundles
+     * kept the dropped id, so switching profile resurrected a
+     * dead repo identity (providers OFF / repo visible again). */
+    fun rekeyRepoId(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        synchronized(LOCK) {
+            val doc = loadDoc() ?: return
+            var changed = false
+            val arr = profilesOf(doc)
+            for (i in 0 until arr.length()) {
+                val bundle = arr.optJSONObject(i)
+                    ?.optJSONObject("bundle") ?: continue
+                for (section in listOf("provOn", "provOnAt")) {
+                    val map = bundle.optJSONObject(section) ?: continue
+                    val out = JSONObject()
+                    val keys = map.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val nk = if (k.startsWith("$oldRepoId|")) {
+                            changed = true
+                            "$newRepoId|" + k.substringAfter("|")
+                        } else k
+                        if (section == "provOnAt") {
+                            val at = map.optLong(k, 0L)
+                            if (at >= out.optLong(nk, 0L)) out.put(nk, at)
+                        } else if (!out.has(nk)) {
+                            out.put(nk, map.opt(k))
+                        } else {
+                            // (F14) Collision: latest decision
+                            // wins, never first/OR (an older ON
+                            // must not resurrect a newer OFF).
+                            val atMap = bundle.optJSONObject("provOnAt")
+                            val existingKey = if (nk == k) {
+                                "$oldRepoId|" + k.substringAfter("|")
+                            } else k
+                            val thisAt = atMap?.optLong(k, 0L) ?: 0L
+                            val otherAt =
+                                atMap?.optLong(existingKey, 0L) ?: 0L
+                            if (thisAt > otherAt) out.put(nk, map.opt(k))
+                        }
+                    }
+                    bundle.put(section, out)
+                }
+                val settings = bundle.optJSONObject("settings") ?: continue
+                for (listKey in listOf("hiddenRepos", "providerOrder")) {
+                    val list = settings.optJSONArray(listKey) ?: continue
+                    val next = JSONArray()
+                    val seen = mutableSetOf<String>()
+                    for (j in 0 until list.length()) {
+                        var v = list.str(j)
+                        if (v == oldRepoId) {
+                            v = newRepoId
+                            changed = true
+                        } else if (v.startsWith("$oldRepoId|")) {
+                            v = "$newRepoId|" + v.substringAfter("|")
+                            changed = true
+                        }
+                        if (v.isNotBlank() && seen.add(v)) next.put(v)
+                    }
+                    settings.put(listKey, next)
+                }
+                val saved = settings.str("savedProvider", "")
+                if (saved.startsWith("$oldRepoId|")) {
+                    settings.put(
+                        "savedProvider",
+                        "$newRepoId|" + saved.substringAfter("|"),
+                    )
+                    changed = true
+                }
+            }
+            if (changed) saveDoc(doc)
+        }
+    }
+
     // ---- sync export / import ----
 
     /**
@@ -745,7 +853,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
     fun exportDoc(includeSecrets: Boolean): JSONObject = synchronized(LOCK) {
         val doc = docLocked()
         captureActiveLocked(doc)
-        saveDoc(doc)
+        if (!saveDoc(doc)) {
+            EngineLogger.log("profiles", "export capture save failed")
+        }
         val copy = JSONObject(doc.toString())
         if (!includeSecrets) {
             val arr = profilesOf(copy)
@@ -826,6 +936,32 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         return changed
     }
 
+    /** (v2.9.0 F6) Merge library/progress rows of two bundles
+     * by updatedAt (newest row wins, tombstones included) so
+     * adopting the newer profile document cannot drop a newer
+     * local row the other device had not seen yet. */
+    private fun mergeBundleRows(local: JSONObject, incoming: JSONObject) {
+        val localBundle = local.optJSONObject("bundle") ?: return
+        val incBundle = incoming.optJSONObject("bundle") ?: return
+        for (section in listOf("library", "progress")) {
+            val incRows = incBundle.optJSONObject(section) ?: continue
+            val localRows = localBundle.optJSONObject(section)
+                ?: JSONObject().also { localBundle.put(section, it) }
+            val keys = incRows.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val incRow = incRows.optJSONObject(k) ?: continue
+                val localRow = localRows.optJSONObject(k)
+                if (localRow == null ||
+                    incRow.optLong("updatedAt", 0L) >=
+                    localRow.optLong("updatedAt", 0L)
+                ) {
+                    localRows.put(k, JSONObject(incRow.toString()))
+                }
+            }
+        }
+    }
+
     fun mergeImported(incoming: JSONObject?): List<String> = synchronized(LOCK) {
         if (incoming == null) return emptyList()
         val incomingProfiles = incoming.optJSONArray("profiles") ?: return emptyList()
@@ -851,14 +987,19 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 ?: return emptyList()
             adopted.put("activeId", target.str("id", ""))
             adopted.put("userManaged", true)
+            if (!saveDoc(adopted)) {
+                EngineLogger.log("profiles", "adopted profiles save failed")
+                return emptyList()
+            }
             val changed = applyBundleLocked(target)
-            saveDoc(adopted)
             EngineLogger.log("profiles", "profiles adopted from account snapshot")
             return changed
         }
 
         captureActiveLocked(doc)
-        val localById = HashMap<String, JSONObject>()
+        // (v2.9.0 F6) LinkedHashMap: HashMap iteration scrambled
+        // the user's profile order on every sync merge.
+        val localById = LinkedHashMap<String, JSONObject>()
         val localArr = profilesOf(doc)
         for (i in 0 until localArr.length()) {
             val p = localArr.optJSONObject(i) ?: continue
@@ -894,6 +1035,13 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             if (local != null && mergeBundleDecisions(local, inc) && id == activeId) {
                 activeDecisionsChanged = true
             }
+            if (local != null &&
+                inc.optLong("updatedAt", 0L) <= local.optLong("updatedAt", 0L)
+            ) {
+                // (v2.9.0 F6) Older document, possibly newer rows:
+                // merge rows by their own timestamps either way.
+                mergeBundleRows(local, inc)
+            }
             when {
                 local == null -> localById[id] = JSONObject(inc.toString())
                 inc.optLong("updatedAt", 0L) > local.optLong("updatedAt", 0L) -> {
@@ -918,6 +1066,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                             adopted.put("photo", local.str("photo", ""))
                         }
                         mergeBundleDecisions(adopted, local)
+                        mergeBundleRows(adopted, local)
                         localById[id] = adopted
                         activeBundleToApply = adopted
                     } else {
@@ -937,6 +1086,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                             adopted.put("photo", local.str("photo", ""))
                         }
                         mergeBundleDecisions(adopted, local)
+                        mergeBundleRows(adopted, local)
                         localById[id] = adopted
                     }
                 }
@@ -976,7 +1126,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             changed = applyBundleLocked(toApply)
         }
         captureActiveLocked(doc)
-        saveDoc(doc)
+        if (!saveDoc(doc)) {
+            EngineLogger.log("profiles", "merged profiles save failed")
+        }
         EngineLogger.log("profiles", "profiles merged from snapshot")
         changed
     }
