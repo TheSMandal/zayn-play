@@ -348,6 +348,9 @@ data class LibraryEntry(
     /** (v2.1.75) Real provider icon identity (engine-stamped). */
     val providerIconUrl: String = "",
     val providerPluginName: String = "",
+    /** (plugin-auto round) Engine-stamped repo/api identity. */
+    val repoId: String = "",
+    val apiName: String = "",
 )
 
 /** One Watch History row (from progressAll, finished included). */
