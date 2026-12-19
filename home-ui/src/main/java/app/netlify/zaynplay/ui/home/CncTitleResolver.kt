@@ -1,8 +1,11 @@
 package app.netlify.zaynplay.ui.home
 
+import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -43,15 +46,56 @@ object CncTitleResolver {
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
     private const val MAX_CACHE = 2000
-    private const val NEGATIVE_MS = 2 * 60_000L
+    private const val NEGATIVE_MS = 20_000L
 
-    private val client: OkHttpClient by lazy {
+    // (CNC/DNS audit) The resolver used plain system DNS
+    // always, ignoring the app DNS setting — on a network
+    // where system DNS cannot reach tv.imgcdn.kim every
+    // title stayed blank while posters (app DNS) arrived.
+    // Client now follows the app DNS mode, rebuilds on mode
+    // change, and clears the negative cache with it.
+    @Volatile private var appContext: Context? = null
+    @Volatile private var dnsMode: Int = 9
+    @Volatile private var cachedClient: Pair<Int, OkHttpClient>? = null
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+        SmartDns.init(context.applicationContext)
+    }
+
+    fun onDnsModeChanged(mode: Int) {
+        dnsMode = mode
+        cachedClient = null
+        negativeUntil.clear()
+        Log.i("CncTitle", "dns mode -> $mode, client rebuilt")
+    }
+
+    private fun clientFor(dns: Dns): OkHttpClient =
         OkHttpClient.Builder()
+            .dns(dns)
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .callTimeout(7, TimeUnit.SECONDS)
             .build()
+
+    private fun appDnsClient(): OkHttpClient {
+        val mode = PosterLoader.currentDnsMode()
+        cachedClient?.let { if (it.first == mode) return it.second }
+        if (mode == 9) appContext?.let { SmartDns.init(it) }
+        val built = clientFor(PosterLoader.dnsForMode(mode))
+        cachedClient = mode to built
+        return built
     }
+
+    /** Cheap title-only card: blank title, poster present,
+     * CNC id + ott known — post.php is the whole heal. */
+    fun isCheapTitleCard(item: HomeItem): Boolean =
+        item.title.isBlank() && item.poster.isNotBlank() &&
+            item.url.trimStart().startsWith("{") &&
+            item.url.contains("\"id\"") &&
+            (ottFor(item.providerName, item.apiName) != null ||
+                item.poster.contains("imgcdn.kim/pv/") ||
+                item.poster.contains("imgcdn.kim/hs/"))
 
     /** ott|id -> real title (success only, bounded). */
     private val cache = ConcurrentHashMap<String, String>()
@@ -127,26 +171,68 @@ object CncTitleResolver {
         if ((negativeUntil[key] ?: 0L) > System.currentTimeMillis()) return ""
         val title = try {
             withContext(Dispatchers.IO) {
-                val req = Request.Builder()
-                    .url("$BASE?id=" + URLEncoder.encode(id, "UTF-8"))
-                    .header("User-Agent", UA)
-                    .header("ott", ott)
-                    .header("Referer", "https://tv.imgcdn.kim/newtv/")
-                    .header("Accept", "application/json")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use ""
-                    val body = resp.body?.string() ?: return@use ""
-                    val obj = JSONObject(body)
-                    // Real title fields only, in backend order.
-                    listOf("title", "title_name", "name")
-                        .firstNotNullOfOrNull { k ->
-                            obj.optString(k, "").trim().takeIf {
-                                it.isNotBlank() &&
-                                    !it.equals("null", ignoreCase = true)
+                // Fallback chain: app DNS first, then system,
+                // then Smart DNS — one dead resolver path must
+                // not blank every title. Each leg bounded by
+                // the client call timeout.
+                val legs = listOf(
+                    "app" to appDnsClient(),
+                    "system" to clientFor(Dns.SYSTEM),
+                    "smart" to clientFor(SmartDns),
+                )
+                var result = ""
+                for ((legName, legClient) in legs) {
+                    result = try {
+                        val req = Request.Builder()
+                            .url(
+                                "$BASE?id=" +
+                                    URLEncoder.encode(id, "UTF-8"),
+                            )
+                            .header("User-Agent", UA)
+                            .header("ott", ott)
+                            .header(
+                                "Referer",
+                                "https://tv.imgcdn.kim/newtv/",
+                            )
+                            .header("Accept", "application/json")
+                            .build()
+                        legClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                Log.i(
+                                    "CncTitle",
+                                    "ott=$ott leg=$legName " +
+                                        "http=${resp.code}",
+                                )
+                                return@use ""
                             }
-                        } ?: ""
+                            val body = resp.body?.string()
+                                ?: return@use ""
+                            val obj = JSONObject(body)
+                            listOf("title", "title_name", "name")
+                                .firstNotNullOfOrNull { k ->
+                                    obj.optString(k, "").trim()
+                                        .takeIf {
+                                            it.isNotBlank() &&
+                                                !it.equals(
+                                                    "null",
+                                                    ignoreCase = true,
+                                                )
+                                        }
+                                } ?: ""
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.i(
+                            "CncTitle",
+                            "ott=$ott leg=$legName " +
+                                "fail=${e.javaClass.simpleName}",
+                        )
+                        ""
+                    }
+                    if (result.isNotBlank()) break
                 }
+                result
             }
         } catch (e: CancellationException) {
             throw e
