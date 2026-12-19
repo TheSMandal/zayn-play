@@ -110,6 +110,12 @@ class TitleEnricher(
         // fan-out; two probes still leave the per-host HTTP cap
         // (5) mostly to sections/posters.
         private val feedTitleSemaphore = Semaphore(2)
+        // (CNC audit) Cheap title-only lane: post.php probes
+        // (~0.5 s, no provider load) run 10-wide, separate
+        // from the 4-wide full-load budget, so a whole CNC
+        // feed of blank titles heals in seconds, visible
+        // cards first via the same queue order.
+        private val cheapTitleSemaphore = Semaphore(10)
         // (poster-regression fix) The plugin-auto round raised
         // probe budgets to 45 s/85 s and kept priority probes
         // alive across feed starts; on the owner's phone posters
@@ -604,7 +610,9 @@ class TitleEnricher(
                         System.currentTimeMillis() < foregroundBusyUntilMs
                     fun eligible(item: HomeItem): Boolean {
                         if (foregroundBusy) return false
-                        if (feedActive && itemKey(item) !in priorityKeys) return false
+                        if (feedActive && itemKey(item) !in priorityKeys &&
+                            !CncTitleResolver.isCheapTitleCard(item)
+                        ) return false
                         if (cooldownKeys(item).any { it in sharedProbeKeys }) return false
                         return true
                     }
@@ -666,7 +674,8 @@ class TitleEnricher(
         while (true) {
             isPriority = synchronized(lock) { key in priorityKeys }
             val remaining = foregroundBusyUntilMs - System.currentTimeMillis()
-            val feedPark = isForegroundFeedActive() && !isPriority
+            val feedPark = isForegroundFeedActive() && !isPriority &&
+                !CncTitleResolver.isCheapTitleCard(item)
             if (remaining <= 0L && !playbackActive && !feedPark) break
             delay(remaining.coerceIn(50L, 500L))
         }
@@ -678,8 +687,12 @@ class TitleEnricher(
             val fetchHandle = Job(currentCoroutineContext()[Job])
             inFlightAttemptJobs[fetchHandle] = isPriority
             try {
-                val timeoutMs =
-                    if (isPriority) PRIORITY_ATTEMPT_TIMEOUT_MS else ATTEMPT_TIMEOUT_MS
+                val cheap = CncTitleResolver.isCheapTitleCard(item)
+                val timeoutMs = when {
+                    cheap -> 8_000L
+                    isPriority -> PRIORITY_ATTEMPT_TIMEOUT_MS
+                    else -> ATTEMPT_TIMEOUT_MS
+                }
                 // (v2.8.9) Timeout starts AFTER the permits are
                 // held: permit wait used to eat the whole budget,
                 // so queued probes timed out before ever starting
@@ -702,12 +715,13 @@ class TitleEnricher(
                         withTimeoutOrNull(timeoutMs) { fetchHeal(item) }
                     }
                 }
-                val result = if (isForegroundFeedActive() && isPriority) {
-                    feedTitleSemaphore.withPermit {
-                        sharedSemaphore.withPermit { fetchOnce() }
-                    }
-                } else {
-                    sharedSemaphore.withPermit { fetchOnce() }
+                val result = when {
+                    cheap -> cheapTitleSemaphore.withPermit { fetchOnce() }
+                    isForegroundFeedActive() && isPriority ->
+                        feedTitleSemaphore.withPermit {
+                            sharedSemaphore.withPermit { fetchOnce() }
+                        }
+                    else -> sharedSemaphore.withPermit { fetchOnce() }
                 }
                 if (!fetchStarted) {
                     // Never started (permit wait cancelled by a
