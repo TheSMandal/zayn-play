@@ -81,6 +81,10 @@ data class ProvidersUiState(
     /** (v2.1.39) Repo-detail All ON/OFF in flight: repoId -> target on. */
     val bulkToggleByRepo: Map<String, Boolean> = emptyMap(),
     val loadingRepoIds: Set<String> = emptySet(),
+    // (v2.9.0) Terminal per-repo load error code (network_error /
+    // http_error / repo_parse_error / timeout): the detail page
+    // renders it with Retry instead of spinning forever.
+    val repoLoadError: Map<String, String> = emptyMap(),
     val confirmDeleteRepoId: String? = null,
     val addRepoInput: String = "",
     val addRepoBusy: Boolean = false,
@@ -338,7 +342,7 @@ class ProvidersViewModel(
         }
     }
 
-    fun setSetting(key: String, value: Any?) {
+    fun setSetting(key: String, value: Any?, onSuccess: (() -> Unit)? = null) {
         // (v2.1.28 Fix 3) Optimistic paint, same as Account: the
         // plugAutoUpd switch waited for the IO round-trip before
         // flipping. Honest revert on failure.
@@ -365,15 +369,31 @@ class ProvidersViewModel(
                     else -> params.put("value", value.toString())
                 }
                 callData("settingsSet", params)
+                // (F12) Success callbacks (account push) run
+                // only after the write lands — pushing before
+                // exported the old order and cleared dirty.
+                onSuccess?.invoke()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        settings = previous.settings,
-                        plugAutoUpd = previous.plugAutoUpd,
-                        providerOrder = previous.providerOrder,
-                    )
+                // (F12) Revert only this key, preserving any
+                // concurrent change to other settings.
+                _uiState.update { state ->
+                    val snap = JSONObject(state.settings?.toString() ?: "{}")
+                    val prevSnap = previous.settings
+                    if (prevSnap != null && prevSnap.has(key)) {
+                        snap.put(key, prevSnap.opt(key))
+                    } else {
+                        snap.remove(key)
+                    }
+                    var s = state.copy(settings = snap)
+                    if (key == "plugAutoUpd") {
+                        s = s.copy(plugAutoUpd = previous.plugAutoUpd)
+                    }
+                    if (key == "providerOrder") {
+                        s = s.copy(providerOrder = previous.providerOrder)
+                    }
+                    s
                 }
                 toast(if (_uiState.value.isBengali) "সেটিংস সংরক্ষণ করা যায়নি" else "Could not save setting")
             }
@@ -481,6 +501,9 @@ class ProvidersViewModel(
                     for ((id, rows, fresh) in results) {
                         if (rows == null) {
                             dead.add(id)
+                            _uiState.update {
+                                it.copy(repoLoadError = it.repoLoadError + (id to "network_error"))
+                            }
                             // Keep last-good rows painted: a dead/
                             // offline manifest must not erase known
                             // providers or drop counts to zero.
@@ -491,6 +514,10 @@ class ProvidersViewModel(
                 }
                 applyCatalog(repos.map { freshRepos[it.id] ?: it }, byRepo, dead, seq)
             } catch (e: CancellationException) {
+                // (v2.9.0) Never leave catalogLoading stuck on.
+                if (seq == catalogSeq.get()) {
+                    _uiState.update { it.copy(catalogLoading = false) }
+                }
                 throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(catalogLoading = false, catalogError = (e as? EngineError)?.code ?: "engine_error") }
@@ -675,8 +702,17 @@ class ProvidersViewModel(
     }
 
     /** v2.1.13 A: load a repo's providers BEFORE navigating, never paint fallback rows. */
+    // (v2.9.0) Single-flight per repo: re-entering the detail page
+    // joins the running load instead of queueing another engine
+    // call behind the repo mutex (the queue is what pushed calls
+    // past the engine 120 s cap into a stuck spinner).
+    private val repoLoadJobs = mutableMapOf<String, Job>()
+
     fun ensureRepoLoaded(repoId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        synchronized(repoLoadJobs) {
+            if (repoLoadJobs[repoId]?.isActive == true) return
+        }
+        val job = viewModelScope.launch(Dispatchers.IO) {
             // (v2.1.28 Fix 1) Cache-first: snapshot rows paint
             // instantly; the manifest refresh follows and a failed
             // refresh keeps the known rows instead of marking the
@@ -696,28 +732,58 @@ class ProvidersViewModel(
             } catch (e: Exception) {
                 // No snapshot yet; network below is the only source.
             }
-            _uiState.update { it.copy(loadingRepoIds = it.loadingRepoIds + repoId) }
+            _uiState.update {
+                it.copy(
+                    loadingRepoIds = it.loadingRepoIds + repoId,
+                    repoLoadError = it.repoLoadError - repoId,
+                )
+            }
             try {
-                val rows = parseProviders(repoId, callData("repoProviders", JSONObject().put("repoId", repoId)))
+                // (v2.9.0) Bounded: manifest + plugin list are two
+                // 30 s legs worst case; 75 s caps the wait with an
+                // honest timeout error instead of endless loading.
+                // (The engine dispatch cap is 120 s and its
+                // TimeoutCancellationException used to propagate
+                // here and strand loadingRepoIds forever.)
+                val data = kotlinx.coroutines.withTimeoutOrNull(75_000) {
+                    callData("repoProviders", JSONObject().put("repoId", repoId))
+                } ?: throw EngineError("timeout", "Repository load timed out")
+                val rows = parseProviders(repoId, data)
+                val fresh = parseRepoItem(data.optJSONObject("repo"))
                 _uiState.update {
                     it.copy(
                         providersByRepo = it.providersByRepo + (repoId to guardRows(rows)),
-                        loadingRepoIds = it.loadingRepoIds - repoId,
+                        repos = if (fresh != null) {
+                            it.repos.map { r -> if (r.id == repoId) fresh else r }
+                        } else it.repos,
                         repoDead = it.repoDead - repoId,
+                        repoLoadError = it.repoLoadError - repoId,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val code = (e as? EngineError)?.code ?: "network_error"
                 _uiState.update {
                     val hasRows = it.providersByRepo[repoId]?.isNotEmpty() == true
                     it.copy(
-                        loadingRepoIds = it.loadingRepoIds - repoId,
                         repoDead = if (hasRows) it.repoDead else it.repoDead + repoId,
+                        repoLoadError = if (hasRows) it.repoLoadError
+                        else it.repoLoadError + (repoId to code),
                     )
+                }
+            } finally {
+                // (v2.9.0) Loading ALWAYS ends — success, error,
+                // timeout or cancellation.
+                _uiState.update { it.copy(loadingRepoIds = it.loadingRepoIds - repoId) }
+                synchronized(repoLoadJobs) {
+                    if (repoLoadJobs[repoId] === coroutineContext[Job]) {
+                        repoLoadJobs.remove(repoId)
+                    }
                 }
             }
         }
+        synchronized(repoLoadJobs) { repoLoadJobs[repoId] = job }
     }
 
     fun openRepo(repoId: String) {
@@ -1580,12 +1646,8 @@ class ProvidersViewModel(
             if (k in set) out.add(domKeys[di++]) else out.add(k)
         }
         while (di < domKeys.size) out.add(domKeys[di++])
-        setSetting("providerOrder", out)
-        _uiState.update { it.copy(providerOrder = out) }
-        // (v2.1.30 provider reorder) Same debounced account push as
-        // a toggle: an arrangement made here must also survive
-        // reinstall + login, not only a sheet drag.
-        onProviderToggled?.invoke()
+        // (F12) Account push only after the order write lands.
+        setSetting("providerOrder", out) { onProviderToggled?.invoke() }
     }
 
     fun setRepoTypeFilter(type: String) {
