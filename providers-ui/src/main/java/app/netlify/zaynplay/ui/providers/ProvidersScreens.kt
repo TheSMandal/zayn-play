@@ -282,7 +282,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
             fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
         )
-        state.addRepoPendingInput?.let { pending ->
+        state.addRepoPendingInput?.let {
             ProvidersCard(pal) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(
@@ -296,13 +296,6 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             color = pal.text,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold,
-                        )
-                        Text(
-                            pending,
-                            color = pal.muted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -361,11 +354,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                                 style = pal.gradientHeadingStyle(16.5.sp, FontWeight.ExtraBold),
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                repo.url, color = pal.muted, fontSize = 12.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(9.dp))
+                            Spacer(Modifier.height(7.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Pill(pal, ProvidersStrings.providersCount(bn, rows.size), false, ZaynTiles.providers)
                                 Pill(pal, ProvidersStrings.onPill(bn, onTotal), true, ZaynTiles.update)
@@ -521,7 +510,8 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
         item(key = "header") {
             RepoAppBar(
                 pal, repo?.name ?: ProvidersStrings.repositories(bn),
-                repo?.url ?: "",
+                ProvidersStrings.providersCount(bn, detailRows.size) +
+                    " · " + ProvidersStrings.onPill(bn, onTotal),
                 letterName = repo?.name,
                 iconUrl = repo?.iconUrl,
             )
