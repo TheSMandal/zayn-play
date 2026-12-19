@@ -189,7 +189,21 @@ start/resume, not mid-download handover.
   intentional TEST pins only (`player-ZaynPlayer-baseline-hash`,
   `version-name-2.8.7`).
 - Instant-loading checks: 15 PASS / 0 FAIL.
-- CI / APK size / SHA / cert: filled at delivery below.
+- CI run `50508721183` success at branch tip `8ad84e9fa7ad`
+  (artifact `17318540719`, five APKs). Earlier CI failures this
+  round were compile-only and fixed: `50506490571` (nullable
+  `old.optString`), `50507353888` (bare returns in extracted
+  Boolean function); intermediate success `50507214496` superseded.
+- Universal 52,262,612 B SHA-256
+  `a0b2708c5bcd41ed96a8a6068d9aabd027366fe7e8839a604757742896b7b0fc`;
+  arm64-v8a 27,829,798 B
+  `55afe3aab822e7e10b7f84c9aac7d6c33828321c865826a161b398066de83c63`;
+  armeabi-v7a 26,580,470 B `1622c8e7…e6fc5e`; x86 28,932,874 B
+  `11bfab88…7386`; x86_64 29,192,094 B `01d54ffc…ea4`.
+- Badging `app.netlify.zaynplay` / `2.8.7-phase3-fix-test` / 2807 /
+  minSdk 26 / targetSdk 34; permissions unchanged, no
+  POST_NOTIFICATIONS. Cert DER fingerprint all five:
+  `2671b2dde354cb29cdbba3199596614ceed26e8c7b8c993548ca4fa2c0c75b44`.
 - Main `d5fd7624` verified untouched; no merge/release.
 
 ## Phone checklist (owner)
