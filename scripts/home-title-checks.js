@@ -25,7 +25,7 @@ check('partial heal retries still-blank field', te.includes('Partial heal painte
 check('priority attempt timeout bounded 40s', te.includes('PRIORITY_ATTEMPT_TIMEOUT_MS = 40_000L') && te.includes('ATTEMPT_TIMEOUT_MS = 25_000L'));
 check('retry jobs tracked/cancelled', te.includes('retryJobs.forEach { it.cancel() }'));
 check('priority keys bounded', te.includes('priorityKeys.size > 512'));
-check('home priority = hero + first rail explicit', hvm.includes('priorityItems = state.heroItems + firstRail'));
+check('home priority = hero + first 3 every rail', hvm.includes('priorityItems = firstScreen'));
 check('viewport prioritise function', hvm.includes('fun prioritizeVisibleTitles'));
 check('rail reports visible indices', hs.includes('visibleItemsInfo.map { it.index }') && hs.includes('prioritizeVisibleTitles(visibleBlank)'));
 check('refreshing clears on partial paint', hvm.includes('refreshing = if (partial && (dynamic.isNotEmpty()'));
