@@ -67,6 +67,7 @@ import android.os.Looper
 import android.os.SystemClock
 import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.PosterLoader
+import app.netlify.zaynplay.ui.home.TitleEnricher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
@@ -91,6 +92,7 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.Collections
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import okhttp3.Request
 import com.lagradost.nicehttp.Requests.Companion.await
 import org.json.JSONArray
@@ -779,8 +781,6 @@ class ZaynEngine(
     // never stored (isSignedUrl) — a stale token must never be replayed.
     private data class ResolvedLinksEntry(val resolved: ResolvedLinks, val atMs: Long)
     private val resolvedLinksCache = ConcurrentHashMap<String, ResolvedLinksEntry>()
-    // (v1.0.28 D-F5) pluginUpdateCheck single-flight flag.
-    private val pluginUpdateCheckActive = AtomicBoolean(false)
 
     // (repo fix §2/§3) Per-provider background load jobs (CloudStream
     // MultiActiveQuery pattern): one job per "repoId|providerName" key.
@@ -3717,18 +3717,35 @@ class ZaynEngine(
             }
             // name (exact + normalised) -> (iconUrl, pluginName, on)
             val byName = HashMap<String, Triple<String, String, Boolean>>()
+            // (plugin-auto round) name -> identity candidates
+            // (repoId, apiName, on) for Library/Downloads rows
+            // that carry only a provider name: blank-title
+            // enrichment probed with a blank repoId and could
+            // resolve the wrong repo's same-named provider.
+            // Stamped only when unambiguous (one candidate, or
+            // exactly one ON candidate).
+            val identityByName =
+                HashMap<String, MutableList<Triple<String, String, Boolean>>>()
             for (repo in RepositoryManager.getRepositories()) {
                 val rid = repoId(repo.url)
                 if (rid in hidden) continue
                 for (row in snapshotRowsFor(repo)) {
                     val icon = row.str("iconUrl", "")
-                    if (icon.isBlank()) continue
                     val plugin = row.str("pluginName", "")
+                    val rowName = row.str("name", "")
+                    val on = "$rid|$rowName" in onKeys
+                    if (rowName.isNotBlank()) {
+                        for (k in listOf(rowName, normaliseName(rowName))) {
+                            val list = identityByName.getOrPut(k) { mutableListOf() }
+                            val cand = Triple(rid, rowName, on)
+                            if (cand !in list) list.add(cand)
+                        }
+                    }
+                    if (icon.isBlank()) continue
                     for (n in listOf(
-                        row.str("name", ""), plugin, row.str("internalName", ""),
+                        rowName, plugin, row.str("internalName", ""),
                     )) {
                         if (n.isBlank()) continue
-                        val on = "$rid|${row.str("name", "")}" in onKeys
                         for (k in listOf(n, normaliseName(n))) {
                             val cur = byName[k]
                             if (cur == null || (on && !cur.third)) {
@@ -3738,15 +3755,33 @@ class ZaynEngine(
                     }
                 }
             }
-            if (byName.isEmpty()) return data
+            if (byName.isEmpty() && identityByName.isEmpty()) return data
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                if (o.str("providerIconUrl", "").isNotBlank()) continue
                 val name = o.str("providerName", "").ifBlank { o.str("apiName", "") }
                 if (name.isBlank()) continue
-                val hit = byName[name] ?: byName[normaliseName(name)] ?: continue
-                o.put("providerIconUrl", hit.first)
-                if (hit.second.isNotBlank()) o.put("providerPluginName", hit.second)
+                if (o.str("providerIconUrl", "").isBlank()) {
+                    val hit = byName[name] ?: byName[normaliseName(name)]
+                    if (hit != null) {
+                        o.put("providerIconUrl", hit.first)
+                        if (hit.second.isNotBlank()) o.put("providerPluginName", hit.second)
+                    }
+                }
+                if (o.str("repoId", "").isBlank()) {
+                    val cands = identityByName[name]
+                        ?: identityByName[normaliseName(name)]
+                    val onCands = cands?.filter { it.third }.orEmpty()
+                    val pick = when {
+                        cands == null || cands.isEmpty() -> null
+                        onCands.size == 1 -> onCands[0]
+                        cands.size == 1 -> cands[0]
+                        else -> null // ambiguous: never invent identity
+                    }
+                    if (pick != null) {
+                        o.put("repoId", pick.first)
+                        if (o.str("apiName", "").isBlank()) o.put("apiName", pick.second)
+                    }
+                }
             }
         } catch (e: Exception) {
             // Icon stamping must never break the underlying read.
@@ -6459,6 +6494,12 @@ class ZaynEngine(
                 if (key == "backupFreq" || key == "backupFolder") {
                     ZaynBackupScheduler.schedule(activity, store)
                 }
+                // (plugin-auto round) Switching automatic plugin
+                // updates ON makes the app eligible at once
+                // (delayed/idle inside the scheduler, silent).
+                if (key == "plugAutoUpd" && value == true) {
+                    scheduleAutoPluginUpdate("setting-on", force = true)
+                }
                 ok(JSONObject().put("key", key).put("value", value))
             }
             "unknown_setting" -> err("unknown_setting", "Unknown setting: $key")
@@ -6471,114 +6512,670 @@ class ZaynEngine(
 
     // ---- E28 ----
 
-    // (v1.0.28 D-F5) Native 120 s timeout + single-flight for the
-    // update sweep (was: no timeout, and a second tap started a second
-    // concurrent sweep while the first ran on after the JS 30 s wait).
-    // A second call while one runs gets err("busy"). JS must wait
-    // 120 s for this call (the HTML worker owns the JS wait value).
-    private suspend fun pluginUpdateCheck(manual: Boolean): JSONObject {
-        if (!pluginUpdateCheckActive.compareAndSet(false, true)) {
-            return err("busy", "An update check is already running")
-        }
-        return try {
-            withTimeout(120_000) { pluginUpdateCheckInner(manual) }
-        } finally {
-            pluginUpdateCheckActive.set(false)
+    // ---- (plugin-auto round) plugin updates: manual + automatic ----
+    //
+    // Owner order: plugins (including sub-providers) update
+    // themselves silently on app open / at a suitable time; the
+    // manual Update button remains. Audit found NO auto trigger
+    // existed — plugAutoUpd defaulted true and the sweep honoured
+    // it, but the sole caller was the manual button.
+    //
+    // Sweep rules (both paths): only ON + admin-visible providers
+    // in non-hidden repos; signed-in and not banned; account /
+    // profile generation rechecked before every download; hash
+    // equality = up to date regardless of version; a missing
+    // stored record / .cs3 for an ON plugin is repaired by
+    // download; a failed update keeps the OLD plugin (.prev
+    // rollback until the new file loads AND registers APIs);
+    // a load-failed hash is stamped so auto never loops on it
+    // (manual may retry); OFF plugins are never downloaded or
+    // turned ON; sub-provider ON/OFF/order/selected survive a
+    // parent update, new inners default OFF, removed inners are
+    // purged + tombstoned so sync cannot resurrect them.
+
+    private val pluginUpdateLock = Any()
+    private var pluginUpdateDeferred: Deferred<JSONObject>? = null
+    private var pluginAutoLoopJob: Job? = null
+    private val pluginAutoForce = AtomicBoolean(false)
+    private val pluginAutoNudgeActive = AtomicBoolean(false)
+
+    private fun pluginAccountGeneration(): String =
+        cloudEmail().lowercase() + "|" + profiles.activeProfileId()
+
+    /**
+     * Schedule the silent auto check. Called on app open (boot
+     * ready), on every resume, and when plugAutoUpd is switched
+     * ON. Single-flight; the periodic loop keeps a long-open app
+     * checking at throttle expiry. Silent: no toast, ever.
+     */
+    fun scheduleAutoPluginUpdate(reason: String, force: Boolean = false) {
+        if (force) pluginAutoForce.set(true)
+        synchronized(pluginUpdateLock) {
+            if (pluginAutoLoopJob?.isActive == true) {
+                // Loop is sleeping until throttle expiry; a
+                // resume / setting-ON nudge rechecks eligibility
+                // soon instead of waiting out the sleep (the
+                // sweep itself is single-flight, so a nudge that
+                // races the loop joins the same sweep).
+                if (pluginAutoNudgeActive.compareAndSet(false, true)) {
+                    bridgeScope.launch {
+                        try {
+                            delay(20_000L)
+                            maybeAutoPluginUpdate(reason)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            EngineLogger.log(
+                                "plugin-auto",
+                                "nudge check threw ${e.javaClass.simpleName}",
+                            )
+                        } finally {
+                            pluginAutoNudgeActive.set(false)
+                        }
+                    }
+                }
+                return
+            }
+            pluginAutoLoopJob = bridgeScope.launch {
+                // First check: delayed + idle so it never races
+                // boot / login / profile settle / first feed.
+                delay(25_000L)
+                while (true) {
+                    try {
+                        maybeAutoPluginUpdate(reason)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        EngineLogger.log(
+                            "plugin-auto",
+                            "auto check threw ${e.javaClass.simpleName}",
+                        )
+                    }
+                    // Wake at throttle/retry expiry (bounded
+                    // recheck so login / setting flips are seen).
+                    val state = store.pluginAutoState()
+                    val now = System.currentTimeMillis()
+                    val nextAt = maxOf(
+                        state.optLong("lastSuccessAt", 0L) + PLUGIN_AUTO_THROTTLE_MS,
+                        state.optLong("nextRetryAt", 0L),
+                    )
+                    delay((nextAt - now).coerceIn(5 * 60_000L, PLUGIN_AUTO_THROTTLE_MS))
+                }
+            }
         }
     }
 
-    private suspend fun pluginUpdateCheckInner(manual: Boolean): JSONObject {
-        // (v0.2.1-f) The manual parameter is honoured now: a manual check
-        // forces a fresh manifest fetch (bypassing the 15-min repo cache)
-        // and runs even when automatic plugin updates are off. An
-        // automatic check respects the plugAutoUpd setting.
-        if (!manual && !store.getSettingBoolean("plugAutoUpd", true)) {
-            return ok(
-                JSONObject()
-                    .put("updated", JSONArray())
-                    .put("upToDate", true)
-                    .put("skippedAutoCheck", true)
-            )
+    private suspend fun maybeAutoPluginUpdate(reason: String) {
+        if (!store.getSettingBoolean("plugAutoUpd", true)) return
+        if (!cloudSignedIn() || cloudBannedRecord() != null) return
+        val state = store.pluginAutoState()
+        val now = System.currentTimeMillis()
+        val forced = pluginAutoForce.getAndSet(false)
+        if (!forced) {
+            if (now < state.optLong("nextRetryAt", 0L)) return
+            if (now - state.optLong("lastSuccessAt", 0L) < PLUGIN_AUTO_THROTTLE_MS) return
         }
+        if (!isOnline()) {
+            // Offline precheck: retry in ~30 min, no manifest
+            // flood, no success stamp.
+            val s = store.pluginAutoState()
+            s.put("nextRetryAt", now + PLUGIN_AUTO_RETRY_MS)
+            store.savePluginAutoState(s)
+            return
+        }
+        // Suitable time: wait out playback / details-play taps /
+        // a foreground feed (bounded; the loop rechecks anyway).
+        var waited = 0L
+        while ((TitleEnricher.playbackActive ||
+                TitleEnricher.isForegroundBusy() ||
+                TitleEnricher.isForegroundFeedActive()) && waited < 5 * 60_000L
+        ) {
+            delay(5_000L)
+            waited += 5_000L
+        }
+        if (TitleEnricher.playbackActive) return
+        EngineLogger.log("plugin-auto", "auto plugin update check ($reason)")
+        pluginUpdateCheck(manual = false)
+    }
+
+    /**
+     * One sweep, single-flight: a manual tap while an auto sweep
+     * runs JOINS it (same result) instead of erroring "busy";
+     * an auto trigger while a manual sweep runs joins too.
+     */
+    private suspend fun pluginUpdateCheck(manual: Boolean): JSONObject {
+        val deferred = synchronized(pluginUpdateLock) {
+            val existing = pluginUpdateDeferred
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                val created = bridgeScope.async {
+                    withTimeout(if (manual) 280_000L else 900_000L) {
+                        pluginUpdateCheckInner(manual)
+                    }
+                }
+                pluginUpdateDeferred = created
+                created.invokeOnCompletion {
+                    synchronized(pluginUpdateLock) {
+                        if (pluginUpdateDeferred === created) {
+                            pluginUpdateDeferred = null
+                        }
+                    }
+                }
+                created
+            }
+        }
+        return deferred.await()
+    }
+
+    private data class PluginUpdateCandidate(
+        val repo: RepositoryData,
+        val wrapper: PluginWrapper,
+        val onNames: List<String>,
+        val selected: Boolean,
+        val orderIndex: Int,
+        val manifestIndex: Int,
+    )
+
+    private suspend fun pluginUpdateCheckInner(manual: Boolean): JSONObject {
         val updated = JSONArray()
         val dead = JSONArray()
+        val failed = JSONArray()
+        val deferredList = JSONArray()
+        fun result(upToDate: Boolean, extra: JSONObject.() -> Unit = {}): JSONObject =
+            ok(
+                JSONObject()
+                    .put("updated", updated)
+                    .put("dead", dead)
+                    .put("failed", failed)
+                    .put("deferred", deferredList)
+                    .put("upToDate", upToDate)
+                    .apply(extra),
+            )
+        if (!manual && !store.getSettingBoolean("plugAutoUpd", true)) {
+            return result(true) { put("skippedAutoCheck", true) }
+        }
+        // Signed-in + not banned gate (both paths): provider
+        // state is account state; never mutate it signed-out.
+        if (!cloudSignedIn() || cloudBannedRecord() != null) {
+            return result(false) { put("skippedAuth", true) }
+        }
+        val generation = pluginAccountGeneration()
+        val autoState = store.pluginAutoState()
+        autoState.put("lastAttemptAt", System.currentTimeMillis())
+        store.savePluginAutoState(autoState)
+        val failedHashes = autoState.optJSONObject("failedHashes") ?: JSONObject()
+        val hidden = store.hiddenRepoIds()
+        val saved = store.getSettingString("savedProvider", "")
+        val order = store.getSettingStringList("providerOrder", emptyList())
+        val wifiBlocked = store.getSettingBoolean("wifiOnly", false) && !isWifiNetwork()
+
+        // Collect candidates across repos first so ordering is
+        // selected-plugin first, then the user's ON order.
+        val candidates = mutableListOf<PluginUpdateCandidate>()
+        val repoWrappers = mutableMapOf<String, Pair<RepositoryData, List<PluginWrapper>>>()
         for (repo in RepositoryManager.getRepositories()) {
             val id = repoId(repo.url)
-            val wrappers = when (val result = RepositoryManager.getRepoPluginsResult(repo, manual)) {
+            if (id in hidden) continue
+            // Force manifest: bypass repo cache AND HTTP cache
+            // (RepositoryManager.fetchText forceNetwork) so a
+            // just-published update is seen now, not in 15 min.
+            val wrappers = when (val r = RepositoryManager.getRepoPluginsResult(repo, true)) {
                 is RepoPluginsResult.Ok -> {
-                    // (v2.6.5) Repo refresh clears ensure negative cache.
                     clearEnsureFailuresForRepo(id)
-                    result.wrappers
+                    r.wrappers
                 }
-                // (v0.2.11) C-13: a dead repo is recorded, not silently
-                // skipped — the UI can mark it dead instead of showing
-                // stale providers with no marker.
-                is RepoPluginsResult.Err -> { dead.put(repo.name); continue }
+                is RepoPluginsResult.Err -> {
+                    dead.put(repo.name)
+                    continue
+                }
             }
-            for (w in wrappers) {
+            repoWrappers[id] = repo to wrappers
+            wrappers.forEachIndexed { index, w ->
                 val p = w.plugin
-                // (v2.1.29 E-18) Only ON plugins are updated/unloaded:
-                // an OFF provider must not be downloaded or disturbed.
-                val pluginOn = store.isProviderOn(id, p.name) ||
-                    apisForPlugin(repo, p).any { store.isProviderOn(id, it.name) } ||
-                    store.providerApiNames(id, p.internalName)
-                        .any { store.isProviderOn(id, it) }
+                val names = (listOf(p.name) +
+                    store.providerApiNames(id, p.internalName) +
+                    apisForPlugin(repo, p).map { it.name }).distinct()
+                val onNames = names.filter {
+                    store.isProviderOn(id, it) && store.adminProviderVisible(id, it)
+                }
                 if (p.status == 0) { // PROVIDER_STATUS_DOWN
-                    if (!pluginOn) {
-                        val data = storedPluginData(repo, p.internalName)
-                        if (data != null) {
+                    if (onNames.isEmpty()) {
+                        // OFF + down: unload any stored copy (old
+                        // behaviour), never download.
+                        storedPluginData(repo, p.internalName)?.let { data ->
                             try {
                                 PluginManager.unloadPlugin(data.filePath)
                             } catch (e: Exception) {
                                 EngineLogger.log("bridge", "pluginUpdateCheck unload threw")
                             }
                         }
+                    } else {
+                        failed.put(
+                            JSONObject().put("providerName", p.name)
+                                .put("code", "status_down"),
+                        )
                     }
-                    continue
+                    return@forEachIndexed
                 }
-                if (!pluginOn) continue
-                val stored = storedPluginData(repo, p.internalName) ?: continue
-                // (v2.1.29 E-40) Hash compare too: same version, new
-                // bytes still updates.
-                val hashDiffers = try {
-                    val fh = p.fileHash
-                    !fh.isNullOrBlank() && File(stored.filePath).exists() &&
-                        RepositoryManager.sha256(File(stored.filePath)) != fh
+                if (onNames.isEmpty()) return@forEachIndexed
+                val selected = saved.isNotBlank() &&
+                    names.any { saved == "$id|$it" }
+                val orderIndex = names.map { order.indexOf("$id|$it") }
+                    .filter { it >= 0 }.minOrNull() ?: Int.MAX_VALUE
+                candidates.add(
+                    PluginUpdateCandidate(repo, w, onNames, selected, orderIndex, index),
+                )
+            }
+        }
+        candidates.sortWith(
+            compareByDescending<PluginUpdateCandidate> { it.selected }
+                .thenBy { it.orderIndex }
+                .thenBy { it.manifestIndex },
+        )
+
+        var anyRetryableFailure = dead.length() > 0
+        for (cand in candidates) {
+            val repo = cand.repo
+            val p = cand.wrapper.plugin
+            val id = repoId(repo.url)
+            // Generation / repo / still-ON recheck before any
+            // download: an account/profile switch or a toggle
+            // during the sweep must not be overwritten by it.
+            if (pluginAccountGeneration() != generation) {
+                EngineLogger.log("plugin-auto", "sweep aborted: account/profile changed")
+                anyRetryableFailure = true
+                break
+            }
+            if (findRepo(id) == null || id in store.hiddenRepoIds()) continue
+            val stillOn = cand.onNames.any {
+                store.isProviderOn(id, it) && store.adminProviderVisible(id, it)
+            }
+            if (!stillOn) continue
+            val stored = storedPluginData(repo, p.internalName)
+            val file = stored?.let { File(it.filePath) }
+                ?: PluginManager.getPluginPath(activity, p.internalName, repo.url)
+            val fileHash = p.fileHash?.takeIf { it.isNotBlank() }
+            val currentHash = if (file.exists()) {
+                try {
+                    RepositoryManager.sha256(file)
                 } catch (e: Exception) {
-                    false
+                    null
                 }
-                if (p.version > stored.version || hashDiffers) {
-                    val okUpdate = try {
-                        PluginManager.downloadPlugin(
-                            activity, p.url, p.fileHash, p.internalName, repo.url, true, p.fileSize
-                        )
-                    } catch (e: CancellationException) {
-                        // (v0.2.4) Never launder a cancellation into a
-                        // failure: propagate the TimeoutCancellationException.
-                        throw e
-                    } catch (e: Exception) {
-                        EngineLogger.log("bridge", "pluginUpdateCheck download threw")
-                        false
+            } else {
+                null
+            }
+            // Hash equality = up to date, regardless of version.
+            if (fileHash != null && currentHash == fileHash) continue
+            val needsUpdate = stored == null || !file.exists() ||
+                p.version > stored.version ||
+                (fileHash != null && currentHash != fileHash)
+            if (!needsUpdate) continue
+            // Failed-hash stamp: auto never loops on a hash that
+            // already failed to load; manual may retry it.
+            val stampKey = "$id|${p.internalName}"
+            if (!manual && fileHash != null &&
+                failedHashes.optString(stampKey, "") == fileHash
+            ) {
+                continue
+            }
+            if (wifiBlocked) {
+                // wifiOnly blocks the .cs3 download (manifest
+                // check above already ran); honest deferral.
+                deferredList.put(p.name)
+                anyRetryableFailure = true
+                continue
+            }
+            // Yield to the user: never reload a plugin under
+            // playback / a details-play tap; the selected plugin
+            // also waits out a foreground feed. Bounded waits —
+            // past them this plugin defers to the retry sweep.
+            val yieldDeadline = System.currentTimeMillis() +
+                if (cand.selected) 90_000L else 60_000L
+            var yielded = false
+            while (TitleEnricher.playbackActive ||
+                TitleEnricher.isForegroundBusy() ||
+                (cand.selected && TitleEnricher.isForegroundFeedActive())
+            ) {
+                if (System.currentTimeMillis() > yieldDeadline) {
+                    yielded = true
+                    break
+                }
+                delay(2_000L)
+            }
+            if (yielded) {
+                deferredList.put(p.name)
+                anyRetryableFailure = true
+                continue
+            }
+            // Bulk-load gate: one permit of the shared 3-wide
+            // provider-load budget, so a sweep never floods past
+            // restore / All-ON loads (selected/manual tap keeps
+            // its reserved foreground permit elsewhere).
+            val outcome = providerLoadGate.withPermit {
+                // Recheck inside the permit: the wait may have
+                // crossed a toggle / account switch.
+                if (pluginAccountGeneration() != generation ||
+                    cand.onNames.none {
+                        store.isProviderOn(id, it) &&
+                            store.adminProviderVisible(id, it)
                     }
-                    if (okUpdate) {
-                        updated.put(
-                            JSONObject()
-                                .put("repoId", id)
-                                .put("providerName", p.name)
-                                .put("fromVersion", stored.version)
-                                .put("toVersion", p.version)
-                        )
+                ) {
+                    "skipped"
+                } else {
+                    updateOnePlugin(repo, p, stored, file, manual, failedHashes)
+                }
+            }
+            when {
+                outcome == "updated" -> updated.put(
+                    JSONObject()
+                        .put("repoId", id)
+                        .put("providerName", p.name)
+                        .put("fromVersion", stored?.version ?: 0)
+                        .put("toVersion", p.version),
+                )
+                outcome == "skipped" -> Unit
+                outcome.startsWith("failed:") -> {
+                    failed.put(
+                        JSONObject().put("providerName", p.name)
+                            .put("code", outcome.removePrefix("failed:")),
+                    )
+                    // Load-failed hashes are stamped (no auto
+                    // loop); transport failures retry in ~30 min.
+                    val code = outcome.removePrefix("failed:")
+                    if (code !in PLUGIN_LOAD_FAILURE_CODES) {
+                        anyRetryableFailure = true
                     }
                 }
             }
         }
-        return ok(
-            JSONObject()
-                .put("updated", updated)
-                .put("dead", dead)
-                // (v2.1.29 E-40) Dead repos = not proven up to date.
-                .put("upToDate", updated.length() == 0 && dead.length() == 0)
+
+        // Refresh remembered names / snapshot / removed-provider
+        // reconcile per fetched repo, then notify the UI
+        // silently (tabs + Providers rows; no feed reload, no
+        // toast). Only when something actually changed.
+        if (updated.length() > 0) {
+            for ((id, pair) in repoWrappers) {
+                val (repo, wrappers) = pair
+                if (id in store.hiddenRepoIds()) continue
+                try {
+                    val providers = providerEntries(repo, wrappers)
+                    reconcileRemovedProviders(repo, wrappers, providers)
+                    EngineApp.setKey(
+                        "providersSnapshot", id, providers.toString(),
+                    )
+                } catch (e: Exception) {
+                    EngineLogger.log(
+                        "plugin-auto",
+                        "snapshot refresh threw ${e.javaClass.simpleName}",
+                    )
+                }
+            }
+            try {
+                onEvent(
+                    "pluginsUpdated",
+                    JSONObject().put("updated", updated.length()),
+                )
+            } catch (e: Exception) {
+            }
+        }
+
+        // Persist scheduling outcome: total/partial retryable
+        // failure retries in ~30 min; a clean sweep stamps the
+        // 6 h throttle. Manual sweeps stamp too (the check just
+        // ran), but never clear a retry the auto path still owes
+        // for a dead repo it also saw.
+        val endState = store.pluginAutoState()
+        endState.put("failedHashes", failedHashes)
+        if (anyRetryableFailure) {
+            endState.put(
+                "nextRetryAt",
+                System.currentTimeMillis() + PLUGIN_AUTO_RETRY_MS,
+            )
+        } else {
+            endState.put("lastSuccessAt", System.currentTimeMillis())
+            endState.put("nextRetryAt", 0L)
+        }
+        store.savePluginAutoState(endState)
+        EngineLogger.log(
+            "plugin-auto",
+            "sweep manual=$manual updated=${updated.length()} " +
+                "dead=${dead.length()} failed=${failed.length()} " +
+                "deferred=${deferredList.length()}",
         )
+        return result(
+            updated.length() == 0 && dead.length() == 0 &&
+                failed.length() == 0 && deferredList.length() == 0,
+        )
+    }
+
+    /**
+     * Download + load one plugin update with .prev rollback.
+     * Returns "updated" or "failed:<code>". The old .cs3 is
+     * copied aside first and restored + reloaded when the new
+     * file fails to load or registers zero APIs where APIs are
+     * expected — a bad upstream publish must never break a
+     * working provider. Sub-provider state is reconciled only
+     * after a successful load with >= 1 API (or a genuinely
+     * plugin-only plugin).
+     */
+    private suspend fun updateOnePlugin(
+        repo: RepositoryData,
+        p: SitePlugin,
+        stored: PluginData?,
+        file: File,
+        manual: Boolean,
+        failedHashes: JSONObject,
+    ): String {
+        val id = repoId(repo.url)
+        val stampKey = "$id|${p.internalName}"
+        val oldNames = store.providerApiNames(id, p.internalName)
+            .ifEmpty { apisForPlugin(repo, p).map { it.name } }
+        val prevFile = File(file.parentFile, file.name + ".prev")
+        val hadOld = file.exists()
+        if (hadOld) {
+            try {
+                file.copyTo(prevFile, overwrite = true)
+            } catch (e: Exception) {
+                EngineLogger.log(
+                    "plugin-auto",
+                    "prev copy failed ${p.internalName}: ${e.javaClass.simpleName}",
+                )
+                return "failed:rollback_unavailable"
+            }
+        }
+        val (okUpdate, code, _) = try {
+            PluginManager.downloadPluginDetailed(
+                activity, p.url, p.fileHash, p.internalName, repo.url, true, p.fileSize,
+            )
+        } catch (e: CancellationException) {
+            // Sweep timeout / teardown mid-download: restore the
+            // old plugin before propagating.
+            withContext(kotlinx.coroutines.NonCancellable) {
+                rollbackPlugin(repo, p, stored, file, prevFile, hadOld)
+            }
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("bridge", "pluginUpdateCheck download threw")
+            Triple(false, "download_failed", null)
+        }
+        val newApis = if (okUpdate) apisForPlugin(repo, p) else emptyList()
+        val expectApis = providerExpectedApis(repo, p.name, p.internalName, p)
+        if (!okUpdate || (expectApis && newApis.isEmpty())) {
+            val failCode = if (!okUpdate) (code ?: "download_failed") else "load_no_api"
+            rollbackPlugin(repo, p, stored, file, prevFile, hadOld)
+            // Stamp load-class failures against this exact hash
+            // so auto does not loop; transport failures retry.
+            if (failCode in PLUGIN_LOAD_FAILURE_CODES) {
+                p.fileHash?.takeIf { it.isNotBlank() }?.let {
+                    failedHashes.put(stampKey, it)
+                }
+            }
+            return "failed:$failCode"
+        }
+        // Success: old bytes no longer needed, stamp cleared.
+        try {
+            prevFile.delete()
+        } catch (e: Exception) {
+        }
+        failedHashes.remove(stampKey)
+        if (newApis.isNotEmpty()) {
+            reconcileSubProviders(repo, p, oldNames, newApis.map { it.name })
+        }
+        return "updated"
+    }
+
+    /** Restore the .prev .cs3 and reload the old plugin. */
+    private suspend fun rollbackPlugin(
+        repo: RepositoryData,
+        p: SitePlugin,
+        stored: PluginData?,
+        file: File,
+        prevFile: File,
+        hadOld: Boolean,
+    ) {
+        if (!hadOld || !prevFile.exists()) {
+            try {
+                prevFile.delete()
+            } catch (e: Exception) {
+            }
+            return
+        }
+        try {
+            PluginManager.unloadPlugin(file.absolutePath)
+            // The failed file may be read-only (dex rule); make
+            // it deletable, then move the old bytes back.
+            try {
+                file.setWritable(true)
+            } catch (e: Exception) {
+            }
+            file.delete()
+            if (!prevFile.renameTo(file)) {
+                prevFile.copyTo(file, overwrite = true)
+                prevFile.delete()
+            }
+            val data = PluginData(
+                p.internalName,
+                stored?.url ?: p.url,
+                true,
+                file.absolutePath,
+                stored?.version ?: 0,
+            )
+            val reloaded = PluginManager.loadStoredPluginIfNeeded(
+                activity, data, expectApis = true,
+            )
+            EngineLogger.log(
+                "plugin-auto",
+                "rollback ${p.internalName} reloaded=$reloaded " +
+                    "apis=${apisForPlugin(repo, p).size}",
+            )
+        } catch (e: Exception) {
+            EngineLogger.log(
+                "plugin-auto",
+                "rollback ${p.internalName} threw ${e.javaClass.simpleName}",
+            )
+        }
+    }
+
+    /**
+     * Preserve sub-provider state across a parent update.
+     * Same-name inners keep ON/OFF/order/selected/health by
+     * construction (rows are keyed by name and untouched).
+     * A normalised-equivalent rename migrates its row/order/
+     * selected; a true rename is removed + new, honestly.
+     * New inners get an explicit OFF row (visible in Providers,
+     * never auto-ON, and newer than any plugin-name ON row so
+     * ON-expansion cannot resurrect them ON). Removed inners
+     * are purged from rows/order/selected and tombstoned so a
+     * cloud/profile snapshot cannot resurrect them.
+     */
+    private fun reconcileSubProviders(
+        repo: RepositoryData,
+        p: SitePlugin,
+        oldNames: List<String>,
+        newNames: List<String>,
+    ) {
+        val id = repoId(repo.url)
+        store.rememberProviderApiNames(id, p.internalName, newNames)
+        // Listed again by the loaded plugin: tombstones go.
+        store.clearProviderTombstones(newNames.map { "$id|$it" })
+        if (oldNames.isEmpty()) return
+        val removed = oldNames.filter { it !in newNames }.toMutableList()
+        val added = newNames.filter { it !in oldNames }.toMutableList()
+        var order = store.getSettingStringList("providerOrder", emptyList())
+        var orderChanged = false
+        var saved = store.getSettingString("savedProvider", "")
+        // Normalised-equivalent rename migration (unique only).
+        for (old in removed.toList()) {
+            val matches = added.filter { normaliseName(it) == normaliseName(old) }
+            if (matches.size != 1) continue
+            val new = matches[0]
+            val row = store.providerRowSnapshot(id, old)
+            if (row != null) {
+                store.setProviderOnAt(id, new, row.on, row.updatedAt)
+                store.setProviderAutoOff(id, new, row.autoOff)
+                row.health?.let { store.setProviderHealth(id, new, it) }
+                store.providerHealthDetail(id, old)?.let {
+                    store.updateProviderHealthDetail(id, new, it)
+                }
+                store.deleteProviderRow(id, old)
+            }
+            if ("$id|$old" in order) {
+                order = order.map { if (it == "$id|$old") "$id|$new" else it }
+                orderChanged = true
+            }
+            if (saved == "$id|$old") saved = "$id|$new"
+            removed.remove(old)
+            added.remove(new)
+            EngineLogger.log(
+                "plugin-auto",
+                "sub-provider rename migrated $old -> $new (${p.internalName})",
+            )
+        }
+        // Removed inners: purge + tombstone.
+        for (name in removed) {
+            store.deleteProviderRow(id, name)
+            if ("$id|$name" in order) {
+                order = order.filter { it != "$id|$name" }
+                orderChanged = true
+            }
+            if (saved == "$id|$name") saved = ""
+        }
+        if (removed.isNotEmpty()) {
+            store.tombstoneProviderKeys(removed.map { "$id|$it" })
+            EngineLogger.log(
+                "plugin-auto",
+                "sub-providers removed ${removed.joinToString(",")} (${p.internalName})",
+            )
+        }
+        // New inners: explicit OFF, visible, never auto-ON.
+        for (name in added) {
+            if (store.providerRowSnapshot(id, name) == null) {
+                store.setProviderOn(id, name, false)
+            }
+        }
+        if (added.isNotEmpty()) {
+            EngineLogger.log(
+                "plugin-auto",
+                "sub-providers added OFF ${added.joinToString(",")} (${p.internalName})",
+            )
+        }
+        if (orderChanged) {
+            store.setSetting("providerOrder", JSONArray(order))
+        }
+        if (saved != store.getSettingString("savedProvider", "")) {
+            store.setSetting("savedProvider", saved)
+        }
+    }
+
+    private fun isWifiNetwork(): Boolean = try {
+        val cm = activity.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager
+        val net = cm?.activeNetwork
+        val caps = if (net != null) cm?.getNetworkCapabilities(net) else null
+        caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    } catch (e: Exception) {
+        false
     }
 
     // ---- (v1.0.23 D) CNC mirror-probe warming + cold-probe detection ----
@@ -12996,6 +13593,18 @@ class ZaynEngine(
     }
 
     companion object {
+        // (plugin-auto round) Auto plugin-update cadence: check
+        // at most every 6 h on open/resume/periodic; a retryable
+        // failure (offline, dead repo, deferred) retries ~30 min.
+        private const val PLUGIN_AUTO_THROTTLE_MS = 6 * 60 * 60_000L
+        private const val PLUGIN_AUTO_RETRY_MS = 30 * 60_000L
+        /** Download/load failure codes that prove THIS hash is
+         * bad (stamp it, no auto loop) vs transport failures. */
+        private val PLUGIN_LOAD_FAILURE_CODES = setOf(
+            "hash_mismatch", "load_failed", "load_class_missing",
+            "load_no_manifest", "dex_writable", "load_no_api",
+            "download_empty", "download_incomplete",
+        )
         /** (cache audit) Legacy cacheDir/posters sweep: once/process. */
         private val legacyPosterCacheSwept = AtomicBoolean(false)
 
