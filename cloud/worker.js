@@ -540,8 +540,10 @@ export async function getGmailAccessToken(env, forceRefresh = false) {
     // Non-JSON error body — treated as a generic token failure below.
   }
   if (!res.ok || !data || typeof data.access_token !== "string") {
-    if (data && data.error === "invalid_grant") return { error: "invalid_grant" };
-    return { error: "token_failed" };
+    const detail = `token:${res.status}:${(data && data.error) || "no_token"}`;
+    console.error("gmail token failed", detail);
+    if (data && data.error === "invalid_grant") return { error: "invalid_grant", detail };
+    return { error: "token_failed", detail };
   }
   cachedAccessToken = data.access_token;
   const expiresIn = Number(data.expires_in) > 0 ? Number(data.expires_in) : 3600;
@@ -560,7 +562,7 @@ export async function getGmailAccessToken(env, forceRefresh = false) {
 export async function sendOtpEmail(to, code, env) {
   const tokenRes = await getGmailAccessToken(env);
   if (!tokenRes.token) {
-    return { ok: false, kind: tokenRes.error || "failed" };
+    return { ok: false, kind: tokenRes.error || "failed", detail: tokenRes.detail || null };
   }
   const raw = base64urlEncodeText(buildOtpMime(to, code));
   const sendOnce = async (accessToken) =>
@@ -585,7 +587,7 @@ export async function sendOtpEmail(to, code, env) {
     clearGmailTokenCache();
     const retryToken = await getGmailAccessToken(env, true);
     if (!retryToken.token) {
-      return { ok: false, kind: retryToken.error || "failed" };
+      return { ok: false, kind: retryToken.error || "failed", detail: retryToken.detail || null };
     }
     try {
       res = await sendOnce(retryToken.token);
@@ -597,10 +599,24 @@ export async function sendOtpEmail(to, code, env) {
     // Gmail answers 200 with { "id": "<message id>", ... }.
     return { ok: true };
   }
+  // Surface a safe upstream diagnostic (status + Google error code only,
+  // never secrets or the OTP code) so a send failure is provable instead
+  // of a blind "email_failed".
+  let detail = `send:${res.status}`;
+  try {
+    const errBody = await res.json();
+    const gErr = errBody && errBody.error;
+    if (gErr) {
+      const code = gErr.status || (Array.isArray(gErr.errors) && gErr.errors[0] && gErr.errors[0].reason) || "";
+      const msg = String(gErr.message || "").replace(/[^\x20-\x7E]/g, "").slice(0, 120);
+      detail = `send:${res.status}:${code}:${msg}`;
+    }
+  } catch { /* non-JSON error body — status alone is the detail */ }
+  console.error("gmail send failed", detail);
   if (res.status === 429 || res.status === 403) {
-    return { ok: false, kind: "rate_limited" };
+    return { ok: false, kind: "rate_limited", detail };
   }
-  return { ok: false, kind: "failed" };
+  return { ok: false, kind: "failed", detail };
 }
 
 // ---------------------------------------------------------------------------
@@ -820,13 +836,13 @@ async function handleOtpRequest(request, env) {
       // token is dead (revoked / expired / wrong) — mint a new refresh
       // token (see README §3b). Reported honestly as a 500, never as
       // a successful send.
-      return errorResponse(500, "email_config_error", "The email service is not configured. Please try again later.");
+      return jsonResponse(500, { error: "email_config_error", message: "The email service is not configured. Please try again later.", detail: mailResult.detail || null });
     }
     if (mailResult.kind === "rate_limited") {
       // Gmail answered 429/403 (quota / abuse guard) — surfaced as-is.
-      return errorResponse(429, "email_rate_limited", "The email service is busy. Please try again later.");
+      return jsonResponse(429, { error: "email_rate_limited", message: "The email service is busy. Please try again later.", detail: mailResult.detail || null });
     }
-    return errorResponse(500, "email_failed", "Could not send the verification email. Please try again.");
+    return jsonResponse(500, { error: "email_failed", message: "Could not send the verification email. Please try again.", detail: mailResult.detail || null });
   }
 
   return jsonResponse(200, { ok: true });
