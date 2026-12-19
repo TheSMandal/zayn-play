@@ -85,10 +85,14 @@ import org.json.JSONObject
  * entries left by a killed process are reconciled to paused on start.
  */
 class ZaynDownloads(
-    private val context: Context,
+    context: Context,
     private val store: EngineStore,
     private val onEvent: (type: String, data: JSONObject) -> Unit,
 ) {
+    // (ultimate opt) Application context only: holding the Activity
+    // pinned the whole view hierarchy across recreates. All uses
+    // (cacheDir, services, resolver, NEW_TASK intents) are app-safe.
+    private val context: Context = context.applicationContext
     companion object {
         const val CHANNEL_ID = "app.netlify.zaynplay.downloads"
         /** (v1.0.16 P10-07) Version of the unified download contract. */
@@ -1153,7 +1157,10 @@ class ZaynDownloads(
                 val total416 = response.header("Content-Range")
                     ?.substringAfter("*/")?.trim()?.toLongOrNull()
                 response.close()
-                if (total416 == null || total416 == downloaded) {
+                // (phase2) 416 without a total is not proof of
+                // completeness (resource may have shrunk): only a
+                // parsed total equal to the partial completes.
+                if (total416 != null && total416 == downloaded) {
                     noteBytes(id, downloaded, downloaded)
                     return@withContext outFile.absolutePath to (downloaded / 1048576.0)
                 }
@@ -1171,7 +1178,12 @@ class ZaynDownloads(
                 val rangeStart = response.header("Content-Range")
                     ?.substringAfter("bytes ", "")?.substringBefore("-")
                     ?.trim()?.toLongOrNull()
-                if (rangeStart != null && rangeStart != downloaded) {
+                // (final-opt) A 206 without a parseable Content-Range
+                // start is not proof the body begins at the resume
+                // offset: appending it could splice two different
+                // byte ranges into one corrupt file. Restart from
+                // zero once, exactly like a mismatched start.
+                if (rangeStart != downloaded) {
                     response.close()
                     if (attempt >= 2) throw IllegalStateException("bad Content-Range")
                     outFile.delete()
@@ -1234,6 +1246,12 @@ class ZaynDownloads(
                             }
                         }
                     }
+                }
+                // (phase2) Final completeness gate: a clean-FIN
+                // short body / short 206 must not become a corrupt
+                // "done" file. Partial stays for resume.
+                if (total > 0 && written != total) {
+                    throw IOException("truncated download ($written of $total bytes)")
                 }
                 outFile.absolutePath to (written / 1048576.0)
             }
@@ -1317,7 +1335,7 @@ class ZaynDownloads(
         val lines = playlistText.lines()
         var mediaText = playlistText
         var mediaBase = playlistUrl.substringBeforeLast("/") + "/"
-        data class HlsVariant(val url: String, val bandwidth: Long, val height: Int)
+        data class HlsVariant(val url: String, val bandwidth: Long, val height: Int, val audioGroup: String? = null)
         val variants = mutableListOf<HlsVariant>()
         for (i in lines.indices) {
             val l = lines[i].trim()
@@ -1325,12 +1343,21 @@ class ZaynDownloads(
             // [,:] anchor so AVERAGE-BANDWIDTH is never read as BANDWIDTH.
             val bw = Regex("[,:]BANDWIDTH=(\\d+)").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             val height = Regex("RESOLUTION=\\d+x(\\d+)").find(l)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            val next = lines.getOrNull(i + 1)?.trim().orEmpty()
-            if (next.isNotBlank() && !next.startsWith("#")) {
-                variants.add(HlsVariant(next, bw, height))
+            // (ultimate opt) Variant URI may follow blank/comment lines.
+            var next = ""
+            for (j in i + 1 until lines.size) {
+                val cand = lines[j].trim()
+                if (cand.isBlank() || (cand.startsWith("#") && !cand.startsWith("#EXT-X-STREAM-INF"))) continue
+                if (!cand.startsWith("#")) next = cand
+                break
+            }
+            if (next.isNotBlank()) {
+                val audioGroup = Regex("AUDIO=\"([^\"]+)\"").find(l)?.groupValues?.get(1)
+                variants.add(HlsVariant(next, bw, height, audioGroup))
             }
         }
         var bestBandwidth = 0L
+        var variantId = "media"
         if (variants.isNotEmpty()) {
             val quality = link.quality
             // Lowest known bandwidth (unknown 0 never wins as "lowest"
@@ -1361,10 +1388,25 @@ class ZaynDownloads(
                 }
             }
             bestBandwidth = chosen.bandwidth
+            variantId = "${chosen.height}|${chosen.bandwidth}"
             EngineLogger.log(
                 "download",
                 "HLS variant chosen quality=$quality height=${chosen.height} bandwidth=${chosen.bandwidth} variants=${variants.size}",
             )
+            // (ultimate opt) Separate-audio rendition lives in the MASTER
+            // playlist; the old check scanned the variant playlist and
+            // never fired, producing silent video-only downloads. Refuse
+            // only when the CHOSEN variant references an audio group that
+            // has its own URI rendition (muxed audio keeps working).
+            val ag = chosen.audioGroup
+            if (ag != null && playlistText.lines().any { line ->
+                    val s = line.trim()
+                    s.startsWith("#EXT-X-MEDIA:") && s.contains("TYPE=AUDIO") &&
+                        s.contains("GROUP-ID=\"$ag\"") && s.contains("URI=")
+                }
+            ) {
+                throw IllegalStateException("separate-audio HLS cannot be downloaded")
+            }
             val abs = resolveUrl(mediaBase, chosen.url)
             mediaText = fetchText(id, abs, link)
             mediaBase = abs.substringBeforeLast("/") + "/"
@@ -1385,7 +1427,16 @@ class ZaynDownloads(
         // ---- Parse first: every file to fetch + the local playlist
         // lines are known before any byte moves, so segments can
         // download in parallel without changing playlist order.
-        data class HlsTask(val url: String, val file: File, val isSegment: Boolean)
+        data class HlsTask(
+            val url: String, val file: File, val isSegment: Boolean,
+            val segId: ResumeLogic.SegId,
+            var etag: String? = null, var lastModified: String? = null,
+            var expectedTotal: Long = -1,
+            // Cached once at completion/reuse-check: recomputing
+            // for every completed segment on every segment
+            // completion was O(n^2) file reads+hashes under lock.
+            var headTailSha: String = "",
+        )
         val out = StringBuilder()
         val tasks = mutableListOf<HlsTask>()
         var segIndex = 0
@@ -1393,12 +1444,37 @@ class ZaynDownloads(
         var mapIndex = 0
         var totalSegments = 0
         var durationSec = 0.0
+        // (phase2) Segment identity context.
+        var mediaSeq = 0L
+        var discSeq = 0L
+        var pendingDurationMs = 0L
+        var keyCtx = ""
+        var mapCtx = ""
+        var targetDuration = 0L
         for (raw in mediaText.lines()) {
             val line = raw.trim()
             when {
                 line.startsWith("#EXTINF:") -> {
-                    durationSec += line.removePrefix("#EXTINF:")
+                    val d = line.removePrefix("#EXTINF:")
                         .substringBefore(",").trim().toDoubleOrNull() ?: 0.0
+                    durationSec += d
+                    pendingDurationMs = (d * 1000).toLong()
+                    out.appendLine(line)
+                }
+                line.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> {
+                    mediaSeq = line.substringAfter(":").trim().toLongOrNull() ?: 0L
+                    out.appendLine(line)
+                }
+                line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:") -> {
+                    discSeq = line.substringAfter(":").trim().toLongOrNull() ?: 0L
+                    out.appendLine(line)
+                }
+                line == "#EXT-X-DISCONTINUITY" -> {
+                    discSeq++
+                    out.appendLine(line)
+                }
+                line.startsWith("#EXT-X-TARGETDURATION:") -> {
+                    targetDuration = line.substringAfter(":").trim().toLongOrNull() ?: 0L
                     out.appendLine(line)
                 }
                 line.startsWith("#EXT-X-KEY") -> {
@@ -1406,7 +1482,12 @@ class ZaynDownloads(
                     if (uri != null) {
                         // (v2.1.29 E-13) Per-key file (rotation-safe).
                         val keyName = "key-%d.bin".format(keyIndex++)
-                        tasks.add(HlsTask(resolveUrl(mediaBase, uri), File(dir, keyName), false))
+                        val keyUrl = resolveUrl(mediaBase, uri)
+                        val method = Regex("METHOD=([^,]+)").find(line)?.groupValues?.get(1) ?: ""
+                        val iv = Regex("IV=([^,]+)").find(line)?.groupValues?.get(1) ?: ""
+                        keyCtx = "key|$method|${ResumeLogic.originPath(keyUrl)}|$iv"
+                        tasks.add(HlsTask(keyUrl, File(dir, keyName), false,
+                            ResumeLogic.segIdentity(keyIndex - 1, mediaSeq, 0, discSeq, keyCtx, mapCtx, variantId, keyUrl)))
                         out.appendLine(line.replace(uri, keyName))
                     } else {
                         out.appendLine(line)
@@ -1419,7 +1500,10 @@ class ZaynDownloads(
                         val mapExt = uri.substringBefore("?").substringAfterLast(".", "mp4")
                             .lowercase().takeIf { it in listOf("mp4", "m4s", "ts") } ?: "mp4"
                         val mapName = "init-%d.%s".format(mapIndex++, mapExt)
-                        tasks.add(HlsTask(resolveUrl(mediaBase, uri), File(dir, mapName), false))
+                        val mapUrl = resolveUrl(mediaBase, uri)
+                        mapCtx = "map|${ResumeLogic.originPath(mapUrl)}"
+                        tasks.add(HlsTask(mapUrl, File(dir, mapName), false,
+                            ResumeLogic.segIdentity(mapIndex - 1, mediaSeq, 0, discSeq, keyCtx, mapCtx, variantId, mapUrl)))
                         out.appendLine(line.replace(uri, mapName))
                     } else {
                         out.appendLine(line)
@@ -1430,7 +1514,9 @@ class ZaynDownloads(
                     val segExt = line.substringBefore("?").substringAfterLast(".", "ts")
                         .lowercase().takeIf { it in listOf("ts", "m4s", "mp4", "aac", "mp3") } ?: "ts"
                     val segFile = File(dir, "seg-%05d.%s".format(segIndex, segExt))
-                    tasks.add(HlsTask(resolveUrl(mediaBase, line), segFile, true))
+                    val segUrl = resolveUrl(mediaBase, line)
+                    tasks.add(HlsTask(segUrl, segFile, true,
+                        ResumeLogic.segIdentity(segIndex, mediaSeq + segIndex, pendingDurationMs, discSeq, keyCtx, mapCtx, variantId, segUrl)))
                     out.appendLine(segFile.name)
                     segIndex++
                     totalSegments++
@@ -1439,6 +1525,73 @@ class ZaynDownloads(
             }
         }
         if (totalSegments == 0) throw IllegalStateException("empty HLS playlist")
+
+        // (phase2) Identity manifest: resume-skip/append only for
+        // segments proven to be the same segment of the same encode.
+        // Legacy dirs (no manifest) have unprovable identity and are
+        // wiped once, never spliced into a re-resolved playlist.
+        val manifestFile = File(dir, ".zayn-hls-manifest.json")
+        val structureFp = ResumeLogic.sha256Hex(
+            listOf(variantId, targetDuration, mediaSeq, discSeq).joinToString("|") +
+                tasks.joinToString(";") { it.segId.weak } + "|endlist",
+        )
+        val oldManifest = try { JSONObject(manifestFile.readText()) } catch (e: Exception) { null }
+        val structureSame = oldManifest?.optString("structureFp") == structureFp
+        val oldByFile = HashMap<String, JSONObject>()
+        oldManifest?.optJSONArray("tasks")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let {
+                oldByFile[it.optString("file")] = it
+            }
+        }
+        if (oldManifest == null) {
+            dir.listFiles()?.filter { it.name != "playlist.m3u8" }?.forEach { it.delete() }
+        } else {
+            val keep = tasks.map { it.file.name }.toSet()
+            dir.listFiles()?.filter {
+                it.name != "playlist.m3u8" && it.name != manifestFile.name &&
+                    it.name.removeSuffix(".part") !in keep
+            }?.forEach { it.delete() }
+        }
+        for (task in tasks) {
+            val old = oldByFile[task.file.name]
+            val oldId = old?.let { ResumeLogic.SegId(it.optString("weak"), it.optString("strong")) }
+            val reuse = ResumeLogic.reuseDecision(oldId, task.segId, structureSame)
+            val part = File(dir, task.file.name + ".part")
+            if (reuse == ResumeLogic.Reuse.DISCARD_REDOWNLOAD) {
+                task.file.delete(); part.delete()
+            } else if (task.file.exists()) {
+                val okComplete = old?.optString("state") == "complete" &&
+                    task.file.length() == old.optLong("bytes", -1) &&
+                    (old.optLong("expectedTotal", -1) <= 0 ||
+                        task.file.length() == old.optLong("expectedTotal")) &&
+                    headTailSha(task.file) == old.optString("headTailSha")
+                if (okComplete) task.headTailSha = old?.optString("headTailSha") ?: ""
+                if (!okComplete) task.file.delete()
+            }
+            task.etag = old?.optString("etag")?.ifBlank { null }
+            task.lastModified = old?.optString("lastModified")?.ifBlank { null }
+            task.expectedTotal = old?.optLong("expectedTotal", -1) ?: -1
+        }
+        fun writeManifest() {
+            val arr = JSONArray()
+            for (t in tasks) {
+                val complete = t.file.exists() && t.file.length() > 0
+                arr.put(JSONObject()
+                    .put("file", t.file.name)
+                    .put("weak", t.segId.weak).put("strong", t.segId.strong)
+                    .put("state", if (complete) "complete" else "pending")
+                    .put("bytes", if (complete) t.file.length() else 0L)
+                    .put("expectedTotal", t.expectedTotal)
+                    .put("etag", t.etag ?: "").put("lastModified", t.lastModified ?: "")
+                    .put("headTailSha", if (complete) t.headTailSha else ""))
+            }
+            val tmp = File(dir, ".zayn-hls-manifest.json.tmp")
+            tmp.writeText(JSONObject().put("structureFp", structureFp).put("tasks", arr).toString())
+            if (!tmp.renameTo(manifestFile)) {
+                tmp.copyTo(manifestFile, overwrite = true); tmp.delete()
+            }
+        }
+        writeManifest()
 
         // ---- Progress state. Bytes already on disk from an earlier
         // (paused) attempt count from the first report — a resume
@@ -1508,9 +1661,17 @@ class ZaynDownloads(
                         sem.withPermit {
                             ensureActive()
                             try {
-                                downloadToFile(id, task.url, link, task.file, 0) { partBytes ->
-                                    inflight[task.file.name] = partBytes
-                                    report(force = false)
+                                val segState = arrayOf(task.etag, task.lastModified,
+                                    task.expectedTotal.takeIf { it > 0 }?.toString())
+                                try {
+                                    downloadToFile(id, task.url, link, task.file, segState) { partBytes ->
+                                        inflight[task.file.name] = partBytes
+                                        report(force = false)
+                                    }
+                                } finally {
+                                    task.etag = segState[0]
+                                    task.lastModified = segState[1]
+                                    task.expectedTotal = segState[2]?.toLongOrNull() ?: -1
                                 }
                             } catch (e: CancellationException) {
                                 synchronized(lock) { inflight.remove(task.file.name) }
@@ -1521,8 +1682,11 @@ class ZaynDownloads(
                                 report(force = true)
                                 return@withPermit
                             }
+                            // Hash outside the lock, once.
+                            task.headTailSha = headTailSha(task.file)
                             synchronized(lock) {
                                 inflight.remove(task.file.name)
+                                try { writeManifest() } catch (e: Exception) { }
                                 completedBytes += task.file.length()
                                 if (task.isSegment) {
                                     segDone++
@@ -1584,19 +1748,44 @@ class ZaynDownloads(
         }
     }
 
-    /** (v2.1.43 audit) One HLS file (segment/key/init) with up to 3
-     * attempts and backoff: a single transient segment failure used
-     * to fail the whole download with no retry. Retryable: I/O
-     * errors (incl. length mismatch / empty body), HTTP 408/429/5xx.
-     * A pause/cancel (coroutine cancelled, OkHttp call cancelled)
-     * is never retried — it surfaces as CancellationException so the
-     * row reads paused, not failed. */
-    private suspend fun downloadToFile(id: String, url: String, link: ExtractorLink, out: File, resumeFrom: Long, onBytes: ((Long) -> Unit)? = null) {
+    /** (phase2) SHA-256 of first+last 64 KiB. */
+    private fun headTailSha(file: File): String {
+        return try {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            val len = file.length()
+            RandomAccessFile(file, "r").use { raf ->
+                val head = ByteArray(minOf(len, 64L * 1024).toInt())
+                raf.readFully(head); md.update(head)
+                if (len > 64L * 1024) {
+                    raf.seek(len - 64L * 1024)
+                    val tail = ByteArray(64 * 1024)
+                    raf.readFully(tail); md.update(tail)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) { "" }
+    }
+
+    private class OverlapMismatch : IOException("segment overlap mismatch")
+
+    /** (phase2) Resumable fetch of one HLS file into [out] via .part.
+     * [state] = [etag, lastModified, expectedTotalString] mutated with
+     * learned validators/total for the manifest. Append only with
+     * Content-Range proof plus If-Range or 64 KiB overlap proof;
+     * short 206 loops; 416 completes only on exact total match. */
+    private suspend fun downloadToFile(
+        id: String,
+        url: String,
+        link: ExtractorLink,
+        out: File,
+        state: Array<String?>,
+        onBytes: ((Long) -> Unit)? = null,
+    ) {
         var lastError: Exception? = null
         for (attempt in 1..3) {
             currentCoroutineContext().ensureActive()
             try {
-                downloadToFileOnce(id, url, link, out, resumeFrom, onBytes)
+                downloadToFileOnce(id, url, link, out, state, onBytes)
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -1621,56 +1810,115 @@ class ZaynDownloads(
         throw lastError ?: IllegalStateException("segment download failed")
     }
 
-    private fun downloadToFileOnce(id: String, url: String, link: ExtractorLink, out: File, resumeFrom: Long, onBytes: ((Long) -> Unit)? = null) {
-        val request = Request.Builder()
-            .url(url)
-            .apply {
-                link.getAllHeaders().forEach { (k, v) -> header(k, v) }
-                if (resumeFrom > 0) header("Range", "bytes=$resumeFrom-")
-            }
-            .build()
-        val call = downloadClient().newCall(request)
-        trackCall(id, call)
-        call.execute().use { resp ->
-            if (!resp.isSuccessful && resp.code != 206) throw IllegalStateException("HTTP ${resp.code}")
-            val body = resp.body ?: throw IllegalStateException("empty body")
-            // (v2.1.43 audit) Expected body size when the server
-            // declares one; verified below before the rename.
-            val expectedBytes = resp.header("Content-Length")?.toLongOrNull()
-                ?: body.contentLength().takeIf { it >= 0 }
-            // (v2.1.29 E-13) .part + rename: a partial segment is never
-            // mistaken for a complete one on resume. A failed attempt
-            // keeps its .part (never renamed); the next attempt starts
-            // it fresh, and resume-skip only ever trusts the final file.
-            val part = File(out.parentFile, out.name + ".part")
-            part.delete()
-            var written = 0L
-            FileOutputStream(part, false).use { fos ->
-                body.byteStream().use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        fos.write(buf, 0, n)
-                        written += n
-                        onBytes?.invoke(written)
+    private fun downloadToFileOnce(
+        id: String,
+        url: String,
+        link: ExtractorLink,
+        out: File,
+        state: Array<String?>,
+        onBytes: ((Long) -> Unit)? = null,
+    ) {
+        val part = File(out.parentFile, out.name + ".part")
+        var freshRestarts = 0
+        while (true) {
+            val partial = if (part.exists()) part.length() else 0L
+            val validator = ResumeLogic.ifRange(state[0], state[1])
+            val reqOffset = ResumeLogic.requestOffset(partial, validator != null)
+            val overlap = partial - reqOffset
+            val tail = if (overlap > 0) {
+                RandomAccessFile(part, "r").use { raf ->
+                    raf.seek(reqOffset)
+                    ByteArray(overlap.toInt()).also { raf.readFully(it) }
+                }
+            } else ByteArray(0)
+            val request = Request.Builder()
+                .url(url)
+                .apply {
+                    link.getAllHeaders().forEach { (k, v) -> header(k, v) }
+                    if (partial > 0) header("Range", "bytes=$reqOffset-")
+                    if (partial > 0 && validator != null) header("If-Range", validator)
+                }
+                .build()
+            val call = downloadClient().newCall(request)
+            trackCall(id, call)
+            var restartFresh = false
+            var complete = false
+            try {
+                call.execute().use { resp ->
+                    val cr = ResumeLogic.parseContentRange(resp.header("Content-Range"))
+                    val cl = resp.header("Content-Length")?.toLongOrNull()
+                    val expected = state[2]?.toLongOrNull()?.takeIf { it > 0 }
+                    when (ResumeLogic.decide(
+                        resp.code, reqOffset, cr, cl, expected, state[0], resp.header("ETag"),
+                    )) {
+                        ResumeLogic.Action.COMPLETE -> complete = true
+                        ResumeLogic.Action.RESTART_FRESH -> restartFresh = true
+                        ResumeLogic.Action.RETRY -> throw IOException("segment HTTP ${resp.code}")
+                        ResumeLogic.Action.FATAL -> throw IllegalStateException("HTTP ${resp.code}")
+                        ResumeLogic.Action.REWRITE_200, ResumeLogic.Action.APPEND -> {
+                            val rewrite = resp.code == 200 && partial > 0
+                            if (cr?.total != null) state[2] = cr.total.toString()
+                            else if (resp.code == 200 && cl != null) state[2] = cl.toString()
+                            resp.header("ETag")?.let { state[0] = it }
+                            resp.header("Last-Modified")?.let { state[1] = it }
+                            val body = resp.body ?: throw IOException("empty body")
+                            var written = if (rewrite) 0L else partial
+                            var overlapLeft = if (rewrite) 0L else overlap
+                            RandomAccessFile(part, "rw").use { raf ->
+                                if (rewrite) raf.setLength(0)
+                                raf.seek(written)
+                                body.byteStream().use { input ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        var off = 0
+                                        if (overlapLeft > 0) {
+                                            val take = minOf(overlapLeft, n.toLong()).toInt()
+                                            val expect = tail.copyOfRange(
+                                                (overlap - overlapLeft).toInt(),
+                                                (overlap - overlapLeft).toInt() + take,
+                                            )
+                                            if (!buf.copyOfRange(0, take).contentEquals(expect)) {
+                                                throw OverlapMismatch()
+                                            }
+                                            overlapLeft -= take; off = take
+                                        }
+                                        if (off < n) {
+                                            raf.write(buf, off, n - off); written += n - off
+                                        }
+                                        val exp = state[2]?.toLongOrNull() ?: -1L
+                                        if (exp > 0 && written > exp) {
+                                            throw IOException("segment exceeded expected size")
+                                        }
+                                        onBytes?.invoke(written)
+                                    }
+                                }
+                            }
+                            if (overlapLeft > 0) throw IOException("segment overlap truncated")
+                            val exp = state[2]?.toLongOrNull() ?: -1L
+                            complete = exp <= 0 || written == exp
+                        }
                     }
                 }
+            } catch (e: OverlapMismatch) {
+                restartFresh = true
             }
-            // (v2.1.43 audit) Verify received vs declared length: a
-            // truncated/over-long segment is a retryable failure,
-            // never renamed into place as a corrupt "complete" file.
-            if (written == 0L) throw IOException("empty segment body")
-            if (expectedBytes != null && expectedBytes >= 0 && written != expectedBytes) {
-                throw IOException(
-                    "segment length mismatch (got $written, expected $expectedBytes)",
-                )
+            if (complete) {
+                if (!part.exists() || part.length() == 0L) {
+                    throw IOException("empty segment body")
+                }
+                out.delete()
+                if (!part.renameTo(out)) {
+                    part.copyTo(out, overwrite = true); part.delete()
+                }
+                return
             }
-            out.delete()
-            if (!part.renameTo(out)) {
-                part.copyTo(out, overwrite = true)
-                part.delete()
+            if (restartFresh) {
+                if (++freshRestarts > 2) throw IOException("segment range restart loop")
+                part.delete(); state[0] = null; state[1] = null; state[2] = null
             }
+            // Short range / partial body: loop resumes from .part size.
         }
     }
 
