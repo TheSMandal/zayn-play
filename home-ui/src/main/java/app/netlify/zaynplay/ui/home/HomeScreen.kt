@@ -539,7 +539,7 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = "Update",
+            text = ZaynI18n.t("Update"),
             color = pal.onGradient,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
@@ -791,7 +791,7 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 ZaynIconTile(ZaynGlyph.SLIDERS, ZaynTiles.media, size = 38.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Filter",
+                    text = ZaynI18n.t("Filter"),
                     color = if (state.appliedFilter.isActive) pal.onGradient else pal.ink,
                     fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
                 )
@@ -835,7 +835,7 @@ private fun ActiveFilterChips(pal: HomePalette, state: HomeUiState, viewModel: H
             }
         }
         Text(
-            text = "Clear all",
+            text = ZaynI18n.t("Clear all"),
             color = pal.ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
@@ -878,10 +878,10 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                     ZaynIconTile(ZaynGlyph.SLIDERS, ZaynTiles.media)
                     Spacer(modifier = Modifier.width(11.dp))
                     Column {
-                        Text(text = "Filter", style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold))
+                        Text(text = ZaynI18n.t("Filter"), style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold))
                         if (providerName.isNotBlank()) {
                             Text(
-                                text = "Search inside $providerName only",
+                                text = ZaynI18n.t("Search inside \$providerName only", null, "providerName" to providerName),
                                 color = pal.ink2, fontSize = 13.sp,
                             )
                         }
@@ -933,7 +933,7 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                             .clickable { draft = HomeFilter() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = "Clear all", color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(text = ZaynI18n.t("Clear all"), color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Box(
@@ -945,7 +945,7 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                             .clickable { viewModel.applyFilter(draft) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = "Show results", color = pal.onGradient, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(text = ZaynI18n.t("Show results"), color = pal.onGradient, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1388,7 +1388,7 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
         )
         if (onSeeAll != null) {
             Text(
-                text = "See All",
+                text = ZaynI18n.t("See All"),
                 color = pal.seeAll,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.ExtraBold,
@@ -1693,10 +1693,10 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
     ) {
         ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers, size = 48.dp)
         Spacer(modifier = Modifier.height(16.dp))
-        Text(text = "No provider selected", style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold))
+        Text(text = ZaynI18n.t("No provider selected"), style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold))
         Spacer(modifier = Modifier.height(9.dp))
         Text(
-            text = "Turn a provider on from Settings → Provider — its content will appear here.",
+            text = ZaynI18n.t("Turn a provider on from Settings → Provider — its content will appear here."),
             color = pal.ink2,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
@@ -1709,7 +1709,7 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
                 .clickable { viewModel.openProviders() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
-            Text(text = "Open Provider", color = pal.onGradient, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(text = ZaynI18n.t("Open Provider"), color = pal.onGradient, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
         // (v2.1.25 Fix 2) Visible retry for a failed provider load:
         // the old empty state offered only "Open Provider", so a
@@ -1724,7 +1724,7 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
                 .clickable { viewModel.retryProviders() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
-            Text(text = "Try Again", color = pal.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(text = ZaynI18n.t("Try Again"), color = pal.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1760,7 +1760,7 @@ private fun FeedErrorBanner(pal: HomePalette, sizes: FormSizes, message: String,
                 .clickable { viewModel.retryFeed() }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            Text(text = "Try Again", color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(text = ZaynI18n.t("Try Again"), color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1784,7 +1784,7 @@ private fun ErrorState(pal: HomePalette, message: String, viewModel: HomeViewMod
                 .clickable { viewModel.retryFeed() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
-            Text(text = "Try Again", color = pal.onGradient, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(text = ZaynI18n.t("Try Again"), color = pal.onGradient, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1849,9 +1849,9 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                     ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers)
                     Spacer(modifier = Modifier.width(11.dp))
                     Column {
-                    Text(text = "Select Provider", style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold))
+                    Text(text = ZaynI18n.t("Select Provider"), style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold))
                     Text(
-                        text = "Long-press and drag to arrange your order",
+                        text = ZaynI18n.t("Long-press and drag to arrange your order"),
                         color = pal.ink2,
                         fontSize = 12.sp,
                     )
@@ -1892,7 +1892,7 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                     ZaynGlyphIcon(ZaynGlyph.UPDATE, pal.ink2, size = 14.dp)
                     Spacer(modifier = Modifier.width(7.dp))
                     Text(
-                        text = "Default order",
+                        text = ZaynI18n.t("Default order"),
                         color = pal.ink,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -2002,7 +2002,7 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                 if (state.providers.isEmpty()) {
                     item {
                         Text(
-                            text = "No providers for this media type — turn a provider on from Settings → Provider.",
+                            text = ZaynI18n.t("No providers for this media type — turn a provider on from Settings → Provider."),
                             color = pal.ink2,
                             fontSize = 14.sp,
                             modifier = Modifier.padding(18.dp),
