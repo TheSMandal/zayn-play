@@ -91,3 +91,17 @@ CREATE TABLE IF NOT EXISTS backups (
 -- control is GONE — provider_controls and repos tables were removed
 -- (the Worker drops them on first owner stats call). Providers are
 -- managed in each user's own app again, like before V2.1.9.
+
+-- (v2.9.0) Last-good update manifest for the public
+-- GET /app/update.json mirror. The Worker also creates this
+-- table if not exists on first use, so existing databases need
+-- no manual migration; it is listed here for completeness.
+-- body is the validated update.json text verbatim; a row is
+-- only ever replaced by an equal-or-newer version_code.
+CREATE TABLE IF NOT EXISTS update_manifest (
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  version_code INTEGER NOT NULL,
+  body         TEXT NOT NULL,
+  etag         TEXT NOT NULL,
+  fetched_at   INTEGER NOT NULL
+);
