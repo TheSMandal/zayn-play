@@ -92,6 +92,11 @@ data class ProvidersUiState(
     val addRepoPendingInput: String? = null,
     val updateChecking: Boolean = false,
     val refreshChecking: Boolean = false,
+    /** (v2.9.6) Separate visible progress/result per button:
+     * Refresh (repo list) and Update (plugin downloads) never
+     * share a busy state or a result line. */
+    val refreshStatus: String? = null,
+    val updateStatus: String? = null,
     val repoTypeFilter: String = "all",
     /** (v2.1.39 preview) Repo-detail provider name search. */
     val repoSearch: String = "",
@@ -1449,75 +1454,82 @@ class ProvidersViewModel(
      * repos, removed providers, updates and failures —
      * never a fake "up to date".
      */
-    /** (v2.9.5) Refresh button: repo manifests only —
-     * removed providers purge, ON/order preserved. */
+    /**
+     * (v2.9.6) Refresh button: repo manifests/list ONLY —
+     * new plugins appear, removed providers disappear,
+     * ON/order preserved, NO plugin downloads. Its own
+     * progress/result line; Update stays untouched.
+     */
     fun runRepoRefresh() {
         if (_uiState.value.refreshChecking || _uiState.value.updateChecking) return
-        _uiState.update { it.copy(refreshChecking = true) }
+        val bn0 = _uiState.value.isBengali
+        _uiState.update {
+            it.copy(refreshChecking = true, refreshStatus = ProvidersStrings.refreshing(bn0))
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val refresh = callData("repoRefresh", JSONObject())
                 lastAutoRefreshAt = System.currentTimeMillis()
                 val bn = _uiState.value.isBengali
-                toast(ProvidersStrings.repoRefreshDone(
-                    bn, 0,
+                val result = ProvidersStrings.repoRefreshResult(
+                    bn,
+                    refresh.optInt("reposOk", 0),
+                    refresh.optInt("added", 0),
                     refresh.optInt("removed", 0),
                     refresh.optInt("reposFailed", 0),
-                ))
+                )
+                _uiState.update { it.copy(refreshStatus = result) }
+                toast(result)
                 loadCatalog()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val err = e as? EngineError
-                toast(ProvidersStrings.testReasonText(err?.code))
+                val msg = ProvidersStrings.testReasonText(err?.code)
+                _uiState.update { it.copy(refreshStatus = msg) }
+                toast(msg)
             } finally {
                 _uiState.update { it.copy(refreshChecking = false) }
             }
         }
     }
 
-    /** (v2.9.5) Update button restored alongside Refresh:
-     * v2.9.4 renamed the old Update button to Refresh, so
-     * the owner could no longer see a plugin Update option.
-     * Manual update forces manifests, then downloads newer
-     * ON plugins; honest updated/removed/failed result. */
+    /**
+     * (v2.9.6) Update button: existing ON plugins only —
+     * check versions and download newer plugin files.
+     * It does NOT run the Refresh list sweep first and its
+     * result never says "Refresh" (the old shape did both,
+     * so the two buttons felt like the same tap). Its own
+     * progress/result line; Refresh stays untouched.
+     */
     fun runPluginUpdateCheck() {
         if (_uiState.value.updateChecking || _uiState.value.refreshChecking) return
-        _uiState.update { it.copy(updateChecking = true) }
+        val bn0 = _uiState.value.isBengali
+        _uiState.update {
+            it.copy(updateChecking = true, updateStatus = ProvidersStrings.updating(bn0))
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                var removed = 0
-                var refreshFailed = 0
-                try {
-                    val refresh = callData("repoRefresh", JSONObject())
-                    removed = refresh.optInt("removed", 0)
-                    refreshFailed = refresh.optInt("reposFailed", 0)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    refreshFailed = 1
-                }
-                lastAutoRefreshAt = System.currentTimeMillis()
                 val data = callData("pluginUpdateCheck", JSONObject().put("manual", true))
-                removed += data.optInt("removed", 0)
                 val n = data.optJSONArray("updated")?.length() ?: 0
-                // (plugin-auto round) Honest manual result: dead
-                // repos / failed / deferred plugins are named as
-                // not-updated, never folded into "up to date".
+                // Honest manual result: dead repos / failed /
+                // deferred plugins are named as not-updated,
+                // never folded into "up to date".
                 val notUpdated = (data.optJSONArray("dead")?.length() ?: 0) +
                     (data.optJSONArray("failed")?.length() ?: 0) +
-                    (data.optJSONArray("deferred")?.length() ?: 0) +
-                    refreshFailed
+                    (data.optJSONArray("deferred")?.length() ?: 0)
                 val bn = _uiState.value.isBengali
-                toast(
-                    ProvidersStrings.repoRefreshDone(bn, n, removed, notUpdated),
-                )
+                val result = ProvidersStrings.pluginUpdateResult(bn, n, notUpdated)
+                _uiState.update { it.copy(updateStatus = result) }
+                toast(result)
                 loadCatalog()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val err = e as? EngineError
-                toast(ProvidersStrings.testReasonText(err?.code))
+                val msg = ProvidersStrings.testReasonText(err?.code)
+                _uiState.update { it.copy(updateStatus = msg) }
+                toast(msg)
             } finally {
                 _uiState.update { it.copy(updateChecking = false) }
             }
