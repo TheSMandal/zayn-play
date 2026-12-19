@@ -90,6 +90,19 @@ class APIRepository(val api: MainAPI) {
         fun getTimeout(desired: Long?): Long {
             return (desired ?: DEFAULT_TIMEOUT).coerceIn(MIN_TIMEOUT, MAX_TIMEOUT)
         }
+
+        // (repo-fix round, owner 22:15) A provider load()/section
+        // that hangs must fail honestly in seconds, not hold the
+        // screen for the old 120 s default (owner: Details waits
+        // 2-3 minutes, MovieLinkBD never loads). Caller-side
+        // timeouts alone were not enough: the shared load runs in
+        // loadScope, so a timed-out caller left the fetch running
+        // and competing for up to 120 s. Cap the work itself;
+        // retry is the honest path for a genuinely slow provider.
+        const val LOAD_CAP_MS = 35_000L
+        const val MAIN_PAGE_CAP_MS = 30_000L
+        fun getTimeoutCapped(desired: Long?, capMs: Long): Long =
+            minOf(getTimeout(desired), capMs)
     }
 
     val hasMainPage = api.hasMainPage
@@ -106,7 +119,7 @@ class APIRepository(val api: MainAPI) {
         // caller that times out leaves the fetch running for the
         // callers still waiting on it.
         return safeApiCall {
-            withTimeout(getTimeout(api.loadTimeoutMs)) {
+            withTimeout(getTimeoutCapped(api.loadTimeoutMs, LOAD_CAP_MS)) {
                 if (isInvalidData(url)) throw ErrorLoadingException()
                 val fixedUrl = api.fixUrl(url)
                 // (v2.1.29 E-37) Scope the cache key to this plugin
@@ -142,7 +155,7 @@ class APIRepository(val api: MainAPI) {
                 val shared = inFlightLoads.computeIfAbsent(lookingForHash) {
                     loadScope.async {
                         safeApiCall {
-                            withTimeout(getTimeout(api.loadTimeoutMs)) {
+                            withTimeout(getTimeoutCapped(api.loadTimeoutMs, LOAD_CAP_MS)) {
                                 api.load(fixedUrl)?.also { response ->
                                     // Remove all blank tags as early as possible
                                     response.tags = response.tags?.filter { it.isNotBlank() }
@@ -230,7 +243,7 @@ class APIRepository(val api: MainAPI) {
 
     suspend fun getMainPage(page: Int, nameIndex: Int? = null): Resource<List<HomePageResponse?>> {
         return safeApiCall {
-            withTimeout(getTimeout(api.getMainPageTimeoutMs)) {
+            withTimeout(getTimeoutCapped(api.getMainPageTimeoutMs, MAIN_PAGE_CAP_MS)) {
                 api.lastHomepageRequest = unixTimeMS
 
                 nameIndex?.let { api.mainPage.getOrNull(it) }?.let { data ->
