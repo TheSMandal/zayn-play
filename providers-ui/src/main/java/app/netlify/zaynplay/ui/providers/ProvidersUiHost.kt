@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -41,12 +42,13 @@ object ProvidersUiHost {
 
 @Composable
 fun ProvidersScreen(viewModel: ProvidersViewModel) {
-    val state by viewModel.uiState.collectAsState()
+    val stateState = viewModel.uiState.collectAsState()
+    val toast by remember { derivedStateOf { stateState.value.toast } }
+    val backStack by remember { derivedStateOf { stateState.value.backStack } }
     val dark = isSystemInDarkTheme()
     val pal = if (dark) ProvidersDarkPalette else ProvidersLightPalette
     val context = LocalContext.current
 
-    val toast = state.toast
     LaunchedEffect(toast) {
         if (toast != null) {
             Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
@@ -54,7 +56,7 @@ fun ProvidersScreen(viewModel: ProvidersViewModel) {
         }
     }
 
-    val dest = state.backStack.lastOrNull()
+    val dest = backStack.lastOrNull()
     if (dest == null) {
         Box(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush()))
         return
@@ -78,7 +80,7 @@ fun ProvidersScreen(viewModel: ProvidersViewModel) {
         Column(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush())) {
             Box(modifier = Modifier.weight(1f)) {
                 // (v2.1.29 P1) Fade 180 ms + slide 12dp by stack depth.
-                val depth = state.backStack.size
+                val depth = backStack.size
                 var prevDepth by remember { mutableIntStateOf(depth) }
                 val forward = depth >= prevDepth
                 LaunchedEffect(depth) { prevDepth = depth }
