@@ -82,10 +82,30 @@ class EngineStore(context: Context) : HomeSettings {
          * Deliberately NOT a setting: device-local scheduling
          * state, never synced/backed up/reset with user settings. */
         private const val KEY_PLUGIN_AUTO = "zayn/pluginAutoUpdate"
+        /** (v2.9.0 F2) Per-setting change stamps {key: epochMs},
+         * device-local bookkeeping exported as snapshot
+         * "settingsAt" so a stale pull cannot revert a newer
+         * local setting (the generic settings merge had no
+         * timestamp guard at all). Not a setting itself. */
+        private const val KEY_SETTINGS_AT = "zayn/settingsAt"
+        /** (v2.9.0 F13) Deleted custom-site tombstones
+         * {"<repoId>|<provider>|<name>|<url>": deletedAtMs}. */
+        private const val KEY_CUSTOM_SITE_TOMBSTONES = "zayn/customSiteTombstones"
 
         // (v2.1.29 E-57) Shared across EngineStore instances (worker vs
         // engine read-modify-write was unprotected with a per-instance lock).
         internal val sharedMapLock = Any()
+
+        /** Keys whose writes are bookkeeping, not a user choice:
+         * stamping them would let sync bookkeeping outrank a
+         * real setting change from another device. */
+        private val SETTINGS_STAMP_EXCLUDED = setOf(
+            "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
+            "cloudBirthDate", "cloudLastBackup", "cloudSyncDirtyAt",
+            "lastBackup", "lastBackupFolder", "benene",
+            "providerOrderAt", "hiddenReposAt", "providersLockedAt",
+            "providerConfigAt", "repoIdRemap", "healedTitles",
+        )
 
         /** The 11 app languages (engine-design.md §4.5, strict rule). */
         val APP_LANGS_11 = listOf(
@@ -192,20 +212,15 @@ class EngineStore(context: Context) : HomeSettings {
             // Download / Zayn Play folder.
             "dlQuality" to "Auto",
             "wifiOnly" to false,
-            // (v2.6.0 owner-log fix) Fresh-install default is
-            // Cloudflare DoH again — the owner's standing order
-            // since v1.0.24. The v2.5.8 audit silently moved
-            // installs with no stored "dns" key to system DNS;
-            // on the owner's ISP the download-host domains the
-            // direct-file providers (HDHub4U/4K HDHUB/
-            // MultiMovies/CineFreak) scrape in loadLinks are
-            // DNS-blocked, so loadLinks returned false with
-            // zero links while feed/details (rotating mirror
-            // domains) and CNC mirror providers still worked
-            // (owner log 2026-12-18 15:44). A saved choice is
-            // untouched; only no-stored-key installs and
-            // settings reset get Cloudflare.
-            "dns" to "cloudflare",
+            // (v2.9.0 owner order) Fresh/no-choice default is
+            // Automatic (Smart DNS, per-host fastest healthy
+            // resolver). An explicitly stored choice — explicit
+            // Cloudflare included — is untouched; only installs
+            // with no stored "dns" key and settings reset get
+            // Automatic. Backup export still omits an unchosen
+            // dns (settingsSnapshot), so restore never turns a
+            // default into a stored choice.
+            "dns" to "automatic",
             // (v1.0.18 P17-25) Profile, persisted (was in-memory).
             "profileName" to "Zayn",
             "profileBg" to "linear-gradient(135deg,#ff5147,#b3000c)",
@@ -643,7 +658,15 @@ class EngineStore(context: Context) : HomeSettings {
     private fun activeProfileKey(): String = try {
         val raw = prefs.getWrapper("zayn/profiles")
         val id = raw?.let { JSONObject(it).optJSONObject("v")?.str("activeId", "") } ?: ""
-        id.ifBlank { "default" }
+        // (v2.9.0 F19) Account identity rides the feed-cache key:
+        // profile ids alone could collide across accounts after
+        // a wipe/restore cycle and serve the other account's feed.
+        val owner = dataOwner()?.str("email", "") ?: ""
+        val ownerHash = if (owner.isBlank()) "anon" else
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(owner.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }.take(12)
+        ownerHash + ":" + id.ifBlank { "default" }
     } catch (e: Exception) {
         "default"
     }
@@ -721,6 +744,47 @@ class EngineStore(context: Context) : HomeSettings {
         return null
     }
 
+    /** (v2.9.0 F2) While >0, setSetting does not restamp the
+     * per-setting change time: backup import applies the
+     * snapshot's own stamps explicitly after each write. */
+    @Volatile
+    private var suppressSettingsStamp = 0
+
+    fun <T> withoutSettingsStamp(block: () -> T): T {
+        suppressSettingsStamp++
+        try {
+            return block()
+        } finally {
+            suppressSettingsStamp--
+        }
+    }
+
+    fun settingsAtMap(): JSONObject = try {
+        prefs.getWrapper(KEY_SETTINGS_AT)?.let { JSONObject(it) } ?: JSONObject()
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    fun settingChangedAt(key: String): Long =
+        settingsAtMap().optLong(key, 0L)
+
+    fun stampSettingChangedAt(key: String, atMs: Long) {
+        if (atMs <= 0L) return
+        synchronized(sharedMapLock) {
+            val map = settingsAtMap()
+            if (atMs > map.optLong(key, 0L)) {
+                map.put(key, atMs)
+                prefs.setWrapper(KEY_SETTINGS_AT, map.toString())
+            }
+        }
+    }
+
+    private fun stampSettingNow(key: String) {
+        // Bookkeeping/identity keys never gate the merge.
+        if (key in SETTINGS_STAMP_EXCLUDED) return
+        stampSettingChangedAt(key, System.currentTimeMillis())
+    }
+
     fun setSetting(key: String, value: Any?): String? {
         validateSetting(key, value)?.let { return it }
         val wrapped = JSONObject().put("v", value).toString()
@@ -744,6 +808,7 @@ class EngineStore(context: Context) : HomeSettings {
                 (0 until arr.length()).map { arr.str(it) }
             }
         if (!prefs.setWrapper(SETTINGS_PREFIX + key, wrapped)) return "write_failed"
+        if (suppressSettingsStamp == 0) stampSettingNow(key)
         if (hiddenChanged) {
             prefs.setWrapper(
                 SETTINGS_PREFIX + "hiddenReposAt",
@@ -785,6 +850,19 @@ class EngineStore(context: Context) : HomeSettings {
             entries[SETTINGS_PREFIX + key] = JSONObject().put("v", def).toString()
         }
         val n = prefs.setWrappersBatch(entries)
+        // (v2.9.0 F2) A reset is a real local choice: stamp it so
+        // a stale pull cannot resurrect pre-reset values.
+        if (n > 0) {
+            val now = System.currentTimeMillis()
+            synchronized(sharedMapLock) {
+                val map = settingsAtMap()
+                for (key in entries.keys) {
+                    val k = key.removePrefix(SETTINGS_PREFIX)
+                    if (k !in SETTINGS_STAMP_EXCLUDED) map.put(k, now)
+                }
+                prefs.setWrapper(KEY_SETTINGS_AT, map.toString())
+            }
+        }
         try {
             ThemePrefs.store(context, getSettingString("theme", "system"))
         } catch (e: Exception) {
@@ -944,8 +1022,12 @@ class EngineStore(context: Context) : HomeSettings {
     fun providerOnCount(): Int {
         val hidden = hiddenRepoIds()
         return room.providerRows().count {
-            it.on && (!it.key.contains("|") ||
-                it.key.substringBefore("|") !in hidden) &&
+            // (v2.9.0 F5) One count definition everywhere: a real
+            // "<repoId>|<name>" ON row, visible in this profile,
+            // not health-auto-off. Bare-name legacy rows and
+            // autoOff rows inflated this count vs Home/repo cards.
+            it.on && !it.autoOff && it.key.contains("|") &&
+                it.key.substringBefore("|") !in hidden &&
                 adminProviderVisible(
                     it.key.substringBefore("|", ""),
                     it.key.substringAfter("|", it.key),
@@ -1064,7 +1146,10 @@ class EngineStore(context: Context) : HomeSettings {
     }
 
     fun providerOnCount(repoId: String): Int =
-        room.providerRows().count { it.on && it.key.startsWith("$repoId|") }
+        room.providerRows().count {
+            it.on && !it.autoOff && it.key.startsWith("$repoId|") &&
+                adminProviderVisible(repoId, it.key.substringAfter("|"))
+        }
 
     /** (v2.1.38 profile provider delete) Turn every ON provider of
      * one repo OFF in the live (active profile) rows, stamping the
@@ -1099,10 +1184,16 @@ class EngineStore(context: Context) : HomeSettings {
      *  call re-queried the whole providers table. */
     fun providerOnCountsByRepo(): Map<String, Int> {
         val out = HashMap<String, Int>()
+        val hidden = hiddenRepoIds()
         for (row in room.providerRows()) {
-            if (!row.on) continue
+            // (v2.9.0 F5) Same definition as providerOnCount():
+            // hidden-repo, locked-out and autoOff rows never
+            // counted here, so repo cards disagreed with Home.
+            if (!row.on || row.autoOff) continue
             val repoId = row.key.substringBefore("|", "")
             if (repoId.isBlank() || !row.key.contains("|")) continue
+            if (repoId in hidden) continue
+            if (!adminProviderVisible(repoId, row.key.substringAfter("|"))) continue
             out[repoId] = (out[repoId] ?: 0) + 1
         }
         return out
@@ -1400,9 +1491,15 @@ class EngineStore(context: Context) : HomeSettings {
                 val merged = if (cur == null) {
                     old.copy(key = newKey, healthDetail = rekeyHealthDetailRepo(old.healthDetail, newRepoId))
                 } else {
+                    // (v2.9.0 F14) Latest explicit decision wins:
+                    // OR-ing ON resurrected a provider the user
+                    // had explicitly turned OFF under the
+                    // canonical id after an older ON under the
+                    // dropped spelling.
+                    val winner = if (old.updatedAt > cur.updatedAt) old else cur
                     cur.copy(
-                        on = cur.on || old.on,
-                        autoOff = cur.autoOff || old.autoOff,
+                        on = winner.on,
+                        autoOff = winner.autoOff,
                         health = cur.health ?: old.health,
                         healthDetail = rekeyHealthDetailRepo(
                             if (cur.healthDetail.isNotBlank()) cur.healthDetail else old.healthDetail,
@@ -1719,7 +1816,18 @@ class EngineStore(context: Context) : HomeSettings {
 
     fun setDataOwner(id: String, email: String) {
         if (id.isBlank() && email.isBlank()) return
-        prefs.setWrapper(KEY_DATA_OWNER, JSONObject().put("id", id).put("email", email.lowercase()).toString())
+        // (v2.9.0 F7) Merge, never blank out a known half: cold
+        // start / sign-out callers pass id="" and used to erase
+        // the stored user id, weakening every later owner check
+        // to email-only.
+        val cur = dataOwner()
+        val mergedId = id.ifBlank { cur?.str("id", "") ?: "" }
+        val mergedEmail = email.lowercase()
+            .ifBlank { cur?.str("email", "") ?: "" }
+        prefs.setWrapper(
+            KEY_DATA_OWNER,
+            JSONObject().put("id", mergedId).put("email", mergedEmail).toString(),
+        )
     }
 
     /** Any account-scoped local data worth isolating? */
@@ -1753,10 +1861,22 @@ class EngineStore(context: Context) : HomeSettings {
             }
         }
         setCustomSites(JSONObject())
-        for (k in listOf(KEY_PROVIDER_API_NAMES, KEY_REMOVED_PROVIDERS, "zayn/repoTombstones", "zayn/profiles")) {
+        for (k in listOf(
+            KEY_PROVIDER_API_NAMES, KEY_REMOVED_PROVIDERS,
+            "zayn/repoTombstones", "zayn/profiles",
+            // (v2.9.0 F7/F19) Settings stamps, custom-site
+            // tombstones and the shared HTTP cache are account
+            // state too: the next account must not inherit the
+            // previous account's cached responses or stamps.
+            KEY_SETTINGS_AT, KEY_CUSTOM_SITE_TOMBSTONES,
+        )) {
             prefs.removeWrapper(k)
         }
         try { java.io.File(context.filesDir, "feed-cache").deleteRecursively() } catch (e: Exception) {}
+        try {
+            com.lagradost.cloudstream3.network.clearSharedHttpCache()
+        } catch (e: Exception) {
+        }
         EngineLogger.log("store", "account data wiped for account switch")
     }
 
@@ -2062,6 +2182,143 @@ class EngineStore(context: Context) : HomeSettings {
             entry.put("configAt", System.currentTimeMillis())
         }
         mirrorProviderConfigSettings(email)
+    }
+
+    // ---- (v2.9.0 F13) custom-site tombstones ----
+
+    fun customSiteTombstones(): JSONObject = try {
+        prefs.getWrapper(KEY_CUSTOM_SITE_TOMBSTONES)?.let { JSONObject(it) }
+            ?: JSONObject()
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    fun writeCustomSiteTombstones(map: JSONObject) {
+        // Bounded: newest 500 deletions.
+        val keys = map.keys().asSequence().toList()
+        if (keys.size > 500) {
+            keys.sortedBy { map.optLong(it, 0L) }
+                .take(keys.size - 500)
+                .forEach { map.remove(it) }
+        }
+        prefs.setWrapper(KEY_CUSTOM_SITE_TOMBSTONES, map.toString())
+    }
+
+    // ---- (v2.9.0 F11/F14) admin config repo scope ----
+
+    /** Forget one repo from the admin configuration: its repo
+     * record AND its provider keys. A deleted / all-OFF repo
+     * left in "repos" kept every provider of that repo visible
+     * under the lock forever. */
+    fun forgetAdminRepo(email: String, repoId: String) {
+        if (repoId.isBlank()) return
+        mutateAdminLock(email) { entry ->
+            val repos = entry.optJSONArray("repos") ?: JSONArray()
+            entry.put(
+                "repos",
+                JSONArray(
+                    (0 until repos.length()).map { repos.str(it) }
+                        .filter { it.isNotBlank() && it != repoId },
+                ),
+            )
+            val keys = entry.optJSONArray("keys") ?: JSONArray()
+            entry.put(
+                "keys",
+                JSONArray(
+                    (0 until keys.length()).map { keys.str(it) }
+                        .filter { it.isNotBlank() && !it.startsWith("$repoId|") },
+                ),
+            )
+            entry.put("configAt", System.currentTimeMillis())
+        }
+        mirrorProviderConfigSettings(email)
+    }
+
+    /** Clear the whole admin provider configuration (unscoped
+     * all-OFF): no repo record may keep providers visible. */
+    fun clearAdminProviderConfig(email: String) {
+        mutateAdminLock(email) { entry ->
+            entry.put("keys", JSONArray())
+            entry.put("repos", JSONArray())
+            entry.put("configAt", System.currentTimeMillis())
+        }
+        mirrorProviderConfigSettings(email)
+    }
+
+    /** (F14) Re-key admin configuration + provider tombstones
+     * when a repo identity folds to its canonical id, in every
+     * account entry (the lock map is per-account). */
+    fun rekeyAdminAndTombstones(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        synchronized(sharedMapLock) {
+            val map = adminLockMap()
+            var changed = false
+            val emails = map.keys()
+            while (emails.hasNext()) {
+                val entry = map.optJSONObject(emails.next()) ?: continue
+                val repos = entry.optJSONArray("repos")
+                if (repos != null) {
+                    val next = (0 until repos.length()).map {
+                        if (repos.str(it) == oldRepoId) newRepoId else repos.str(it)
+                    }.distinct()
+                    if (next != (0 until repos.length()).map { repos.str(it) }) {
+                        entry.put("repos", JSONArray(next))
+                        changed = true
+                    }
+                }
+                val keys = entry.optJSONArray("keys")
+                if (keys != null) {
+                    val next = (0 until keys.length()).map {
+                        val k = keys.str(it)
+                        if (k.startsWith("$oldRepoId|")) {
+                            "$newRepoId|" + k.substringAfter("|")
+                        } else k
+                    }.distinct()
+                    if (next != (0 until keys.length()).map { keys.str(it) }) {
+                        entry.put("keys", JSONArray(next))
+                        changed = true
+                    }
+                }
+            }
+            if (changed) {
+                prefs.setWrapper("zayn/adminLock", map.toString())
+                lockSnapAt = 0L
+            }
+            // Provider-removal tombstones key on repoId too.
+            val raw = prefs.getWrapper(KEY_REMOVED_PROVIDERS)
+            if (raw != null) {
+                try {
+                    val tomb = JSONObject(raw)
+                    val out = JSONObject()
+                    val ks = tomb.keys()
+                    while (ks.hasNext()) {
+                        val k = ks.next()
+                        val nk = if (k.startsWith("$oldRepoId|")) {
+                            "$newRepoId|" + k.substringAfter("|")
+                        } else k
+                        val at = tomb.optLong(k, 0L)
+                        if (at > out.optLong(nk, 0L)) out.put(nk, at)
+                    }
+                    prefs.setWrapper(KEY_REMOVED_PROVIDERS, out.toString())
+                } catch (e: Exception) {
+                }
+            }
+            // Custom-site tombstones likewise.
+            val cs = customSiteTombstones()
+            if (cs.length() > 0) {
+                val out = JSONObject()
+                val ks = cs.keys()
+                while (ks.hasNext()) {
+                    val k = ks.next()
+                    val nk = if (k.startsWith("$oldRepoId|")) {
+                        "$newRepoId|" + k.substringAfter("|")
+                    } else k
+                    val at = cs.optLong(k, 0L)
+                    if (at > out.optLong(nk, 0L)) out.put(nk, at)
+                }
+                writeCustomSiteTombstones(out)
+            }
+        }
     }
 
     private fun mirrorProviderConfigSettings(email: String) {
