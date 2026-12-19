@@ -377,6 +377,9 @@ class HomeViewModel(
     private val providerAppliedSeq = AtomicLong(0)
     private val providerApplyLock = Any()
     private var emptyConfirmPending = false
+    /** Seq of a silent plugin-update provider refresh: its apply
+     * must never change the selected tab or reload the feed. */
+    private val silentApplySeq = AtomicLong(-1L)
     // (v2.1.29 multi-API tabs) Collapsed-tab watch: while a tab is
     // still a plugin name (its APIs not known/loaded yet), re-read
     // local providers every 5 s (bounded) so the tab row expands to
@@ -928,7 +931,7 @@ class HomeViewModel(
      * only — never force a feed reload while the selected
      * provider is unchanged / being read. */
     fun onPluginsUpdatedSilently() {
-        loadProvidersLocal()
+        loadProvidersLocal(silent = true)
     }
 
     private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
@@ -1218,8 +1221,9 @@ class HomeViewModel(
      * there is no snapshot yet (first launch) this is a no-op and the
      * network path is the only source, as before.
      */
-    private fun loadProvidersLocal() {
+    private fun loadProvidersLocal(silent: Boolean = false) {
         val seq = providerLoadSeq.incrementAndGet()
+        if (silent) silentApplySeq.set(seq)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val data = callData("providersLocal", JSONObject().put("nsfw", nsfwOn()))
@@ -1482,6 +1486,7 @@ class HomeViewModel(
         // state): dropping it stops tabs -> empty -> tabs flipping when
         // the local+network pair lands out of order.
         if (seq < providerAppliedSeq.get()) return
+        val silentRefresh = seq == silentApplySeq.get()
         // (v2.1.29 Bug 1) De-dupe by key at the apply choke point.
         val providers = applySonyLivAfterHotstar(providersIn.distinctBy { it.key })
         val current = _uiState.value
@@ -1499,7 +1504,7 @@ class HomeViewModel(
             if (!emptyConfirmPending) {
                 emptyConfirmPending = true
                 _uiState.update { it.copy(providersLoading = false, emptyNoProvider = false) }
-                loadProvidersLocal()
+                loadProvidersLocal(silent = silentRefresh)
                 return
             }
             emptyConfirmPending = false
@@ -1526,6 +1531,10 @@ class HomeViewModel(
         // the fallback below is display-only and never overwrites it.
         val renamedSaved = renamedKey(savedProviderKey)
         val selected = when {
+            // Silent plugin-update refresh: tabs may refresh, but
+            // the selected tab/feed the user is reading never
+            // changes underneath them.
+            silentRefresh && current.selectedKey != null -> current.selectedKey
             savedProviderKey != null && providers.any { it.key == savedProviderKey } -> savedProviderKey
             current.selectedKey != null && providers.any { it.key == current.selectedKey } -> current.selectedKey
             else -> renamedKey(current.selectedKey) ?: renamedSaved
@@ -1539,7 +1548,7 @@ class HomeViewModel(
                 selectedKey = selected,
             )
         }
-        if (selected != null && selected != current.selectedKey) {
+        if (!silentRefresh && selected != null && selected != current.selectedKey) {
             // (v2.1.24 B2) Force: applyProviders already wrote the new key
             // into state above, so the same-tab guard in selectProvider
             // would see selectedKey == key and drop the new provider's feed.
@@ -1553,7 +1562,7 @@ class HomeViewModel(
         // renamed key (plugin name -> API name, Bug 31): that is
         // the same saved identity, so its key updates in memory
         // first, then on disk via the callback.
-        if (selected != null && renamedSaved != null &&
+        if (!silentRefresh && selected != null && renamedSaved != null &&
             selected == renamedSaved && savedProviderKey != selected
         ) {
             savedProviderKey = selected
