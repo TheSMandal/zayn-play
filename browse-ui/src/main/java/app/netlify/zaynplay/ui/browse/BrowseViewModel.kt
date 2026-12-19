@@ -402,11 +402,19 @@ class BrowseViewModel(
      * under apiName before giving the queue a blank to retry.
      */
     private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
-        val first = detailsHealFor(item, item.providerName)
+        // (plugin-auto round) Each details call its own 40 s
+        // budget (Home twin); the apiName retry no longer shares
+        // the first call's leftovers.
+        val first = withTimeoutOrNull(40_000L) {
+            detailsHealFor(item, item.providerName)
+        } ?: item
         val merged = mergeHeal(item, first)
         if (merged.title.isNotBlank() && merged.poster.isNotBlank()) return merged
         if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
-            return mergeHeal(merged, detailsHealFor(item, item.apiName))
+            val second = withTimeoutOrNull(40_000L) {
+                detailsHealFor(item, item.apiName)
+            } ?: item
+            return mergeHeal(merged, second)
         }
         return merged
     }
@@ -995,7 +1003,10 @@ class BrowseViewModel(
                         // (v2.4.7 buffering audit) Background
                         // refresh parks for the whole play.
                         while (TitleEnricher.playbackActive) delay(400L)
-                        val fresh = fetchFeedShared(provider, onRefreshed)
+                        // Background stale-refresh: no
+                        // foreground-feed token (title probes
+                        // keep running behind the stale paint).
+                        val fresh = fetchFeedShared(provider, onRefreshed, foreground = false)
                         if (fresh.isNotEmpty()) onRefreshed?.invoke(fresh)
                     } catch (e: CancellationException) {
                         throw e
@@ -1014,6 +1025,7 @@ class BrowseViewModel(
     private suspend fun fetchFeedShared(
         provider: HomeProvider,
         onRefreshed: ((List<HomeSection>) -> Unit)? = null,
+        foreground: Boolean = true,
     ): List<HomeSection> {
         val deferred = synchronized(feedInFlight) {
             val existing = feedInFlight[provider.key]
@@ -1021,7 +1033,7 @@ class BrowseViewModel(
                 existing
             } else {
                 val created = viewModelScope.async(Dispatchers.IO) {
-                    fetchAndCacheFeed(provider, onRefreshed)
+                    fetchAndCacheFeed(provider, onRefreshed, foreground)
                 }
                 feedInFlight[provider.key] = created
                 created.invokeOnCompletion {
@@ -1062,14 +1074,17 @@ class BrowseViewModel(
     private suspend fun fetchAndCacheFeed(
         provider: HomeProvider,
         onRefreshed: ((List<HomeSection>) -> Unit)? = null,
+        foreground: Boolean = true,
     ): List<HomeSection> {
         // (v2.6.2) No whole-feed cap (see FEED_SECTION_BUDGET_MS);
-        // enrichment parks for the whole feed fetch.
-        val feedToken = TitleEnricher.beginForegroundFeed()
+        // enrichment parks for a FOREGROUND feed fetch only — a
+        // background stale-refresh holds no token (plugin-auto
+        // round), so visible names keep healing behind it.
+        val feedToken = if (foreground) TitleEnricher.beginForegroundFeed() else 0L
         val sections = try {
             fetchFeed(provider, onRefreshed)
         } finally {
-            TitleEnricher.endForegroundFeed(feedToken)
+            if (feedToken != 0L) TitleEnricher.endForegroundFeed(feedToken)
         }
         if (sections.isNotEmpty()) {
             cacheFeed(provider.key, sections, System.currentTimeMillis())
@@ -1659,7 +1674,14 @@ class BrowseViewModel(
         // re-checks the store at attempt time, and the re-read's
         // healStateFromStore repaints what it healed.
         loadHealedIfNeeded()
-        titleEnricher.enqueue(candidates, priorityCount = 24)
+        // (plugin-auto round) Priority = bounded first
+        // screenful only. The old first-24 priority stole the
+        // visible lane from Home's on-screen cards whenever a
+        // Browse list/search derived in the background.
+        titleEnricher.enqueue(
+            candidates,
+            priorityItems = candidates.filter { it.title.isBlank() }.take(12),
+        )
     }
 
     /**
@@ -6312,7 +6334,11 @@ class BrowseViewModel(
                 }
                 scheduleTitleEnrichment(
                     (entries.filter { it.title.isBlank() || it.poster.isBlank() }.map {
-                        HomeItem(it.id, it.title, it.type, it.poster, it.year, null, it.url, it.providerName, it.providerName, "")
+                        HomeItem(
+                            it.id, it.title, it.type, it.poster, it.year, null, it.url,
+                            it.apiName.ifBlank { it.providerName }, it.providerName, "",
+                            repoId = it.repoId,
+                        )
                     } + history.filter { it.title.isBlank() || it.poster.isBlank() }.map {
                         HomeItem(it.base, it.title, "movie", it.poster, "", null, it.url, it.providerName, it.providerName, "")
                     }),
@@ -6352,6 +6378,11 @@ class BrowseViewModel(
                     progressEp = o.str("progressEp", ""),
                     providerIconUrl = cleanNull(o.str("providerIconUrl", "")),
                     providerPluginName = cleanNull(o.str("providerPluginName", "")),
+                    // (plugin-auto round) Engine-stamped identity
+                    // so blank Library titles enrich against the
+                    // RIGHT repo/api instead of a blank repoId.
+                    repoId = cleanNull(o.str("repoId", "")),
+                    apiName = cleanNull(o.str("apiName", "")),
                 ),
             )
         }
