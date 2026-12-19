@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -1756,7 +1758,7 @@ internal class ZaynPlayerRuntime(
             showVideoInfo = settings.optBoolean("showInfo", true)
             autoPlayNextEnabled = settings.optBoolean("autoPlayNext", false)
             skipIntroEnabled = settings.optBoolean("skipIntro", true)
-            isBengaliUi = settings.str("appLang", "English") in listOf("Bengali", "বাংলা")
+            isBengaliUi = settings.str("appLang", "English").also { ZaynI18n.setLanguage(it) } in listOf("Bengali", "বাংলা")
             subtitleLanguageCode = subtitleCodeForSetting(settings.str("subLang", "বাংলা"))
             applySavedAspectRatio(settings.str("aspectRatio", "fill"))
             // (v2.1.29) Default playback speed (playSpeed pick,
