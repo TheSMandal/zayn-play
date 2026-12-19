@@ -1495,6 +1495,18 @@ object PluginManager {
         onPhase: ((phase: String) -> Unit)? = null,
     ): Triple<Boolean, String?, String?> {
         try {
+            // Already-current recheck inside the per-file lock:
+            // a queued duplicate (background load job vs
+            // foreground ensure) must not re-download and
+            // re-load the identical .cs3 the first caller just
+            // installed. Hash equality is the proof.
+            if (loadPlugin && !pluginHash.isNullOrBlank() && file.exists() &&
+                plugins.containsKey(file.absolutePath) &&
+                try { sha256(file) == pluginHash } catch (_: Throwable) { false }
+            ) {
+                EngineLogger.log("download", "plugin already current, skip re-download $internalName")
+                return Triple(true, null, null)
+            }
             Log.d(TAG, "Downloading plugin: $pluginUrl to ${file.absolutePath}")
             // The plugin file needs to be salted with the repository url hash as to allow multiple repositories with the same internal plugin names
             // (v0.2.2) Typed result: the exact failure code is kept in
