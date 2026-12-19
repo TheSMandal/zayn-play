@@ -1,7 +1,5 @@
 package app.netlify.zaynplay.engine
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
 import android.net.ConnectivityManager
@@ -93,7 +91,6 @@ class ZaynDownloads(
 ) {
     companion object {
         const val CHANNEL_ID = "app.netlify.zaynplay.downloads"
-        private const val NOTIF_BASE = 3100
         /** (v1.0.16 P10-07) Version of the unified download contract. */
         const val CONTRACT_VERSION = 1
         /** (v1.0.16 P10-08) Default max simultaneous downloads;
@@ -124,6 +121,23 @@ class ZaynDownloads(
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT or
                         android.app.PendingIntent.FLAG_IMMUTABLE,
                 )
+            }
+            // The channel must exist for the system to show the
+            // mandatory FGS notification; it is never used to post
+            // alert notifications (v2.8.2).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE)
+                        as android.app.NotificationManager
+                    if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                        nm.createNotificationChannel(
+                            android.app.NotificationChannel(
+                                CHANNEL_ID, "Zayn Play downloads",
+                                android.app.NotificationManager.IMPORTANCE_LOW,
+                            ),
+                        )
+                    }
+                } catch (e: Exception) { }
             }
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setContentTitle("Zayn Play — $title")
@@ -174,12 +188,6 @@ class ZaynDownloads(
     private fun bumpGeneration(id: String): Long =
         generations.merge(id, 1L) { a, b -> a + b } ?: 1L
 
-    // (v2.1.29 E-42) Stable unique notification ids (hash ids collided).
-    private val notifIds = ConcurrentHashMap<String, Int>()
-    private val notifCounter = java.util.concurrent.atomic.AtomicInteger(NOTIF_BASE)
-    private fun notifIdFor(id: String): Int =
-        notifIds.getOrPut(id) { notifCounter.incrementAndGet() }
-
     // (v2.1.29 E-55) Last persisted status+pct per download.
     private val lastStatusWrite = ConcurrentHashMap<String, String>()
 
@@ -200,18 +208,10 @@ class ZaynDownloads(
 
     private val progressStates = ConcurrentHashMap<String, DlProgress>()
 
-    private val notifManager: NotificationManager =
-        context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
     init {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Zayn Play downloads",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply { description = "Download progress from Zayn Play" }
-            notifManager.createNotificationChannel(channel)
-        }
+        // (v2.8.2) No alert notifications and no notification
+        // channel: progress is in-app; only the mandatory
+        // foreground-service notification object remains.
         // (v1.0.16 P10-08) A killed process leaves downloading/queued
         // rows with no job behind them; they can never progress, so they
         // become paused (resumable) instead of stuck forever.
@@ -1068,32 +1068,13 @@ class ZaynDownloads(
     }
 
     private fun notify(id: String, title: String, text: String, pct: Int, done: Boolean = false) {
-        try {
-            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setContentTitle("Zayn Play — $title")
-                .setContentText(text)
-                // (v2.1.29 E-61) Downloading icon while downloading.
-                .setSmallIcon(
-                    if (done) android.R.drawable.stat_sys_download_done
-                    else android.R.drawable.stat_sys_download,
-                )
-                .setOngoing(!done)
-                .setOnlyAlertOnce(true)
-            // (v2.1.29 E-42) Tap opens the app.
-            context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
-                builder.setContentIntent(
-                    android.app.PendingIntent.getActivity(
-                        context, notifIdFor(id), launch,
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                            android.app.PendingIntent.FLAG_IMMUTABLE,
-                    ),
-                )
-            }
-            if (!done) builder.setProgress(100, pct.coerceIn(0, 100), pct < 0)
-            notifManager.notify(notifIdFor(id), builder.build())
-            if (!done) updateFgs(title, pct)
-        } catch (e: Exception) {
-            // Notifications are best-effort (e.g. POST_NOTIFICATIONS denied).
+        // (v2.8.2) In-app progress only — no system alert
+        // notification is posted (POST_NOTIFICATIONS removed).
+        // While downloading, keep the mandatory foreground-service
+        // notification current; terminal states need nothing here
+        // (the Downloads screen shows the real state).
+        if (!done) {
+            try { updateFgs(title, pct) } catch (e: Exception) { }
         }
     }
 
