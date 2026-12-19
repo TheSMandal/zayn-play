@@ -118,13 +118,29 @@ class ZaynUpdater(
             val kept = body.lines().filter { !CHANGELOG_META_LINE_REGEX.matches(it.trim()) }
             return kept.joinToString("\n").trim().replace(Regex("\n{3,}"), "\n\n")
         }
-        // (v1.0.25 F) Release asset names (renamed by the
-        // assembly coordinator from the CI split outputs):
-        // ZaynPlay-1.0.25-<abi>.apk / ZaynPlay-1.0.25-universal.apk.
-        // x86_64 precedes x86 so the shorter token can never
-        // match the longer name.
-        private val SUPPORTED_ABI_TOKENS =
-            listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        // (v2.9.0) Update metadata routes + persisted check state.
+        private const val MANIFEST_URL =
+            "https://github.com/TheSMandal/zayn-play/releases/latest/download/update.json"
+        private const val WORKER_HOST = "zayn-play-api.zaynplayofficial.workers.dev"
+        private const val WORKER_MANIFEST_URL =
+            "https://zayn-play-api.zaynplayofficial.workers.dev/app/update.json"
+        private val EXPECTED_ASSET_ABIS =
+            listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86", "universal")
+        private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
+        private const val MAX_META_BYTES = 512 * 1024
+        private const val MAX_CHANGELOG_CHARS = 20_000
+        private const val MAX_APK_BYTES = 250L * 1024 * 1024
+        private const val MAX_RETRY_AFTER_SECONDS = 24L * 60 * 60
+        private const val SUCCESS_CACHE_MS = 5 * 60_000L
+        private const val BACKOFF_BASE_MS = 60_000L
+        private const val BACKOFF_MAX_MS = 60 * 60_000L
+        private const val UPDATE_META_PREFS = "zayn_update_meta"
+        private const val KEY_LAST_GOOD = "lastGood"
+        private const val KEY_CHECKED_AT = "checkedAt"
+        private const val KEY_HIGHEST_SEEN_VC = "highestSeenVc"
+        private const val KEY_RETRY_AT = "retryAt"
+        private const val KEY_FAIL_COUNT = "failCount"
+        private const val KEY_RETRY_RATE_LIMITED = "retryRateLimited"
         private const val MAX_ZIP_ENTRIES = 50
         private const val MAX_EXTRACTED_BYTES = 250L * 1024 * 1024
 
@@ -309,43 +325,6 @@ class ZaynUpdater(
         return null
     }
 
-    /**
-     * (v1.0.25 F) ABI-aware asset selection — pure logic, no
-     * Android calls except the [deviceAbis] passed in (normally
-     * `Build.SUPPORTED_ABIS`, most-preferred first).
-     * 1. Walk the device ABIs IN ORDER; the first ABI whose asset
-     *    (`ZaynPlay-1.0.25-<abi>.apk`, matched by the `-<abi>.apk`
-     *    name suffix) exists wins.
-     * 2. Else the universal APK (`-universal.apk`).
-     * 3. Else null — the caller falls through to the unchanged
-     *    legacy ZIP / single-APK picks (old ZIP-only releases).
-     * ZIP assets never match here (the `.apk` suffix check
-     * excludes them); matching is by name suffix, not
-     * `content_type`.
-     */
-    private fun selectApkAsset(assets: JSONArray, deviceAbis: Array<String>): JSONObject? {
-        for (abi in deviceAbis) {
-            for (j in 0 until assets.length()) {
-                val a = assets.optJSONObject(j) ?: continue
-                if (a.str("name", "").endsWith("-$abi.apk", ignoreCase = true)) return a
-            }
-        }
-        for (j in 0 until assets.length()) {
-            val a = assets.optJSONObject(j) ?: continue
-            if (a.str("name", "").endsWith("-universal.apk", ignoreCase = true)) return a
-        }
-        return null
-    }
-
-    /** (v1.0.25 F) The ABI token of a per-ABI asset name, or null
-     * for the universal asset / anything else. */
-    private fun abiTokenOfAsset(name: String): String? {
-        for (abi in SUPPORTED_ABI_TOKENS) {
-            if (name.endsWith("-$abi.apk", ignoreCase = true)) return abi
-        }
-        return null
-    }
-
     /** (v1.0.25 F) Per-ABI SHA-256 lines from a release body
      * (`SHA-256 <abi>: <sha>`), as abi -> lowercase sha. */
     private fun parsePerAbiSha256(body: String): Map<String, String> {
@@ -356,25 +335,606 @@ class ZaynUpdater(
         return out
     }
 
-    /** (v1.0.20 P20-B1/B4) Check github.com/TheSMandal/zayn-play/releases
-     * for a newer release. Version from `tag_name`, never the asset
-     * filename; the newest non-prerelease release is the ONLY candidate
-     * — no fallback to an older release. The result ALWAYS carries
-     * `latestVersion`/`latestVersionCode` when a newest release was
-     * seen, so the UI can display it instead of a bare false; failures
-     * carry a named `error` and are never reported as "up to date". */
-    // (v2.1.28 Fix 3) One shared check: the Home banner, the launch
-    // popup and the Update screen each ran their own full GitHub
-    // releases fetch per cold start (2-3 unauthenticated calls;
-    // 60/hr/IP limit — rate-limiting then failed ALL of them).
-    // Concurrent callers now serialise on one flight, and a
-    // successful non-manual result is reused for 5 minutes (v2.7.2 update-popup watcher). A
-    // manual check (Settings -> Update button) always fetches
-    // fresh; it still joins an in-flight flight instead of
-    // starting a parallel fetch. Errors are never cached.
+    // -----------------------------------------------------------------
+    // (v2.9.0) Update metadata without the GitHub REST API.
+    //
+    // Proven cause of the old failures: unauthenticated REST is
+    // 60 requests/hour/IP; the 5-minute watcher + manual/resume
+    // checks burned it, errors were never cached, status/headers
+    // were discarded, and a watcher error cleared the pending
+    // popup. Metadata now comes from, in order:
+    //   1. the fixed release asset update.json on the latest
+    //      release (no API quota, strict schema validation);
+    //   2. only on manifest 404/invalid/network: the
+    //      releases/latest redirect (no-follow) + releases.atom
+    //      entry for that exact tag, asset constructed pinned,
+    //      size from HEAD, fail closed without a hash;
+    //   3. only if both GitHub routes fail: the Worker mirror
+    //      /app/update.json (same strict schema).
+    // Download verification below is untouched.
+    // -----------------------------------------------------------------
+
+    private data class UpdateMeta(
+        val version: String,
+        val versionCode: Long,
+        val changelog: String,
+        val assetName: String,
+        val url: String,
+        val size: Long,
+        val sha256: String,
+        val source: String,
+    )
+
+    private data class MetaResponse(
+        val code: Int,
+        val headers: Map<String, String>,
+        val body: String?,
+    )
+
+    private class MetaFailure(
+        val error: String,
+        val retryAfterMs: Long? = null,
+        val rateLimited: Boolean = false,
+    ) : Exception(error)
+
+    private fun metaPrefs() =
+        context.getSharedPreferences(UPDATE_META_PREFS, Context.MODE_PRIVATE)
+
+    /** Transport for metadata only: cloned from the current
+     * app.baseClient (same DNS/DoH + pool) with CloudflareKiller
+     * stripped — a challenge solve must never block an update
+     * check — cache disabled (ETag/last-good below replace it),
+     * explicit UA/Accept and bounded timeouts. Status and headers
+     * are returned, never discarded. Redirects are NOT followed
+     * here: the manifest route follows them manually, pinned to
+     * GitHub release hosts, so a redirect can never smuggle the
+     * metadata (or the APK URL inside it) off GitHub. */
+    private fun metaClient() = app.baseClient.newBuilder()
+        .apply {
+            interceptors().removeAll {
+                it is com.lagradost.cloudstream3.network.CloudflareKiller
+            }
+        }
+        .cache(null)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private fun metaRequest(
+        url: String,
+        accept: String,
+        etag: String? = null,
+        head: Boolean = false,
+    ): MetaResponse {
+        val builder = Request.Builder().url(url)
+            .header("User-Agent", "ZaynPlay/${installedVersion().second} Android")
+            .header("Accept", accept)
+        if (!etag.isNullOrBlank()) builder.header("If-None-Match", etag)
+        if (head) builder.head()
+        try {
+            metaClient().newCall(builder.build()).execute().use { resp ->
+                val headers = mutableMapOf<String, String>()
+                for (name in resp.headers.names()) {
+                    resp.header(name)?.let { headers[name.lowercase()] = it }
+                }
+                val body = if (head) null else resp.body?.let { b ->
+                    val bytes = b.byteStream().use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            if (out.size() > MAX_META_BYTES) {
+                                throw MetaFailure("invalid_update_manifest")
+                            }
+                        }
+                        out.toByteArray()
+                    }
+                    String(bytes, Charsets.UTF_8)
+                }
+                return MetaResponse(resp.code, headers, body)
+            }
+        } catch (e: MetaFailure) {
+            throw e
+        } catch (e: IOException) {
+            throw MetaFailure("network_error")
+        }
+    }
+
+    /** Retry-After: delta-seconds or HTTP-date, bounded. */
+    private fun retryAfterMs(headers: Map<String, String>): Long? {
+        val raw = headers["retry-after"]?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        raw.toLongOrNull()?.let { secs ->
+            if (secs in 0..MAX_RETRY_AFTER_SECONDS) return secs * 1000L
+            return null
+        }
+        return try {
+            val at = java.time.ZonedDateTime.parse(
+                raw,
+                java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+            ).toInstant().toEpochMilli()
+            (at - System.currentTimeMillis())
+                .takeIf { it in 0..MAX_RETRY_AFTER_SECONDS * 1000L }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun httpFailure(resp: MetaResponse): MetaFailure {
+        val rate = resp.code == 403 || resp.code == 429
+        return MetaFailure(
+            error = if (rate) "rate_limited" else "network_error",
+            retryAfterMs = retryAfterMs(resp.headers),
+            rateLimited = rate,
+        )
+    }
+
+    /** One metadata GET with ETag revalidation and pinned manual
+     * redirects. Returns (body, etag, notModified). Only https
+     * github.com / *.githubusercontent.com / the Worker host may
+     * be fetched; a redirect anywhere else fails closed. */
+    private fun metaGet(
+        url: String,
+        accept: String,
+        useEtag: Boolean = true,
+    ): Triple<String?, String?, Boolean> {
+        val prefs = metaPrefs()
+        val etagKey = "etag:" + sha256Hex(url.toByteArray(Charsets.UTF_8))
+        var current = url
+        var hops = 0
+        while (true) {
+            val storedEtag = if (useEtag && hops == 0) prefs.getString(etagKey, null) else null
+            val resp = metaRequest(current, accept, storedEtag)
+            when {
+                resp.code == 304 && storedEtag != null ->
+                    return Triple(null, storedEtag, true)
+                resp.code in 301..308 -> {
+                    val location = resp.headers["location"]
+                        ?: throw MetaFailure("network_error")
+                    val next = try {
+                        java.net.URI(current).resolve(location).toString()
+                    } catch (e: Exception) {
+                        throw MetaFailure("network_error")
+                    }
+                    if (!isPinnedMetaUrl(next) || ++hops > 5) {
+                        throw MetaFailure("network_error")
+                    }
+                    current = next
+                }
+                resp.code == 200 -> {
+                    val body = resp.body ?: throw MetaFailure("network_error")
+                    val etag = resp.headers["etag"]
+                    if (useEtag && hops == 0) {
+                        prefs.edit().apply {
+                            if (etag.isNullOrBlank()) remove(etagKey)
+                            else putString(etagKey, etag)
+                        }.apply()
+                    }
+                    return Triple(body, etag, false)
+                }
+                resp.code == 404 -> throw MetaFailure("update_manifest_not_found")
+                else -> throw httpFailure(resp)
+            }
+        }
+    }
+
+    private fun isPinnedMetaUrl(url: String): Boolean {
+        val uri = try { java.net.URI(url) } catch (e: Exception) { return false }
+        if (uri.scheme?.lowercase() != "https") return false
+        val host = uri.host?.lowercase() ?: return false
+        return host == "github.com" ||
+            host == "objects.githubusercontent.com" ||
+            host == "release-assets.githubusercontent.com" ||
+            host == WORKER_HOST
+    }
+
+    /** Strict update.json validation. Any deviation = invalid
+     * manifest (fallback routes may then try); nothing is
+     * repaired, guessed or partially trusted. */
+    private fun parseUpdateManifest(text: String, source: String): UpdateMeta {
+        fun invalid(): Nothing = throw MetaFailure("invalid_update_manifest")
+        val root = try { JSONObject(text) } catch (e: Exception) { invalid() }
+        if (root.optInt("schemaVersion", -1) != 1) invalid()
+        if (root.str("packageName", "") != EXPECTED_PACKAGE) invalid()
+        val version = root.str("version", "")
+        val tuple = TAG_REGEX.matchEntire(version)?.let {
+            Triple(
+                it.groupValues[1].toIntOrNull() ?: invalid(),
+                it.groupValues[2].toIntOrNull() ?: invalid(),
+                it.groupValues[3].toIntOrNull() ?: invalid(),
+            )
+        } ?: invalid()
+        if (root.str("tag", "") != "v$version") invalid()
+        val versionCode = root.optLong("versionCode", -1)
+        if (versionCode <= 0 || versionCode != derivedVersionCode(tuple)) invalid()
+        if (!root.has("changelog") || root.isNull("changelog")) invalid()
+        val changelog = root.str("changelog", "")
+        if (changelog.length > MAX_CHANGELOG_CHARS) invalid()
+        val assets = root.optJSONArray("assets") ?: invalid()
+        if (assets.length() != EXPECTED_ASSET_ABIS.size) invalid()
+        val byAbi = mutableMapOf<String, JSONObject>()
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: invalid()
+            val abi = a.str("abi", "")
+            if (abi !in EXPECTED_ASSET_ABIS || byAbi.put(abi, a) != null) invalid()
+            val expectedName = "ZaynPlay-$version-$abi.apk"
+            if (a.str("name", "") != expectedName) invalid()
+            val expectedUrl =
+                "https://github.com/$GITHUB_USER/$GITHUB_REPO/releases/download/v$version/$expectedName"
+            if (a.str("url", "") != expectedUrl) invalid()
+            val size = a.optLong("size", -1)
+            if (size <= 0 || size > MAX_APK_BYTES) invalid()
+            val sha = a.str("sha256", "")
+            if (!SHA256_REGEX.matches(sha)) invalid()
+        }
+        if (byAbi.keys != EXPECTED_ASSET_ABIS.toSet()) invalid()
+        val chosenAbi = Build.SUPPORTED_ABIS.firstOrNull { it in byAbi } ?: "universal"
+        val chosen = byAbi[chosenAbi] ?: invalid()
+        return UpdateMeta(
+            version = version,
+            versionCode = versionCode,
+            changelog = changelog,
+            assetName = chosen.str("name", ""),
+            url = chosen.str("url", ""),
+            size = chosen.optLong("size", -1),
+            sha256 = chosen.str("sha256", "").lowercase(),
+            source = source,
+        )
+    }
+
+    private fun metaToJson(meta: UpdateMeta): JSONObject = JSONObject()
+        .put("version", meta.version)
+        .put("versionCode", meta.versionCode)
+        .put("changelog", meta.changelog)
+        .put("assetName", meta.assetName)
+        .put("url", meta.url)
+        .put("size", meta.size)
+        .put("sha256", meta.sha256)
+        .put("source", meta.source)
+
+    private fun metaFromJson(obj: JSONObject): UpdateMeta? {
+        val version = obj.str("version", "")
+        val versionCode = obj.optLong("versionCode", -1)
+        val assetName = obj.str("assetName", "")
+        val url = obj.str("url", "")
+        val size = obj.optLong("size", -1)
+        val sha = obj.str("sha256", "")
+        val source = obj.str("source", "")
+        if (TAG_REGEX.matchEntire(version) == null || versionCode <= 0 ||
+            size <= 0 || !SHA256_REGEX.matches(sha) ||
+            assetName.isBlank() ||
+            url != "https://github.com/$GITHUB_USER/$GITHUB_REPO/releases/download/v$version/$assetName"
+        ) return null
+        return UpdateMeta(
+            version, versionCode, obj.str("changelog", ""), assetName,
+            url, size, sha.lowercase(), source.ifBlank { "cache" },
+        )
+    }
+
+    /** Same output record shape the UI already consumes, plus
+     * `source`. updateAvailable is always recomputed against the
+     * installed versionCode, including for cached/304 records. */
+    private fun metaRecord(meta: UpdateMeta, installedCode: Long): JSONObject {
+        val available = meta.versionCode > installedCode
+        val out = JSONObject()
+            .put("updateAvailable", available)
+            .put("latestVersion", meta.version)
+            .put("latestVersionCode", meta.versionCode)
+            .put("source", meta.source)
+        if (available) {
+            out.put("version", meta.version)
+                .put("versionCode", meta.versionCode)
+                .put("changelog", meta.changelog)
+                .put("url", meta.url)
+                .put("size", meta.size)
+                .put("sha256", meta.sha256)
+                .put("apkSha256", meta.sha256)
+                .put("isZip", false)
+                .put("assetName", meta.assetName)
+        }
+        return out
+    }
+
+    private fun xmlUnescape(text: String): String = text
+        .replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&apos;", "'")
+        .replace(Regex("&#(\\d+);")) { m ->
+            m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: ""
+        }
+        .replace("&amp;", "&")
+
+    /** Fallback route 2: releases/latest redirect (no-follow)
+     * names the tag; releases.atom must contain that exact tag's
+     * entry, whose body carries versionCode + per-ABI SHA lines.
+     * The asset URL is constructed pinned, size comes from HEAD,
+     * and a missing hash fails closed. */
+    private fun fetchAtomFallback(): UpdateMeta {
+        val latest = metaRequest(
+            "https://github.com/$GITHUB_USER/$GITHUB_REPO/releases/latest",
+            "text/html",
+        )
+        val location = latest.headers["location"]
+        if (latest.code !in 301..308 || location.isNullOrBlank()) {
+            if (latest.code == 403 || latest.code == 429) throw httpFailure(latest)
+            throw MetaFailure("network_error")
+        }
+        val tag = Regex("""/releases/tag/(v\d+\.\d+\.\d+)$""")
+            .find(location.trim())?.groupValues?.get(1)
+            ?: throw MetaFailure("invalid_update_manifest")
+        val version = tag.removePrefix("v")
+        val tuple = TAG_REGEX.matchEntire(version)?.let {
+            Triple(
+                it.groupValues[1].toIntOrNull() ?: 0,
+                it.groupValues[2].toIntOrNull() ?: 0,
+                it.groupValues[3].toIntOrNull() ?: 0,
+            )
+        } ?: throw MetaFailure("invalid_update_manifest")
+
+        val (atomText, _, atomNotModified) = metaGet(
+            "https://github.com/$GITHUB_USER/$GITHUB_REPO/releases.atom",
+            "application/atom+xml, application/xml, text/xml",
+        )
+        if (atomNotModified || atomText == null) {
+            // 304 with no stored atom body to parse: re-read fresh.
+            val (fresh, _, _) = metaGet(
+                "https://github.com/$GITHUB_USER/$GITHUB_REPO/releases.atom",
+                "application/atom+xml, application/xml, text/xml",
+                useEtag = false,
+            )
+            return parseAtomEntry(fresh ?: throw MetaFailure("network_error"), tag, version, tuple)
+        }
+        return parseAtomEntry(atomText, tag, version, tuple)
+    }
+
+    private fun parseAtomEntry(
+        atomText: String,
+        tag: String,
+        version: String,
+        tuple: Triple<Int, Int, Int>,
+    ): UpdateMeta {
+        val entries = Regex("""(?s)<entry>(.*?)</entry>""").findAll(atomText)
+            .map { it.groupValues[1] }.toList()
+        val entry = entries.firstOrNull { e ->
+            Regex("""<id>[^<]*/releases/tag/${Regex.escape(tag)}</id>""").containsMatchIn(e) ||
+                e.contains("/releases/tag/$tag\"") ||
+                e.contains("/releases/tag/$tag<")
+        } ?: throw MetaFailure("invalid_update_manifest")
+        val rawContent = Regex("""(?s)<content[^>]*>(.*?)</content>""")
+            .find(entry)?.groupValues?.get(1)
+            ?: throw MetaFailure("invalid_update_manifest")
+        val body = xmlUnescape(rawContent)
+            .replace(Regex("""(?i)<br\s*/?>"""), "\n")
+            .replace(Regex("""(?s)<[^>]+>"""), "")
+        val versionCode = VC_BODY_REGEX.find(body)?.groupValues?.get(1)?.toLongOrNull()
+            ?: derivedVersionCode(tuple)
+        if (versionCode != derivedVersionCode(tuple)) {
+            throw MetaFailure("invalid_update_manifest")
+        }
+        val chosenAbi = Build.SUPPORTED_ABIS.firstOrNull { it in EXPECTED_ASSET_ABIS }
+            ?: "universal"
+        val perAbi = parsePerAbiSha256(body)
+        val sha = if (chosenAbi == "universal") {
+            APK_SHA_BODY_REGEX.find(body)?.groupValues?.get(1)?.lowercase()
+        } else {
+            perAbi[chosenAbi]
+        } ?: throw MetaFailure("missing_apk_hash")
+        if (!SHA256_REGEX.matches(sha)) throw MetaFailure("missing_apk_hash")
+        val assetName = "ZaynPlay-$version-$chosenAbi.apk"
+        val url =
+            "https://github.com/$GITHUB_USER/$GITHUB_REPO/releases/download/$tag/$assetName"
+        // HEAD (pinned manual redirects) for the real size.
+        var current = url
+        var hops = 0
+        var size = -1L
+        while (true) {
+            val resp = metaRequest(current, "application/vnd.android.package-archive", head = true)
+            when {
+                resp.code in 301..308 -> {
+                    val next = resp.headers["location"]?.let {
+                        try { java.net.URI(current).resolve(it).toString() }
+                        catch (e: Exception) { null }
+                    } ?: throw MetaFailure("network_error")
+                    if (!isPinnedMetaUrl(next) || ++hops > 5) {
+                        throw MetaFailure("network_error")
+                    }
+                    current = next
+                }
+                resp.code == 200 -> {
+                    size = resp.headers["content-length"]?.toLongOrNull() ?: -1L
+                    break
+                }
+                resp.code == 404 -> throw MetaFailure("no_usable_asset")
+                else -> throw httpFailure(resp)
+            }
+        }
+        if (size <= 0 || size > MAX_APK_BYTES) throw MetaFailure("no_usable_asset")
+        return UpdateMeta(
+            version = version,
+            versionCode = versionCode,
+            changelog = body.trim(),
+            assetName = assetName,
+            url = url,
+            size = size,
+            sha256 = sha,
+            source = "atom",
+        )
+    }
+
+    /** Route order: manifest -> atom -> Worker mirror. Fallback
+     * only on manifest 404/invalid/network/rate-limit; a valid
+     * manifest answer (even "no update") is final. */
+    private fun fetchUpdateMeta(lastGood: UpdateMeta?): UpdateMeta {
+        var firstFailure: MetaFailure? = null
+        try {
+            val (text, _, notModified) = metaGet(MANIFEST_URL, "application/json")
+            if (notModified) {
+                // 304: last-good is still current; caller recomputes
+                // updateAvailable against the installed version.
+                if (lastGood != null) return lastGood
+                val (fresh, _, _) = metaGet(MANIFEST_URL, "application/json", useEtag = false)
+                return parseUpdateManifest(
+                    fresh ?: throw MetaFailure("network_error"), "manifest",
+                )
+            }
+            return parseUpdateManifest(
+                text ?: throw MetaFailure("network_error"), "manifest",
+            )
+        } catch (e: MetaFailure) {
+            firstFailure = e
+            EngineLogger.log("updater", "manifest route failed: ${e.error}")
+        }
+        try {
+            return fetchAtomFallback()
+        } catch (e: MetaFailure) {
+            EngineLogger.log("updater", "atom route failed: ${e.error}")
+            if (firstFailure == null) firstFailure = e
+            if (e.rateLimited && firstFailure?.rateLimited != true) firstFailure = e
+        }
+        try {
+            val (text, _, notModified) = metaGet(WORKER_MANIFEST_URL, "application/json")
+            if (notModified) {
+                if (lastGood != null) return lastGood
+                val (fresh, _, _) = metaGet(
+                    WORKER_MANIFEST_URL, "application/json", useEtag = false,
+                )
+                return parseUpdateManifest(
+                    fresh ?: throw MetaFailure("network_error"), "worker",
+                )
+            }
+            return parseUpdateManifest(
+                text ?: throw MetaFailure("network_error"), "worker",
+            )
+        } catch (e: MetaFailure) {
+            EngineLogger.log("updater", "worker route failed: ${e.error}")
+            // Honest error priority: a rate limit anywhere (with its
+            // Retry-After) outranks a generic network failure; a
+            // missing hash outranks both — it is not retryable soon.
+            val failures = listOfNotNull(firstFailure, e)
+            throw failures.firstOrNull { it.error == "missing_apk_hash" }
+                ?: failures.firstOrNull { it.rateLimited }
+                ?: e
+        }
+    }
+
+    // (v2.1.28 Fix 3, kept) One shared check: concurrent callers
+    // serialise on one flight. (v2.9.0) The success cache and the
+    // failure backoff are persisted device-locally (own
+    // SharedPreferences file — never settings sync, never another
+    // account's state), so process death cannot reset them into a
+    // request storm.
     private val checkMutex = Mutex()
-    @Volatile private var cachedCheck: JSONObject? = null
-    @Volatile private var cachedCheckAtMs: Long = 0L
+
+    suspend fun checkUpdate(manual: Boolean = false): JSONObject {
+        cleanupStaleUpdateFiles()
+        return checkMutex.withLock { checkUpdateLocked(manual) }
+    }
+
+    private fun checkUpdateLocked(manual: Boolean): JSONObject {
+        val (installedCode, _) = installedVersion()
+        val prefs = metaPrefs()
+        val now = System.currentTimeMillis()
+        val lastGood = prefs.getString(KEY_LAST_GOOD, null)?.let {
+            try { metaFromJson(JSONObject(it)) } catch (e: Exception) { null }
+        }
+        val checkedAt = prefs.getLong(KEY_CHECKED_AT, 0L)
+        val retryAt = prefs.getLong(KEY_RETRY_AT, 0L)
+        val highestSeen = prefs.getLong(KEY_HIGHEST_SEEN_VC, 0L)
+
+        // Success cache: non-manual checks reuse a fresh last-good
+        // for 5 minutes. Manual checks bypass it — but never a
+        // rate-limit retryAt.
+        if (!manual && lastGood != null && now - checkedAt < SUCCESS_CACHE_MS &&
+            checkedAt > 0L
+        ) {
+            return metaRecord(lastGood, installedCode)
+        }
+        if (retryAt > now) {
+            val rateLimited = prefs.getBoolean(KEY_RETRY_RATE_LIMITED, false)
+            if (rateLimited) {
+                // Honest wait, never "up to date". A still-valid
+                // last-good update stays visible via latest* fields
+                // only when it is newer than installed.
+                val out = JSONObject()
+                    .put("updateAvailable", false)
+                    .put("error", if (rateLimited) "rate_limited" else "network_error")
+                    .put("retryAt", retryAt)
+                if (lastGood != null && lastGood.versionCode > installedCode) {
+                    out.put("latestVersion", lastGood.version)
+                        .put("latestVersionCode", lastGood.versionCode)
+                }
+                return out
+            }
+            // Non-manual inside a network/5xx backoff with a
+            // last-good record: serve it (recomputed) instead of
+            // hammering; without one, report the honest wait.
+            // A manual check may retry a network failure at once.
+            if (!manual) {
+                if (lastGood != null) return metaRecord(lastGood, installedCode)
+                return JSONObject()
+                    .put("updateAvailable", false)
+                    .put("error", "network_error")
+                    .put("retryAt", retryAt)
+            }
+        }
+
+        val meta = try {
+            fetchUpdateMeta(lastGood)
+        } catch (e: MetaFailure) {
+            val failCount = prefs.getInt(KEY_FAIL_COUNT, 0) + 1
+            val backoffMs = e.retryAfterMs ?: minOf(
+                BACKOFF_BASE_MS shl minOf(failCount - 1, 6),
+                BACKOFF_MAX_MS,
+            )
+            val newRetryAt = now + backoffMs
+            prefs.edit()
+                .putInt(KEY_FAIL_COUNT, failCount)
+                .putLong(KEY_RETRY_AT, newRetryAt)
+                .putBoolean(KEY_RETRY_RATE_LIMITED, e.rateLimited)
+                .apply()
+            val out = JSONObject()
+                .put("updateAvailable", false)
+                .put("error", e.error)
+                .put("retryAt", newRetryAt)
+            if (lastGood != null && lastGood.versionCode > installedCode) {
+                out.put("latestVersion", lastGood.version)
+                    .put("latestVersionCode", lastGood.versionCode)
+            }
+            return out
+        }
+
+        // Anti-rollback: a route answering with an older version
+        // than one already seen (stale mirror, replayed manifest)
+        // must never hide the newer update or report up-to-date.
+        if (meta.versionCode < highestSeen) {
+            EngineLogger.log(
+                "updater",
+                "rollback refused: route vc=${meta.versionCode} highestSeen=$highestSeen",
+            )
+            if (lastGood != null && lastGood.versionCode >= highestSeen) {
+                prefs.edit().putLong(KEY_CHECKED_AT, now).apply()
+                return metaRecord(lastGood, installedCode)
+            }
+            return JSONObject()
+                .put("updateAvailable", false)
+                .put("error", "network_error")
+                .put("retryAt", now + BACKOFF_BASE_MS)
+        }
+
+        prefs.edit()
+            .putString(KEY_LAST_GOOD, metaToJson(meta).toString())
+            .putLong(KEY_CHECKED_AT, now)
+            .putLong(KEY_HIGHEST_SEEN_VC, maxOf(highestSeen, meta.versionCode))
+            .putLong(KEY_RETRY_AT, 0L)
+            .putInt(KEY_FAIL_COUNT, 0)
+            .putBoolean(KEY_RETRY_RATE_LIMITED, false)
+            .apply()
+        return metaRecord(meta, installedCode)
+    }
 
     /** (cache audit) Delete update files that can never install:
      * a cached APK whose versionCode is already installed (or older,
@@ -411,188 +971,6 @@ class ZaynUpdater(
             }
         } catch (e: Exception) {
         }
-    }
-
-    suspend fun checkUpdate(manual: Boolean = false): JSONObject {
-        cleanupStaleUpdateFiles()
-        if (!manual) {
-            cachedCheck?.let {
-                if (System.currentTimeMillis() - cachedCheckAtMs < 5 * 60_000L) {
-                    return JSONObject(it.toString())
-                }
-            }
-        }
-        return checkMutex.withLock {
-            if (!manual) {
-                cachedCheck?.let {
-                    if (System.currentTimeMillis() - cachedCheckAtMs < 5 * 60_000L) {
-                        return@withLock JSONObject(it.toString())
-                    }
-                }
-            }
-            val result = checkUpdateLocked()
-            if (result.str("error", "").isBlank()) {
-                cachedCheck = JSONObject(result.toString())
-                cachedCheckAtMs = System.currentTimeMillis()
-            }
-            result
-        }
-    }
-
-    private suspend fun checkUpdateLocked(): JSONObject {
-        val (installedCode, installedName) = installedVersion()
-        val releasesText = try {
-            app.get(
-                url = "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/releases?per_page=5",
-                headers = mapOf("Accept" to "application/vnd.github.v3+json"),
-            ).text
-        } catch (e: Exception) {
-            EngineLogger.log("updater", "releases fetch failed")
-            return JSONObject()
-                .put("updateAvailable", false)
-                .put("error", "network_error")
-        }
-        val releases = try {
-            JSONArray(releasesText)
-        } catch (e: Exception) {
-            // (v0.2.11) C-14: a GitHub rate-limit returns a JSON object,
-            // not an array — report it, never silent "up to date".
-            val errCode = if (releasesText.contains("rate limit", ignoreCase = true)) "rate_limited" else "network_error"
-            return JSONObject().put("updateAvailable", false).put("error", errCode)
-        }
-        // Newest non-prerelease release by tag tuple.
-        var newest: JSONObject? = null
-        var newestTuple = Triple(0, 0, 0)
-        for (i in 0 until releases.length()) {
-            val rel = releases.optJSONObject(i) ?: continue
-            if (rel.optBoolean("prerelease", false)) continue
-            val tag = rel.str("tag_name", "")
-            val m = TAG_REGEX.matchEntire(tag.trim()) ?: continue
-            val tuple = Triple(
-                m.groupValues[1].toIntOrNull() ?: 0,
-                m.groupValues[2].toIntOrNull() ?: 0,
-                m.groupValues[3].toIntOrNull() ?: 0,
-            )
-            val newer = tuple.first > newestTuple.first ||
-                (tuple.first == newestTuple.first && tuple.second > newestTuple.second) ||
-                (tuple.first == newestTuple.first && tuple.second == newestTuple.second && tuple.third > newestTuple.third)
-            if (newest == null || newer) {
-                newest = rel
-                newestTuple = tuple
-            }
-        }
-        if (newest == null) {
-            return JSONObject().put("updateAvailable", false).put("error", "no_usable_asset")
-        }
-        val remoteName = "${newestTuple.first}.${newestTuple.second}.${newestTuple.third}"
-        val body = newest.str("body", "")
-        val remoteVc = VC_BODY_REGEX.find(body)?.groupValues?.get(1)?.toLongOrNull()
-            ?: derivedVersionCode(newestTuple)
-        // (v1.0.25 F) apkSha256 is resolved AFTER asset selection
-        // below — it depends on which asset was chosen (per-ABI
-        // line, legacy line, or asset digest for APK assets).
-        // Usable asset: ABI-aware APK pick first (below), else the
-        // legacy ZIP container, else a legacy APK. No usable asset
-        // on the NEWEST release is an error, not a reason to offer
-        // an older release (downgrade vector).
-        val assets = newest.optJSONArray("assets")
-        var asset: JSONObject? = null
-        var isZip = false
-        // (v1.0.25 F) ABI-aware pick FIRST: the APK matching this
-        // device (Build.SUPPORTED_ABIS order), else the universal
-        // APK. When no APK asset matches (old ZIP-only releases)
-        // the unchanged ZIP / legacy-APK picks below still run --
-        // the earlier structure is not disturbed.
-        if (assets != null) {
-            asset = selectApkAsset(assets, Build.SUPPORTED_ABIS)
-        }
-        if (asset == null && assets != null) {
-            for (j in 0 until assets.length()) {
-                val a = assets.optJSONObject(j) ?: continue
-                if (a.str("content_type") == "application/zip" &&
-                    a.str("name").endsWith(".zip", ignoreCase = true)
-                ) {
-                    asset = a
-                    isZip = true
-                    break
-                }
-            }
-            if (asset == null) {
-                for (j in 0 until assets.length()) {
-                    val a = assets.optJSONObject(j) ?: continue
-                    if (a.str("content_type") == "application/vnd.android.package-archive" &&
-                        a.str("name").endsWith(".apk", ignoreCase = true)
-                    ) {
-                        // (v2.1.24 U-M0-D4) Legacy single-APK fallback must
-                        // not offer another ABI's split: skip an asset whose
-                        // name carries a per-ABI suffix (-<abi>.apk) that is
-                        // not this device's ABI. Assets with no ABI suffix
-                        // (legacy single APK) and the universal APK still pass.
-                        val token = abiTokenOfAsset(a.str("name", ""))
-                        if (token != null && !Build.SUPPORTED_ABIS.any { it.equals(token, ignoreCase = true) }) continue
-                        asset = a
-                        isZip = false
-                        break
-                    }
-                }
-            }
-        }
-        if (asset == null) {
-            return JSONObject()
-                .put("updateAvailable", false)
-                .put("latestVersion", remoteName)
-                .put("latestVersionCode", remoteVc)
-                .put("error", "no_usable_asset")
-        }
-        val digest = asset.str("digest", "").removePrefix("sha256:")
-        val chosenAbi = if (!isZip) abiTokenOfAsset(asset.str("name", "")) else null
-        // (v1.0.25 F) APK hash for the CHOSEN file. Per-ABI asset:
-        // its `SHA-256 <abi>:` body line, else the asset `digest`
-        // (GitHub's own SHA-256 of the uploaded file -- for an APK
-        // asset that IS the file's hash). Universal / legacy APK:
-        // the `APK SHA-256:` body line, else the digest. ZIP: the
-        // body line ONLY, as before -- the ZIP digest is the ZIP
-        // file's hash and must never stand in for the extracted
-        // APK's hash.
-        val apkSha256 = when {
-            isZip -> APK_SHA_BODY_REGEX.find(body)?.groupValues?.get(1)?.lowercase()
-            chosenAbi != null -> parsePerAbiSha256(body)[chosenAbi]?.lowercase()
-                ?: asset.str("digest", "").removePrefix("sha256:").lowercase().takeIf { it.isNotBlank() }
-            else -> APK_SHA_BODY_REGEX.find(body)?.groupValues?.get(1)?.lowercase()
-                ?: asset.str("digest", "").removePrefix("sha256:").lowercase().takeIf { it.isNotBlank() }
-        }
-        // (audit W9-U-B) Fail closed: a ZIP release whose body has no
-        // `APK SHA-256:` line would otherwise install with NO hash
-        // check — verifyApk skips the hash when expectedSha256 is null
-        // (:257-259). A ZIP's asset `digest` is the ZIP file's hash
-        // and must never stand in for the extracted APK's, so there is
-        // no fallback: report a named error instead of an installable
-        // record. Only gates an actual update (remoteVc >
-        // installedCode); an up-to-date install reports normally below.
-        if (isZip && apkSha256 == null && remoteVc > installedCode) {
-            return JSONObject()
-                .put("updateAvailable", false)
-                .put("latestVersion", remoteName)
-                .put("latestVersionCode", remoteVc)
-                .put("error", "missing_zip_hash")
-        }
-        val available = remoteVc > installedCode
-        val out = JSONObject()
-            .put("updateAvailable", available)
-            .put("latestVersion", remoteName)
-            .put("latestVersionCode", remoteVc)
-        if (available) {
-            out.put("version", remoteName)
-            out.put("versionCode", remoteVc)
-            out.put("changelog", body)
-            out.put("url", asset.str("browser_download_url", ""))
-            out.put("size", asset.optLong("size", -1))
-            if (digest.isNotBlank()) out.put("sha256", digest.lowercase())
-            if (apkSha256 != null) out.put("apkSha256", apkSha256)
-            out.put("isZip", isZip)
-            out.put("assetName", asset.str("name", ""))
-        }
-        return out
     }
 
     // (v2.8.2) Update notifications removed: progress and the
