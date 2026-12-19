@@ -6,7 +6,9 @@ import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -21,27 +23,41 @@ import java.util.concurrent.TimeUnit
 class CachedDns(private val primary: Dns) : Dns {
     private val cache =
         ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
-    // (engineering audit) Per-host single-flight: parallel first
-    // requests to one host used to each pay a DoH lookup.
-    // (ultimate opt) Striped locks: the per-host lock map had a
-    // removal race (a waiter could hold a removed lock while a new
-    // lock was created for the same host, breaking single-flight).
-    private val locks = Array(64) { Any() }
+    // Per-host single-flight WITHOUT holding a lock across the
+    // network lookup: parallel first requests to one host share
+    // one DoH lookup, and unrelated hosts never serialise behind
+    // each other. (The 64-stripe lock shape made colliding hosts
+    // queue behind a stranger's lookup on fresh state, when every
+    // host is a first-time host.)
+    private val inFlight =
+        ConcurrentHashMap<String, CompletableFuture<List<InetAddress>>>()
 
     override fun lookup(hostname: String): List<InetAddress> {
         cache[hostname]?.let { (ips, ts) ->
             if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
         }
-        val lock = locks[(hostname.hashCode() and Int.MAX_VALUE) % locks.size]
-        synchronized(lock) {
-                cache[hostname]?.let { (ips, ts) ->
-                    if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
-                }
-                val ips = primary.lookup(hostname)
-                    .ifEmpty { throw UnknownHostException(hostname) }
-                if (cache.size > 512) cache.clear()
-                cache[hostname] = ips to System.currentTimeMillis()
+        val mine = CompletableFuture<List<InetAddress>>()
+        val existing = inFlight.putIfAbsent(hostname, mine)
+        if (existing != null) {
+            return try {
+                existing.get()
+            } catch (e: ExecutionException) {
+                throw (e.cause as? UnknownHostException)
+                    ?: UnknownHostException(hostname).initCause(e.cause)
+            }
+        }
+        try {
+            val ips = primary.lookup(hostname)
+                .ifEmpty { throw UnknownHostException(hostname) }
+            if (cache.size > 512) cache.clear()
+            cache[hostname] = ips to System.currentTimeMillis()
+            mine.complete(ips)
             return ips
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlight.remove(hostname, mine)
         }
     }
 
