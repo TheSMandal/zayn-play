@@ -836,8 +836,17 @@ class TitleEnricher(
                         // background wave parks instead of
                         // competing with sections/posters and
                         // the visible titles themselves.
-                        if (feedActive && itemKey(item) !in priorityKeys) return false
+                        // (v2.9.5) Title-first: cheap CNC titles
+                        // never park behind feed/posters; only
+                        // non-cheap full loads park.
+                        if (feedActive && !cheap && itemKey(item) !in priorityKeys) return false
                         if (cooldownKeys(item).any { it in sharedProbeKeys }) return false
+                        // (v2.9.5) Cross-VM duplicate guard:
+                        // a card in retry backoff is not
+                        // eligible from the other queue either.
+                        if (cooldownKeys(item).any {
+                                (cooldownUntil[it] ?: 0L) > System.currentTimeMillis()
+                            }) return false
                         return true
                     }
                     val activeNonCheap = active.values.count { !it }
@@ -952,7 +961,7 @@ class TitleEnricher(
                 val cheap = CncTitleResolver.isCheapTitleCard(item)
                 val timeoutMs = when {
                     // Cheap probe (<=4s) + Details load fallback.
-                    cheap -> 60_000L
+                    cheap -> 15_000L
                     isPriority -> PRIORITY_ATTEMPT_TIMEOUT_MS
                     else -> ATTEMPT_TIMEOUT_MS
                 }
@@ -1167,14 +1176,14 @@ class TitleEnricher(
         }
         rounds[key] = minOf(round, 12)
         val backoffMs = when {
-            cncMustHeal && isPriority -> minOf(2_000L * round, 10_000L)
-            cncMustHeal -> minOf(5_000L * round, 20_000L)
+            cncMustHeal && isPriority -> minOf(500L * round, 3_000L)
+            cncMustHeal -> minOf(1_000L * round, 5_000L)
             isPriority && round == 1 -> 5_000L
             isPriority -> 15_000L
             round == 1 -> 10_000L
             else -> 30_000L
         }
-        noteCooldown(item, backoffMs + (if (isPriority) PRIORITY_ATTEMPT_TIMEOUT_MS else ATTEMPT_TIMEOUT_MS) + 5_000L)
+        noteCooldown(item, backoffMs + 1_000L)
         val job = scope.launch(Dispatchers.IO) {
             delay(backoffMs)
             if (queueEpoch.get() != epochAtSchedule &&
