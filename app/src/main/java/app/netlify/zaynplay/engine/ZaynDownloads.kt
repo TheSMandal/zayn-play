@@ -1565,7 +1565,7 @@ class ZaynDownloads(
                     (old.optLong("expectedTotal", -1) <= 0 ||
                         task.file.length() == old.optLong("expectedTotal")) &&
                     headTailSha(task.file) == old.optString("headTailSha")
-                if (okComplete) task.headTailSha = old.optString("headTailSha")
+                if (okComplete) task.headTailSha = old?.optString("headTailSha") ?: ""
                 if (!okComplete) task.file.delete()
             }
             task.etag = old?.optString("etag")?.ifBlank { null }
