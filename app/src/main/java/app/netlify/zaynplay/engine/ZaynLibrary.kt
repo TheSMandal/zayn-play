@@ -38,9 +38,39 @@ import org.json.JSONObject
 class ZaynLibrary(private val store: EngineStore) {
 
     companion object {
+        /** (v2.9.0 F8) Canonical content identity: provider +
+         * URL path/query only. The old derivation stripped the
+         * provider's mainUrl only when the plugin happened to be
+         * LOADED, so the same content hashed to one id loaded
+         * and another unloaded (and a mainUrl/host change minted
+         * a third) — library/progress rows duplicated or
+         * vanished depending on load state. Path identity is
+         * stable across load state and host mirrors. */
+        fun canonicalContentKey(url: String, apiName: String): String {
+            val trimmed = url.trim()
+            val path = try {
+                val uri = java.net.URI(trimmed)
+                if (uri.host != null) {
+                    (uri.rawPath ?: "/") +
+                        (uri.rawQuery?.let { "?$it" } ?: "")
+                } else {
+                    trimmed.substringBefore("#")
+                }
+            } catch (e: Exception) {
+                trimmed.substringBefore("#")
+            }
+            return apiName.trim().lowercase() + "|" +
+                path.ifBlank { "/" }
+        }
+
         /** (v2.1.29 E-10) Provider-scoped id, slashes kept: same slug on
-         * two providers (or /a/b vs /ab) can no longer collide. */
-        fun bookmarkId(url: String, apiName: String): Int {
+         * two providers (or /a/b vs /ab) can no longer collide.
+         * (v2.9.0 F8) Now the canonical content key hash. */
+        fun bookmarkId(url: String, apiName: String): Int =
+            canonicalContentKey(url, apiName).hashCode()
+
+        /** Pre-F8 derivation (mainUrl-dependent), for migration. */
+        fun preF8BookmarkId(url: String, apiName: String): Int {
             val mainUrl = APIHolder.getApiFromNameNull(apiName)?.mainUrl ?: ""
             return (apiName.lowercase() + "|" + url.replace(mainUrl, "")).hashCode()
         }
@@ -54,7 +84,68 @@ class ZaynLibrary(private val store: EngineStore) {
         val STATUSES = setOf("watching", "plantowatch", "completed", "added")
     }
 
+    /** (v2.9.0 F8) One-time-per-process re-key of library and
+     * progress rows stored under pre-F8 (mainUrl-dependent) or
+     * legacy ids onto the canonical content id, using each
+     * row's own url/providerName. Duplicates merge newest-first;
+     * tombstones keep their updatedAt so removals still win. */
+    @Volatile
+    private var identityMigrated = false
+
+    fun migrateIdentityKeys() {
+        if (identityMigrated) return
+        identityMigrated = true
+        try {
+            for (mapKey in listOf(EngineStore.KEY_LIBRARY, EngineStore.KEY_PROGRESS)) {
+                val map = store.readJsonMap(mapKey)
+                val keys = map.keys().asSequence().toList()
+                for (k in keys) {
+                    val row = map.optJSONObject(k) ?: continue
+                    val rowUrl = row.str("url", "")
+                    val rowProvider = row.str("providerName", "")
+                    if (rowUrl.isBlank() || rowProvider.isBlank()) continue
+                    val epSuffix = if (k.contains("#ep:")) {
+                        "#ep:" + k.substringAfter("#ep:")
+                    } else ""
+                    val canonical = bookmarkId(rowUrl, rowProvider)
+                        .toString() + epSuffix
+                    if (canonical == k) continue
+                    // Only re-key rows that really are this
+                    // content under an old derivation (or a
+                    // collision suffix of one): a foreign row
+                    // that merely carries url fields stays put.
+                    val oldIds = setOf(
+                        preF8BookmarkId(rowUrl, rowProvider).toString(),
+                        legacyBookmarkId(rowUrl, rowProvider).toString(),
+                        // Unloaded pre-F8 form: mainUrl unknown,
+                        // full URL hashed.
+                        (rowProvider.lowercase() + "|" + rowUrl)
+                            .hashCode().toString(),
+                    )
+                    val base = k.substringBefore("#ep:")
+                    val isOld = base in oldIds ||
+                        oldIds.any { base.startsWith("$it-") }
+                    if (!isOld) continue
+                    val existing = store.mapEntry(mapKey, canonical)
+                    if (existing == null ||
+                        row.optLong("updatedAt", 0L) >=
+                        existing.optLong("updatedAt", 0L)
+                    ) {
+                        if (mapKey == EngineStore.KEY_LIBRARY) {
+                            row.put("id", canonical)
+                        }
+                        store.putMapEntry(mapKey, canonical, row)
+                    }
+                    store.removeMapEntry(mapKey, k)
+                }
+            }
+        } catch (e: Exception) {
+            EngineLogger.log("library", "identity migration failed ${e.javaClass.simpleName}")
+        }
+    }
+
     fun library(): JSONObject {
+        migrateIdentityKeys()
         val map = store.readJsonMap(EngineStore.KEY_LIBRARY)
         val progress = store.readJsonMap(EngineStore.KEY_PROGRESS)
         // (v1.0.28 D-F16) One episode index map for the whole call
@@ -170,6 +261,7 @@ class ZaynLibrary(private val store: EngineStore) {
         year: String = "",
         syn: String = "",
     ): JSONObject {
+        migrateIdentityKeys()
         if (url.isBlank()) return JSONObject().put("status", JSONObject.NULL)
         var id = bookmarkId(url, providerName).toString()
         val legacyId = legacyBookmarkId(url, providerName).toString()
@@ -293,6 +385,7 @@ class ZaynLibrary(private val store: EngineStore) {
     }
 
     fun progressGet(title: String, url: String = "", providerName: String = "", ep: String = ""): JSONObject {
+        migrateIdentityKeys()
         val key = progressKey(url, providerName, ep)
         if (key.isNotBlank()) {
             var prog = store.mapEntry(EngineStore.KEY_PROGRESS, key)
@@ -440,6 +533,7 @@ class ZaynLibrary(private val store: EngineStore) {
     }
 
     fun progressAll(): JSONObject {
+        migrateIdentityKeys()
         val map = store.readJsonMap(EngineStore.KEY_PROGRESS)
         val out = JSONObject()
         val keys = map.keys()
@@ -514,6 +608,7 @@ class ZaynLibrary(private val store: EngineStore) {
      * Returns rows tombstoned.
      */
     fun clearProgressContent(title: String, url: String = "", providerName: String = ""): Int {
+        migrateIdentityKeys()
         if (title.isBlank() && url.isBlank()) return 0
         val now = System.currentTimeMillis()
         val map = store.readJsonMap(EngineStore.KEY_PROGRESS)
