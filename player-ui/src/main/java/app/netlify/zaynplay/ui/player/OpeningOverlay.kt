@@ -176,6 +176,7 @@ internal fun OpeningOverlay(
                 // not the 512px card bitmap (owner: image looked
                 // blurred/melted on the loading screen).
                 targetMaxPx = 1920,
+                priority = true,
             )
             // Light scrim: image stays clear, title/ring readable.
             Box(
