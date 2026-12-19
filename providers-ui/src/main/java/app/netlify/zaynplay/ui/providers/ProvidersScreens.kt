@@ -536,6 +536,32 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                     }
                 }
             }
+        } else if (detailRows.isEmpty() && repoId !in state.loadingRepoIds &&
+            (repoId in state.repoDead || state.repoLoadError.containsKey(repoId))
+        ) {
+            // (v2.9.0) Terminal load failure: honest error + Retry,
+            // never an endless "Loading providers" spinner and
+            // never a fake empty repo.
+            item(key = "load-error") {
+                ProvidersCard(pal) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ZaynIconTile(ZaynGlyph.INFO, ZaynTiles.playback)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                ProvidersStrings.loadFailed(bn),
+                                color = pal.text, fontSize = 14.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        ProvidersPrimaryButton(
+                            pal, ProvidersStrings.retry(bn),
+                            tileColors = ZaynTiles.update,
+                        ) { vm.ensureRepoLoaded(repoId) }
+                    }
+                }
+            }
         } else if (repoId in state.loadingRepoIds && detailRows.isEmpty()) {
             item(key = "loading") {
                 Column {
