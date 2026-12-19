@@ -71,10 +71,14 @@ import org.json.JSONObject
  *   the system installer. No CloudStream name in filename/notification/dialog.
  */
 class ZaynUpdater(
-    private val context: Context,
+    context: Context,
     // (v1.0.4) F3: progress callback (downloadedBytes, totalBytes; total -1 when unknown).
     private val onProgress: (Long, Long) -> Unit = { _, _ -> },
 ) {
+    // (ultimate opt) Application context only: holding the Activity
+    // pinned the whole view hierarchy across recreates. All uses
+    // (cacheDir, services, resolver, NEW_TASK intents) are app-safe.
+    private val context: Context = context.applicationContext
 
     companion object {
         const val GITHUB_USER = "TheSMandal"
