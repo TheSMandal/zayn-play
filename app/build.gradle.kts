@@ -33,14 +33,17 @@ android {
         // can no longer install or update the app.
         minSdk = 26
         targetSdk = 34
+        // (ultimate opt) Own UI text is hardcoded; only en/bn library
+        // resources are needed. Strips ~85 unused library locales.
+        resConfigs("en", "bn")
         // UI-review build only — never to be released as-is.
         // VERSION SCHEME (v0.2.10): review builds keep sequential
         // versionCodes (16, 17, 18, 19, ...). The FIRST real release
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2807
-        versionName = "2.8.7"
+        versionCode = 2808
+        versionName = "2.8.8"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
