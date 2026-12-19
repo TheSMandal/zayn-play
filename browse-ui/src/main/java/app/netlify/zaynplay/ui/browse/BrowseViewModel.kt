@@ -471,12 +471,14 @@ class BrowseViewModel(
                 existing
             } else {
                 val created = viewModelScope.async(Dispatchers.IO) {
-                    // (v2.6.1) Details deadline aligned with the
-                    // engine budget (dispatch 150 s, upstream load
-                    // 120 s): the old 45 s UI cap killed slow-but-
-                    // valid provider loads the engine would have
-                    // completed. Cache/instant paint unchanged.
-                    withTimeoutOrNull(120_000L) {
+                    // (repo-fix round, owner 22:15) Bounded
+                    // Details: known title/poster/meta already
+                    // paint instantly; the full load must settle
+                    // or fail honestly with Retry inside ~40 s,
+                    // never spin 2-3 minutes. Engine load() is
+                    // capped at 35 s (APIRepository), dispatch
+                    // at 45 s.
+                    withTimeoutOrNull(40_000L) {
                         val params = JSONObject()
                             .put("url", item.url)
                             .put("providerName", item.providerName)
