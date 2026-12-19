@@ -39,6 +39,87 @@ object FeedSectionGate {
 }
 
 /**
+ * (v2.9.1 speed) Feed section LAUNCH order: hero-scored
+ * (latest/trending) rails and the first rails launch first,
+ * the rest follow in index order. Display order is untouched
+ * — sections still paint/merge by canonical index (byIndex),
+ * sequential providers keep their exact sequential contract,
+ * and own-solver providers still run section 0 alone first;
+ * only which async jobs enter the 10-permit gate first
+ * changes, so on a many-section feed the hero rail no longer
+ * waits behind ten lower rails for a permit. The hero score
+ * is the exact Home hero scoring (moved here so Home + Browse
+ * share one definition; Home delegates).
+ */
+object FeedLaunchOrder {
+    private val TRENDING_SIGNALS = listOf(
+        "trending", "popular", "most watched", "top 10", "top10",
+        "hot now", "featured",
+    )
+    private val LATEST_SIGNALS = listOf(
+        "latest", "new release", "recently added", "recent",
+        "just added", "new movies", "new series", "new episodes",
+        "newly added", "fresh", "updated",
+    )
+    private val HERO_CAMEL_REGEX = Regex("([a-z])([A-Z])")
+    private val HERO_NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+    private val HERO_LETTER_DIGIT_REGEX = Regex("([a-z])([0-9])")
+
+    /** (v2.1.85) Score a section name as a latest/trending
+     * rail. 0 = neither. Word-ish matching on the normalised
+     * name so "LatestMovies" / "Latest-Movies" count. */
+    fun heroScore(name: String): Int {
+        val n = " " + name
+            .replace(HERO_CAMEL_REGEX, "$1 $2")
+            .lowercase()
+            .replace(HERO_NON_ALNUM_REGEX, " ")
+            .replace(HERO_LETTER_DIGIT_REGEX, "$1 $2")
+            .trim() + " "
+        var score = 0
+        if (TRENDING_SIGNALS.any { n.contains(" $it ") || n.contains(" $it") }) score += 2
+        if (LATEST_SIGNALS.any { n.contains(" $it ") || n.contains(" $it") }) score += 2
+        if (score == 0 && n.contains(" new ")) score += 1
+        return score
+    }
+
+    /**
+     * Launch order for section indices [from] until
+     * [sectionCount], given the section [names] by index
+     * (missing name = ""). Hero-scored rails first (score
+     * desc, index asc), then the first rails (indices
+     * [from]..[from]+2), then everything else in index
+     * order. Every index appears exactly once.
+     */
+    fun launchOrder(
+        names: Map<Int, String>,
+        from: Int,
+        sectionCount: Int,
+    ): List<Int> {
+        val all = (from until sectionCount).toList()
+        val hero = all.filter { heroScore(names[it] ?: "") > 0 }
+            .sortedWith(
+                compareByDescending<Int> { heroScore(names[it] ?: "") }
+                    .thenBy { it },
+            )
+        val firstRails = all.take(3)
+        val lead = (hero + firstRails).distinct()
+        val leadSet = lead.toSet()
+        return lead + all.filter { it !in leadSet }
+    }
+
+    /** Section names by index from a homeFeedSections reply. */
+    fun namesByIndex(listData: org.json.JSONObject?): Map<Int, String> {
+        val arr = listData?.optJSONArray("sections") ?: return emptyMap()
+        val out = mutableMapOf<Int, String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out[o.optInt("index", i)] = o.optString("name", "")
+        }
+        return out
+    }
+}
+
+/**
  * (v2.1.30) Shared blank-title enrichment queue for Home + Browse.
  *
  * Why this exists: the old per-pass enrichment (Home v2.1.23 Fix 11,
@@ -116,6 +197,33 @@ class TitleEnricher(
         // feed of blank titles heals in seconds, visible
         // cards first via the same queue order.
         private val cheapTitleSemaphore = Semaphore(10)
+        // (v2.9.1 speed) Drain accounting is now SEPARATE per
+        // lane. The old drain capped ALL active attempts at
+        // CONCURRENCY (4), so the 10-wide cheap semaphore was
+        // never reached — a CNC feed healed 4-at-a-time
+        // however cheap each probe was. Cheap attempts now
+        // hold one of CHEAP_CONCURRENCY global drain slots
+        // (across BOTH enrichers, like the semaphore);
+        // non-cheap attempts keep the 4-wide drain cap and
+        // the shared 4-wide fetch semaphore. The cheap
+        // semaphore width itself is unchanged (10); the
+        // Details-load fallback inside a cheap attempt stays
+        // bounded by detailsFallbackSemaphore (4).
+        private const val CHEAP_CONCURRENCY = 8
+        private val cheapActive =
+            java.util.concurrent.atomic.AtomicInteger(0)
+
+        private fun tryAcquireCheapSlot(): Boolean {
+            while (true) {
+                val cur = cheapActive.get()
+                if (cur >= CHEAP_CONCURRENCY) return false
+                if (cheapActive.compareAndSet(cur, cur + 1)) return true
+            }
+        }
+
+        private fun releaseCheapSlot() {
+            cheapActive.decrementAndGet()
+        }
         /** Bounds provider load() Details fallback for CNC cards. */
         val detailsFallbackSemaphore = Semaphore(4)
         // (poster-regression fix) The plugin-auto round raised
@@ -228,7 +336,8 @@ class TitleEnricher(
                 if (!keepPriority || !priority) job.cancel()
             }
         }
-        fun isForegroundBusy(): Boolean = playbackActive || System.currentTimeMillis() < foregroundBusyUntilMs
+        fun isForegroundBusy(): Boolean = playbackActive || isForegroundSearchActive() ||
+            System.currentTimeMillis() < foregroundBusyUntilMs
 
         // (v2.6.2 MLSBD/CineFreak) Foreground feed gate:
         // enrichment was never parked during a foreground feed
@@ -263,6 +372,39 @@ class TitleEnricher(
 
         fun isForegroundFeedActive(): Boolean =
             foregroundFeedTokens.isNotEmpty()
+
+        // (v2.9.1 speed) Foreground SEARCH gate: bottom
+        // Search, provider Search and the global filter scan
+        // never held a foreground token, so title probes,
+        // prefetch and plugin-auto competed with the search
+        // fan-out the user was watching. Same token-set shape
+        // as the feed gate: begin cancels in-flight
+        // enrichment + registered background jobs (exactly
+        // like a details/play tap), attempts park while any
+        // token is held, and the owner clears its own token
+        // in a finally — end, cancel and supersede all clear
+        // owner-safely, so a stale search finishing late can
+        // never lift a newer search's gate.
+        private val foregroundSearchTokens =
+            java.util.Collections.newSetFromMap(
+                java.util.concurrent.ConcurrentHashMap<Long, Boolean>(),
+            )
+        private val foregroundSearchSeq = AtomicLong(0)
+
+        fun beginForegroundSearch(): Long {
+            val token = foregroundSearchSeq.incrementAndGet()
+            foregroundSearchTokens.add(token)
+            backgroundJobs.forEach { it.cancel() }
+            cancelInFlightEnrichment()
+            return token
+        }
+
+        fun endForegroundSearch(token: Long) {
+            foregroundSearchTokens.remove(token)
+        }
+
+        fun isForegroundSearchActive(): Boolean =
+            foregroundSearchTokens.isNotEmpty()
         fun renewForegroundActivity(durationMs: Long = 45_000L) { val until = System.currentTimeMillis() + durationMs; if (until > foregroundBusyUntilMs) foregroundBusyUntilMs = until }
 
         fun noteForegroundActivity(durationMs: Long = 45_000L): Long {
@@ -597,42 +739,74 @@ class TitleEnricher(
      * probing) simply stay queued without holding a slot.
      */
     private suspend fun drain() {
-        val active = mutableSetOf<Job>()
+        // Active attempt job -> was it a cheap-lane card?
+        // (v2.9.1 speed) Separate lane accounting: cheap and
+        // non-cheap attempts no longer share one 4-wide drain
+        // cap (see CHEAP_CONCURRENCY).
+        val active = mutableMapOf<Job, Boolean>()
         // Attempt jobs are children of the worker job: profile
         // switch (clearPending cancels the worker) must cancel
         // in-flight probes too, as the old batch shape did.
         val parentJob = currentCoroutineContext()[Job]
         while (true) {
-            // Launch while a slot is free and an eligible card waits.
+            // Launch while a lane slot is free and an eligible
+            // card for that lane waits.
             while (true) {
+                var pickCheap = false
                 val next: HomeItem? = synchronized(lock) {
-                    active.removeAll { !it.isActive }
+                    active.keys.removeAll { !it.isActive }
                     val feedActive = isForegroundFeedActive()
                     val foregroundBusy = playbackActive ||
+                        isForegroundSearchActive() ||
                         System.currentTimeMillis() < foregroundBusyUntilMs
-                    fun eligible(item: HomeItem): Boolean {
+                    fun eligible(item: HomeItem, cheap: Boolean): Boolean {
                         if (foregroundBusy) return false
                         if (feedActive && itemKey(item) !in priorityKeys &&
-                            !CncTitleResolver.isCheapTitleCard(item)
+                            !cheap
                         ) return false
                         if (cooldownKeys(item).any { it in sharedProbeKeys }) return false
                         return true
                     }
-                    val pick = pending.values.firstOrNull {
-                        itemKey(it) in priorityKeys && eligible(it)
-                    } ?: pending.values.firstOrNull { eligible(it) }
+                    val activeNonCheap = active.values.count { !it }
+                    // Visible first, then queue order; within
+                    // that order take the first card whose LANE
+                    // has a free slot, so a full non-cheap lane
+                    // never blocks cheap cards behind it (and a
+                    // full cheap lane never blocks non-cheap).
                     // Parked non-visible attempts may occupy the
-                    // active slots when a feed starts; a visible
-                    // card still launches (shared/feed semaphores
-                    // bound real network work to 4 / 1).
-                    val slotFree = active.size < CONCURRENCY ||
-                        (feedActive && pick != null &&
-                            itemKey(pick) in priorityKeys &&
-                            active.size < CONCURRENCY + 2)
-                    if (pick != null && slotFree) {
-                        pending.remove(itemKey(pick))
-                        inFlight.add(itemKey(pick))
-                        pick
+                    // non-cheap slots when a feed starts; a
+                    // visible card still launches (shared/feed
+                    // semaphores bound real network work).
+                    val ordered = pending.values
+                        .map { it to CncTitleResolver.isCheapTitleCard(it) }
+                        .filter { eligible(it.first, it.second) }
+                        .sortedBy {
+                            if (itemKey(it.first) in priorityKeys) 0 else 1
+                        }
+                    var chosen: HomeItem? = null
+                    for ((cand, candCheap) in ordered) {
+                        if (candCheap) {
+                            if (tryAcquireCheapSlot()) {
+                                chosen = cand
+                                pickCheap = true
+                                break
+                            }
+                        } else {
+                            val slotFree = activeNonCheap < CONCURRENCY ||
+                                (feedActive &&
+                                    itemKey(cand) in priorityKeys &&
+                                    activeNonCheap < CONCURRENCY + 2)
+                            if (slotFree) {
+                                chosen = cand
+                                pickCheap = false
+                                break
+                            }
+                        }
+                    }
+                    if (chosen != null) {
+                        pending.remove(itemKey(chosen))
+                        inFlight.add(itemKey(chosen))
+                        chosen
                     } else {
                         null
                     }
@@ -648,10 +822,16 @@ class TitleEnricher(
                         sharedProbeKeys.removeAll(cooldownKeys(next).toSet())
                     }
                 }
-                synchronized(lock) { active.add(job) }
+                if (pickCheap) {
+                    // Release on ANY completion — including a
+                    // job cancelled before its body ever ran,
+                    // whose finally would never execute.
+                    job.invokeOnCompletion { releaseCheapSlot() }
+                }
+                synchronized(lock) { active[job] = pickCheap }
             }
             val done = synchronized(lock) {
-                active.removeAll { !it.isActive }
+                active.keys.removeAll { !it.isActive }
                 pending.isEmpty() && active.isEmpty()
             }
             if (done) {
@@ -678,8 +858,16 @@ class TitleEnricher(
             val remaining = foregroundBusyUntilMs - System.currentTimeMillis()
             val feedPark = isForegroundFeedActive() && !isPriority &&
                 !CncTitleResolver.isCheapTitleCard(item)
-            if (remaining <= 0L && !playbackActive && !feedPark) break
-            delay(remaining.coerceIn(50L, 500L))
+            // (v2.9.1 speed) A foreground search parks every
+            // probe, cheap included — same as details/play.
+            val searchPark = isForegroundSearchActive()
+            if (remaining <= 0L && !playbackActive && !feedPark &&
+                !searchPark
+            ) break
+            delay(
+                if (remaining > 0L) remaining.coerceIn(50L, 500L)
+                else 200L,
+            )
         }
         lastAttemptAt[key] = System.currentTimeMillis()
         val probeKeys = cooldownKeys(item)
@@ -720,16 +908,26 @@ class TitleEnricher(
                     }
                 }
                 val result = when {
+                    // (v2.9.1 speed) Cheap branch FIRST: a cheap
+                    // CNC card that was also visible during a
+                    // feed used to take the 2-wide feed lane +
+                    // shared 4-wide permit for its whole heal,
+                    // queueing a ~0.5 s post.php probe behind
+                    // full provider loads. It now takes only
+                    // the cheap lane (drain cap 8, semaphore
+                    // 10); the Details-load fallback inside
+                    // fetchHeal stays bounded by
+                    // detailsFallbackSemaphore (4). Details /
+                    // play / search still park it above and
+                    // cancel it in flight — only the feed lane
+                    // no longer throttles it.
+                    cheap -> cheapTitleSemaphore.withPermit {
+                        fetchOnce()
+                    }
                     isForegroundFeedActive() && isPriority ->
                         feedTitleSemaphore.withPermit {
                             sharedSemaphore.withPermit { fetchOnce() }
                         }
-                    cheap -> cheapTitleSemaphore.withPermit {
-                        // Resolver 10-wide; Details fallback inside
-                        // fetchHeal is bounded by sharedSemaphore
-                        // via detailsFallbackPermit below.
-                        fetchOnce()
-                    }
                     else -> sharedSemaphore.withPermit { fetchOnce() }
                 }
                 if (!fetchStarted) {
