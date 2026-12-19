@@ -379,6 +379,10 @@ object PosterLoader {
 
     /** CloudStream DohProviders endpoints/bootstrap hosts, by mode. */
     private fun dnsForMode(mode: Int): Dns {
+        // (v2.8.9) Smart DNS Automatic shares the engine's
+        // per-host resolver/scores. Context is set in
+        // clientFor before this runs (see below).
+        if (mode == 9) return SmartDns
         val provider = when (mode) {
             1 -> "https://dns.google/dns-query" to listOf("8.8.4.4", "8.8.8.8")
             2 -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
@@ -411,6 +415,7 @@ object PosterLoader {
     }
 
     private fun clientFor(context: Context): OkHttpClient {
+        if (dnsMode == 9) SmartDns.init(context.applicationContext)
         client?.let { if (clientDnsMode == dnsMode) return it }
         return synchronized(this) {
             val existing = client
@@ -881,6 +886,13 @@ object PosterLoader {
      * URL parameters are not guessed at. */
     private fun cdnSizedUrl(url: String, maxPx: Int): String {
         if (maxPx >= MAX_DIMENSION_PX) return url
+        // (v2.8.9) CNC imgcdn card templates: proven small
+        // forms (pv/v 1.48 MB -> pv/341 9.6 KB live). Cards
+        // only — a hero/backdrop keeps the provider URL.
+        if (maxPx <= CARD_MAX_PX) {
+            val small = CncTitleResolver.downsizedPoster(url)
+            if (small != url) return small
+        }
         val tmdbPrefix = "https://image.tmdb.org/t/p/"
         if (url.startsWith(tmdbPrefix)) {
             val rest = url.removePrefix(tmdbPrefix)
@@ -1380,7 +1392,10 @@ fun PosterImage(
         if (bitmap != null && retryTick == 0) return@LaunchedEffect
         if (url.isNotBlank()) {
             val loaded = PosterLoader.load(context, url, targetMaxPx, headers, priority)
-            if (loaded == null && retryTick < 1) {
+            // (v2.8.9) Two bounded retries for a visible card
+            // (0.7 s, then 1.4 s): one retry left grey posters
+            // on a transient CDN hiccup for the whole visit.
+            if (loaded == null && retryTick < 2) {
                 delay(700L * (retryTick + 1))
                 retryTick += 1
             } else {
