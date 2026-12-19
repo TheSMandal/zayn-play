@@ -136,6 +136,21 @@ class WebViewResolver constructor(
                 ).apply {
                     // Bare minimum to bypass captcha
                     settings.javaScriptEnabled = true
+                    // (security/play-protect-audit) This WebView only
+                    // loads remote captcha/challenge pages. It must
+                    // never reach local files or content providers:
+                    // file/content access defaults ON in WebView, so
+                    // turn it (and file-URL origin access, and mixed
+                    // content) off explicitly. JS, DOM storage and
+                    // cookies stay — the challenge flow needs them.
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    settings.allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    settings.allowUniversalAccessFromFileURLs = false
+                    settings.mixedContentMode =
+                        android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     safe { CookieManager.getInstance().setAcceptCookie(true); CookieManager.getInstance().setAcceptThirdPartyCookies(this, true) }
                     settings.domStorageEnabled = true
 
