@@ -27,7 +27,7 @@ class Hexload: ExtractorApi() {
         val requestArgs = jsDictEntryRegex.findAll(respData).associate {
             it.groupValues[1] to it.groupValues[2]
         }
-        Log.d("requestArgs", requestArgs.toString())
+        // (engineering audit) request args may contain signed URLs; not logged
         val streamResponse = app.post("$mainUrl/download", data = requestArgs)
             .parsed<StreamResponse>()
 
