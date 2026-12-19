@@ -89,7 +89,7 @@ enqueue scan stopped at the first 96 blanks even when all were already
 queued — blank #97+ could starve indefinitely. Names arriving minutes
 late is exactly that arithmetic.
 
-Fixes: enrichment concurrency 2 → 4 (foreground park + cancel-in-flight
+Fixes: visible-first queue order (hero + first 6 of every rail, blank-title before blank-poster-only), background missing-section retry no longer holds the foreground-feed token parking all title healing, enrichment concurrency 2 → 4 (foreground park + cancel-in-flight
 already structural; per-host HTTP cap stays 5), attempt timeout 20 s →
 12 s, enqueue scan skips already queued/in-flight/resting/cooling blanks
 so the 96 cap counts new work. Enqueue order is hero/rails first
@@ -121,11 +121,17 @@ MLSBDProvider, BanglaPlex, VegaMoviesProvider, MovieLinkBDProvider
 (64,686 B, 200, 0.56 s), DudeFilms, MoviesDrive, MultiMoviesProvider.
 Manifest/plugin download is not the failure.
 
-MovieLinkBD "keeps loading": plugin-internal/upstream gating (the plugin
-must discover its rotating upstream domain), aggravated app-side by the
-120 s section budget and no negative cache. App-side now: section fails
-honestly ≤30 s, preload negative-caches it 10 min, foreground retry is
-bounded. Upstream/plugin-internal behaviour is **BLOCKED** — cannot be
+MovieLinkBD "keeps loading": plugin-internal/upstream gating — dex +
+live evidence: `movielinkbd.com` landing page, rotating
+`*.movielinkbd.*` catalogue (200 but 1.8–2.7 s, 315–515 KB/page from VM),
+hardcoded host 403 Cloudflare challenge, own Turnstile/human-verify
+solver behind a verify mutex, ~17 heavy sections. App-side aggravator
+proven: CloudflareKiller double-solved its challenge (25 s WebView
+solve, global lock) in front of the plugin's own solver — hostname
+family now proven, so `*.movielinkbd.*` passes through untouched like
+`mlsbd.co`. Plus section fails honestly ≤30 s, preload negative-caches
+10 min, bounded retry. Whether its verify dialog surfaces on the phone
+is BLOCKED without phone log. Upstream/plugin-internal behaviour is **BLOCKED** — cannot be
 fixed app-side without plugin change; phone proof still required.
 Per-provider Home/title/poster/Details on-phone status: **BLOCKED** for
 all 16 until Samim tests; VM checks prove only manifest/plugin liveness.
@@ -141,7 +147,7 @@ competition, 120 s section hangs.
 Implemented, bounded: nearest first then gradually farther ON tabs
 (distance 1–3 each side, max 6 targets), one at a time, ≤4 sections per
 target, whole-feed neighbour gets its one bounded feed call, negative
-cache 10 min, stale-timestamp cache = stale-while-revalidate (tap paints
+cache 10 min, incremental per-section caching (tap mid-preload paints what already arrived instead of discarding it), park-don't-abort quiet-window wait, reschedule on return to Home, stale-timestamp cache = stale-while-revalidate (tap paints
 instantly, full feed refreshes behind), foreground tap cancels preload,
 checkpoints abort on feed/details/playback, Wi-Fi-only setting disables,
 OFF providers never preload (tab list is ON only), no posters/details/
@@ -156,21 +162,21 @@ foreground safety).
 
 ## 6. Verification
 
-- Repo checks: 32 PASS / 0 FAIL (`scripts/repo-shortcode-checks.js`).
+- Repo checks: 37 PASS / 0 FAIL (`scripts/repo-shortcode-checks.js`).
 - Instant checks: 16 PASS / 0 FAIL.
 - Regression gate: 97 PASS / 2 FAIL — only intentional TEST pins
   (`player-ZaynPlayer-baseline-hash`, `version-name-2.8.7`).
 - Worker syntax: `node --check cloud/worker.js` OK.
-- CI run `50513438340` success, head `383e6f17d038`, artifact
-  `17319309898` (`zayn-play-2.1.37`, 125,126,922 B). Five APKs verified:
+- CI run `50514324399` success, head `25875aade359`, artifact
+  `17321040947` (`zayn-play-2.1.37`, 125,130,589 B). Five APKs verified:
   package `app.netlify.zaynplay`, versionName
   `2.8.7-phase3-repo-fix-test`, versionCode 2807, minSdk 26, targetSdk 34,
   8 permissions unchanged (no POST_NOTIFICATIONS), same cert on all five.
-  - universal 52,262,612 B SHA-256 `115bb1db4ea6bae6e2abbdbbfd34fc1def67e49656d285f832c2d77348f321cd`
-  - arm64-v8a 27,829,798 B SHA-256 `49f3f2bfa4aa60edfec1f6a8823b72f9d31c8b9190a6994a219f090dfbaaa1b8`
-  - armeabi-v7a 26,580,470 B SHA-256 `35e43d727c562cb8ed66ecfc6f11062b83499c8e03b4110de193949517a1f046`
-  - x86 28,932,874 B SHA-256 `2ec20e023ca69d6529687a05a1c00c360f02bb8d8efae6cc4b94dd3d11807603`
-  - x86_64 29,192,094 B SHA-256 `ef9fcc54ea5d5a1ddb56c18e9a00068adf19440b0baa8fc04ab9f97c2fde8db2`
+  - universal 52,262,612 B SHA-256 `b38d39ce0360264e5f584aaa6bb1c451d3cfc2ec0c86666ce81f87d3b96310b8`
+  - arm64-v8a 27,829,798 B SHA-256 `a365e0581a2494982ba5e77c3a6f8ea156aaf95d1bf8cebd542e0a0157b01a0e`
+  - armeabi-v7a 26,580,470 B SHA-256 `d447bbc00a1ecbf4a7bddc9a344017937e9ca5fc0444b9b4400e6ff181fc5478`
+  - x86 28,932,874 B SHA-256 `96b6bdc94e652bd4ccd962614a32eabbd50c473fb0c1c70d60a29f79cf4f9a2b`
+  - x86_64 29,192,094 B SHA-256 `3bed47fd3282e9fea276cc039d003173d396ad7a118f15142b094fb20d0729b3`
 - Unchanged: UI design/layout (except honest pending card), branding,
   watermark, player, splash, email OTP manual flow, search scoping,
   provider ON/OFF persistence, hosts' full `collectAsState()`, prior
