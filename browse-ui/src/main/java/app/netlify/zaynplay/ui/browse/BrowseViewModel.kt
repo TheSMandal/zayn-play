@@ -411,16 +411,13 @@ class BrowseViewModel(
         // backend first (~0.5 s, post.php) instead of a full
         // provider load() per blank card. Non-CNC cards return
         // "" instantly and take the exact old path.
-        if (item.title.isBlank()) {
-            val cncTitle = withTimeoutOrNull(12_000L) { CncTitleResolver.titleFor(item, priority) } ?: ""
-            if (cncTitle.isNotBlank()) {
-                return item.copy(title = cncTitle)
-            }
-            // Cheap resolver is ONLY an accelerator: on any
-            // failure fall through to the same provider
-            // load()/Details path that proves the title on
-            // the Details page. Never strand a blank card.
-        }
+        // (v2.9.3 owner rule) CNC blank title: the exact
+        // Details-page provider load() below is PRIMARY.
+        // Worker/direct post.php is only a later accelerator
+        // if that load returns blank; the queue then retries
+        // Details again until a real title lands.
+        val isCncBlank = item.title.isBlank() &&
+            CncTitleResolver.isCheapTitleCard(item)
         // (poster-regression fix) Bounded heal calls (Home
         // twin): first 25 s, apiName retry 10 s.
         val first = TitleEnricher.detailsFallbackSemaphore.withPermit {
@@ -432,7 +429,20 @@ class BrowseViewModel(
             val second = TitleEnricher.detailsFallbackSemaphore.withPermit {
                 withTimeoutOrNull(10_000L) { detailsHealFor(item, item.apiName) }
             } ?: item
-            return mergeHeal(merged, second)
+            val merged2 = mergeHeal(merged, second)
+            if (merged2.title.isNotBlank() || !isCncBlank) return merged2
+            val cncTitle = withTimeoutOrNull(12_000L) {
+                CncTitleResolver.titleFor(item, priority)
+            } ?: ""
+            return if (cncTitle.isNotBlank()) {
+                merged2.copy(title = cncTitle)
+            } else merged2
+        }
+        if (merged.title.isBlank() && isCncBlank) {
+            val cncTitle = withTimeoutOrNull(12_000L) {
+                CncTitleResolver.titleFor(item, priority)
+            } ?: ""
+            if (cncTitle.isNotBlank()) return merged.copy(title = cncTitle)
         }
         return merged
     }
