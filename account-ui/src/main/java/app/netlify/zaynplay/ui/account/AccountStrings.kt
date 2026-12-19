@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 /**
  * (Phase 3) String literals copied from zaynplay-app.html (audit §3.6,
  * §9.5, §14). Error map zpAuthReqErr (HTML:6684-6700) string-for-string;
@@ -20,27 +22,26 @@ object AccountStrings {
         bn: Boolean = false,
         retryAfterSec: Long = 0L,
     ): String = when {
-        status == 404 -> if (bn) "অ্যাকাউন্ট পাওয়া যায়নি — প্রথমে সাইন আপ করুন।" else "Account not found — please sign up first."
-        status == 409 -> if (bn) "এই ইমেলে অ্যাকাউন্ট আছে — লগ ইন করুন।" else "An account already exists for this email — please log in instead."
+        status == 404 -> ZaynI18n.t("Account not found — please sign up first.", "অ্যাকাউন্ট পাওয়া যায়নি — প্রথমে সাইন আপ করুন।")
+        status == 409 -> ZaynI18n.t("An account already exists for this email — please log in instead.", "এই ইমেলে অ্যাকাউন্ট আছে — লগ ইন করুন।")
         // (v2.9.0 F17) Honest retry wait from the server's
         // retry_after, in minutes, single-language.
         status == 429 -> {
             val mins = ((retryAfterSec + 59) / 60).coerceAtLeast(1)
             if (retryAfterSec > 0) {
-                if (bn) "অনেকবার কোড চাওয়া হয়েছে — $mins মিনিট পরে আবার চেষ্টা করুন।"
-                else "Too many code requests — please try again in $mins minute(s)."
+                ZaynI18n.t("Too many code requests — please try again in \$mins minute(s).", "অনেকবার কোড চাওয়া হয়েছে — \$mins মিনিট পরে আবার চেষ্টা করুন।", "mins" to (mins))
             } else {
-                message.ifBlank { if (bn) "অনেকবার কোড চাওয়া হয়েছে — পরে আবার চেষ্টা করুন।" else "Too many code requests. Please try again later." }
+                message.ifBlank { ZaynI18n.t("Too many code requests. Please try again later.", "অনেকবার কোড চাওয়া হয়েছে — পরে আবার চেষ্টা করুন।") }
             }
         }
-        code == "account_banned" || status == 403 -> if (bn) "এই অ্যাকাউন্ট বন্ধ করা হয়েছে — Zayn Play সাপোর্টে যোগাযোগ করুন।" else "This account has been banned — please contact Zayn Play support."
-        code == "invalid_name" -> if (bn) "আপনার নাম লিখুন।" else "Please enter your name."
-        code == "invalid_mobile_number" -> if (bn) "সঠিক মোবাইল নম্বর লিখুন।" else "Please enter a valid mobile number."
-        code == "invalid_sex" -> if (bn) "পুরুষ বা মহিলা বেছে নিন।" else "Please choose Male or Female."
-        code == "invalid_birth_date" -> if (bn) "সঠিক জন্ম তারিখ লিখুন (DD / MM / YYYY)।" else "Please enter a valid date of birth (DD / MM / YYYY)."
-        code == "invalid_email" || code == "invalid_input" -> message.ifBlank { if (bn) "ইমেল ঠিকানাটি দেখে নিন।" else "Please check the email address." }
+        code == "account_banned" || status == 403 -> ZaynI18n.t("This account has been banned — please contact Zayn Play support.", "এই অ্যাকাউন্ট বন্ধ করা হয়েছে — Zayn Play সাপোর্টে যোগাযোগ করুন।")
+        code == "invalid_name" -> ZaynI18n.t("Please enter your name.", "আপনার নাম লিখুন।")
+        code == "invalid_mobile_number" -> ZaynI18n.t("Please enter a valid mobile number.", "সঠিক মোবাইল নম্বর লিখুন।")
+        code == "invalid_sex" -> ZaynI18n.t("Please choose Male or Female.", "পুরুষ বা মহিলা বেছে নিন।")
+        code == "invalid_birth_date" -> ZaynI18n.t("Please enter a valid date of birth (DD / MM / YYYY).", "সঠিক জন্ম তারিখ লিখুন (DD / MM / YYYY)।")
+        code == "invalid_email" || code == "invalid_input" -> message.ifBlank { ZaynI18n.t("Please check the email address.", "ইমেল ঠিকানাটি দেখে নিন।") }
         message.isNotBlank() -> message
-        else -> if (bn) "Zayn Play সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।" else "Could not reach the Zayn Play server — check your connection and try again."
+        else -> ZaynI18n.t("Could not reach the Zayn Play server — check your connection and try again.", "Zayn Play সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।")
     }
 
     /** Updater manual-check error mapping (HTML:14165-14189, error-first:
@@ -54,34 +55,33 @@ object AccountStrings {
             val time = java.time.Instant.ofEpochMilli(retryAtMs)
                 .atZone(java.time.ZoneId.systemDefault()).toLocalTime()
             val hhmm = "%02d:%02d".format(time.hour, time.minute)
-            if (bn) " — $hhmm-এর পরে আবার চেষ্টা করুন" else " — try again after $hhmm"
+            ZaynI18n.t(" — try again after \$hhmm", " — \$hhmm-এর পরে আবার চেষ্টা করুন", "hhmm" to (hhmm))
         } else ""
         return when (error) {
-        "network_error" -> (if (bn) "ইন্টারনেট সমস্যা — আবার চেষ্টা করুন" else "Internet problem — please try again") + retrySuffix
-        "rate_limited" -> (if (bn) "অনেকবার চেষ্টা হয়েছে — একটু পরে চেষ্টা করুন" else "Too many tries — please try again later") + retrySuffix
+        "network_error" -> (ZaynI18n.t("Internet problem — please try again", "ইন্টারনেট সমস্যা — আবার চেষ্টা করুন")) + retrySuffix
+        "rate_limited" -> (ZaynI18n.t("Too many tries — please try again later", "অনেকবার চেষ্টা হয়েছে — একটু পরে চেষ্টা করুন")) + retrySuffix
         "no_usable_asset", "update_manifest_not_found", "invalid_update_manifest" ->
-            (if (bn) "আপডেটের তথ্য পাওয়া যায়নি — আবার চেষ্টা করুন" else "Update info not found — please try again") + retrySuffix
+            (ZaynI18n.t("Update info not found — please try again", "আপডেটের তথ্য পাওয়া যায়নি — আবার চেষ্টা করুন")) + retrySuffix
         // (v2.9.0) Fail-closed hash errors are named honestly:
         // the update exists but cannot be verified, so it is
         // never offered for install.
         "missing_apk_hash", "missing_zip_hash" ->
-            if (bn) "আপডেট যাচাইয়ের তথ্য নেই — নিরাপত্তার জন্য আপডেট দেওয়া হচ্ছে না, পরে আবার চেষ্টা করুন"
-            else "Update verification info is missing — the update is not offered for safety, please try again later"
+            ZaynI18n.t("Update verification info is missing — the update is not offered for safety, please try again later", "আপডেট যাচাইয়ের তথ্য নেই — নিরাপত্তার জন্য আপডেট দেওয়া হচ্ছে না, পরে আবার চেষ্টা করুন")
         // (whole-app audit W9-U-C) Installed versionCode unknown (0):
         // the check cannot say "up to date" — fail open, not silent.
-        "unknown_installed_version" -> if (bn) "ইনস্টল করা ভার্সন জানা যায়নি — আবার চেষ্টা করুন" else "Installed version unknown — please try again"
-        else -> (if (bn) "আপডেট দেখা যায়নি ($error) — আবার চেষ্টা করুন" else "Could not check for updates ($error) — please try again") + retrySuffix
+        "unknown_installed_version" -> ZaynI18n.t("Installed version unknown — please try again", "ইনস্টল করা ভার্সন জানা যায়নি — আবার চেষ্টা করুন")
+        else -> (ZaynI18n.t("Could not check for updates (\$error) — please try again", "আপডেট দেখা যায়নি (\$error) — আবার চেষ্টা করুন", "error" to (error))) + retrySuffix
         }
     }
 
     /** dlStateText (HTML:10828-10838). */
     fun downloadStateText(status: String, fileMissing: Boolean, bn: Boolean = false): String = when {
-        fileMissing -> if (bn) "ফাইল পাওয়া যাচ্ছে না" else "File missing"
-        status == "done" -> if (bn) "ডাউনলোড হয়েছে" else "Downloaded"
-        status == "downloading" -> if (bn) "ডাউনলোড হচ্ছে…" else "Downloading…"
-        status == "queued" -> if (bn) "অপেক্ষায় আছে" else "Queued"
-        status == "paused" -> if (bn) "থামানো আছে" else "Paused"
-        status == "failed" -> if (bn) "ব্যর্থ হয়েছে" else "Failed"
+        fileMissing -> ZaynI18n.t("File missing", "ফাইল পাওয়া যাচ্ছে না")
+        status == "done" -> ZaynI18n.t("Downloaded", "ডাউনলোড হয়েছে")
+        status == "downloading" -> ZaynI18n.t("Downloading…", "ডাউনলোড হচ্ছে…")
+        status == "queued" -> ZaynI18n.t("Queued", "অপেক্ষায় আছে")
+        status == "paused" -> ZaynI18n.t("Paused", "থামানো আছে")
+        status == "failed" -> ZaynI18n.t("Failed", "ব্যর্থ হয়েছে")
         else -> status
     }
 
