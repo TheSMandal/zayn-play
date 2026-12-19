@@ -2208,16 +2208,21 @@ class AccountViewModel(
             }
             try {
                 val params = JSONObject()
-                    .put("url", record.url).put("autoInstall", true)
+                    .put("url", record.url).put("autoInstall", false)
                     .put("size", record.size).put("sha256", record.sha256)
                     .put("apkSha256", record.apkSha256).put("versionCode", record.versionCode)
+                    .put("assetName", record.assetName)
                 val data = callData("appUpdateDownload", params)
                 if (data.optBoolean("started", false)) {
-                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, downloadPct = 100, statusText = if (isBengali()) "ইনস্টল হচ্ছে…" else "Installing…")) }
+                    // (Downloads flow) Verified APK saved to
+                    // Download/Zayn Play; the user installs it by
+                    // tapping it there (Open Downloads button).
+                    val fileName = data.str("fileName", record.assetName)
+                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, downloadPct = 100, statusText = if (isBengali()) "ডাউনলোড হয়ে গেছে — Download/Zayn Play ফোল্ডারে $fileName সেভ হয়েছে। Open Downloads চাপুন, তারপর APK-তে ট্যাপ করে ইনস্টল করুন।" else "Downloaded — $fileName saved in Download/Zayn Play. Tap Open Downloads, then tap the APK to install.")) }
                 } else if (data.optBoolean("downloaded", false)) {
-                    // Verified APK on disk but installer launch failed:
-                    // keep the honest Install now path.
-                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, error = if (isBengali()) "ডাউনলোড হয়েছে — ইনস্টল শুরু হয়নি, এখন ইনস্টল করুন চাপুন" else "Downloaded — install did not start, tap Install now")) }
+                    // Verified APK downloaded but saving to the
+                    // public Downloads folder failed.
+                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = false, error = if (isBengali()) "ডাউনলোড হয়েছে কিন্তু Download ফোল্ডারে সেভ হয়নি — আবার চেষ্টা করুন" else "Downloaded but could not save to the Download folder — please try again")) }
                 } else {
                     val err = data.str("error", "download_failed")
                     val msg = when {
@@ -2238,45 +2243,24 @@ class AccountViewModel(
         }
     }
 
-    /** Install / Reinstall (startAppUpdateReinstall, HTML:11413-11426).
-     * no_apk / stale_apk -> re-download; verification failure ->
-     * toast + re-download; install_permission -> settings opened. */
-    fun installUpdate() {
-        val record = _uiState.value.update.record
+    /** (Downloads flow) Open Downloads at Download/Zayn Play so
+     * the user can tap the verified APK; Files/Downloads owns the
+     * install prompt. This app never installs packages itself. */
+    fun openDownloads() {
         if (_uiState.value.update.installing) return
-        updateJob?.cancel()
-        updateJob = viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(update = it.update.copy(installing = true, error = null)) }
             try {
-                val params = JSONObject()
-                    .put("apkSha256", record?.apkSha256 ?: "")
-                    .put("versionCode", record?.versionCode ?: -1)
-                val data = callData("appUpdateInstall", params)
+                val data = callData("appUpdateOpenDownloads", JSONObject())
                 if (data.optBoolean("started", false)) {
-                    _uiState.update { it.copy(update = it.update.copy(installing = false, statusText = if (isBengali()) "ইনস্টল হচ্ছে…" else "Installing…")) }
+                    _uiState.update { it.copy(update = it.update.copy(installing = false, statusText = if (isBengali()) "Downloads খুলেছে — Download/Zayn Play ফোল্ডারে APK-তে ট্যাপ করে ইনস্টল করুন।" else "Downloads opened — tap the APK in Download/Zayn Play to install.")) }
                 } else {
-                    val err = data.str("error", "")
-                    when {
-                        err == "no_apk" || err == "stale_apk" -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false)) }
-                            downloadUpdate()
-                        }
-                        err.startsWith("verification_failed:") -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ডাউনলোড করা ফাইলটি যাচাই হয়নি ($err) — আবার ডাউনলোড হচ্ছে" else "Downloaded file failed verification ($err) — downloading again")) }
-                            downloadUpdate()
-                        }
-                        err == "install_permission" -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন" else "Allow install permission — Settings opened; allow it and try again")) }
-                        }
-                        else -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন" else "Install did not start — please try again")) }
-                        }
-                    }
+                    _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "Downloads খোলা যায়নি — ফোনের Files/Downloads অ্যাপ থেকে Download/Zayn Play ফোল্ডারে যান" else "Could not open Downloads — open Download/Zayn Play from your Files/Downloads app")) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন" else "Install did not start — please try again")) }
+                _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "Downloads খোলা যায়নি — আবার চেষ্টা করুন" else "Could not open Downloads — please try again")) }
             }
         }
     }
