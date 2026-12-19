@@ -2,6 +2,7 @@ package app.netlify.zaynplay.ui.browse
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.netlify.zaynplay.ui.home.CncTitleResolver
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.FeedCacheCodec
 import app.netlify.zaynplay.ui.home.FeedSectionGate
@@ -159,7 +160,10 @@ class BrowseViewModel(
         )
         // Fresh window stays 5 min (Home twin; owner dropped
         // showing cached content longer).
-        private const val FEED_FRESH_MS = 5L * 60L * 1000L
+        // (v2.8.9) 15 min fresh window: paint is stale-while-
+        // revalidate at any age; the window only gates the
+        // background refresh that competed with title probes.
+        private const val FEED_FRESH_MS = 15L * 60L * 1000L
         // (v2.6.2 MLSBD/CineFreak) NO whole-feed cap (Home
         // twin): the 150 s cap bound gate waves + the
         // all-missing inline retry into one budget and killed
@@ -402,6 +406,16 @@ class BrowseViewModel(
      * under apiName before giving the queue a blank to retry.
      */
     private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
+        // (v2.8.9) CNC inners: real title from the plugin's own
+        // backend first (~0.5 s, post.php) instead of a full
+        // provider load() per blank card. Non-CNC cards return
+        // "" instantly and take the exact old path.
+        if (item.title.isBlank()) {
+            val cncTitle = CncTitleResolver.titleFor(item)
+            if (cncTitle.isNotBlank()) {
+                return item.copy(title = cncTitle)
+            }
+        }
         // (poster-regression fix) Bounded heal calls (Home
         // twin): first 25 s, apiName retry 10 s.
         val first = withTimeoutOrNull(25_000L) {
@@ -507,9 +521,12 @@ class BrowseViewModel(
      * and a new batch supersedes the old. Failures are silent —
      * the tap path fetches for real and reports honestly. */
     fun prefetchDetails(items: List<HomeItem>) {
-        // (v2.1.95) Owner order: background content download OFF.
-        detailsPrefetchJob?.cancel(); return
-        val targets = items.filter { it.url.isNotBlank() }.distinctBy { it.id }.take(6) // (v2.1.90) smart: hero only
+        // (v2.8.9) Revived bounded: hero + first-rail details
+        // prefetch (the v2.1.95 dead return made every Details
+        // tap pay the full fetch). One at a time, parks behind
+        // foreground feed/details/play, registered background
+        // job so any tap cancels it. No posters/enrichment.
+        val targets = items.filter { it.url.isNotBlank() }.distinctBy { it.id }.take(9)
         if (targets.isEmpty()) return
         detailsPrefetchJob?.cancel()
         detailsPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
@@ -528,16 +545,19 @@ class BrowseViewModel(
                                 }
                                 var parkedMs = 0L
                                 while (parkedMs < 60_000L &&
-                                    TitleEnricher.foregroundBusyUntilMs >
-                                        System.currentTimeMillis()
+                                    (TitleEnricher.foregroundBusyUntilMs >
+                                        System.currentTimeMillis() ||
+                                        TitleEnricher.isForegroundFeedActive() ||
+                                        TitleEnricher.playbackActive)
                                 ) {
                                     delay(400L)
                                     parkedMs += 400L
                                 }
                                 if (TitleEnricher.foregroundBusyUntilMs >
                                     System.currentTimeMillis() ||
+                                    TitleEnricher.isForegroundFeedActive() ||
                                     TitleEnricher.playbackActive
-                                ) return@withPermit // (v2.1.92) never fall through into foreground
+                                ) return@withPermit // never fall through into foreground
                                 val data = fetchDetailsShared(item)
                                 val parsed = parseDetails(
                                     applyHealed(item), data,
@@ -1678,10 +1698,12 @@ class BrowseViewModel(
         // screenful only. The old first-24 priority stole the
         // visible lane from Home's on-screen cards whenever a
         // Browse list/search derived in the background.
-        titleEnricher.enqueue(
-            candidates,
-            priorityItems = candidates.filter { it.title.isBlank() }.take(12),
-        )
+        val priority = candidates.filter { it.title.isBlank() }.take(12)
+        titleEnricher.enqueue(candidates, priorityItems = priority)
+        // (v2.8.9) Browse promotion: first-screen blanks jump
+        // the queue front like Home's viewport cards instead
+        // of waiting behind Home's whole feed queue.
+        if (priority.isNotEmpty()) titleEnricher.promoteVisible(priority)
     }
 
     /**
@@ -3361,6 +3383,25 @@ class BrowseViewModel(
                     parsedRaw
                 }
                 cacheDetails(healedItem.id, parsed)
+                // (v2.8.9) Heal from Details success: a real
+                // title/poster this open just proved is saved
+                // to the healed store + painted on every card
+                // surface, so the feed card never stays blank
+                // after the user has seen its name here.
+                if (parsed.item.title.isNotBlank() &&
+                    (healedItem.title.isBlank() || healedItem.poster.isBlank())
+                ) {
+                    saveHealed(parsed.item, parsed.syn)
+                    if (parsed.item.apiName.isNotBlank() &&
+                        parsed.item.apiName != parsed.item.providerName
+                    ) {
+                        saveHealed(
+                            parsed.item.copy(providerName = parsed.item.apiName),
+                            parsed.syn,
+                        )
+                    }
+                    applyTitleToState(parsed.item)
+                }
                 _uiState.update { it.copy(details = parsed, detailsLoading = false) }
                 armWarmLinkPrefetch(parsed)
                 prefetchTopicSearches(parsed)
@@ -3970,6 +4011,8 @@ class BrowseViewModel(
         details: DetailsData,
         ep: EpisodeRow,
         toast: Boolean,
+        server: String = "",
+        qualityLabel: String = "",
     ): Boolean {
         val item = details.item
         val key = episodeDownloadKey(ep)
@@ -4019,6 +4062,11 @@ class BrowseViewModel(
                 .put("episodeData", ep.data)
                 .put("episodeName", ep.name)
             if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
+            // (v2.8.9) Chosen server/quality from the sheet.
+            if (server.isNotBlank()) params.put("server", server)
+            if (qualityLabel.isNotBlank() && qualityLabel != "Auto") {
+                params.put("quality", qualityLabel)
+            }
             ep.season?.let { params.put("season", it) }
             ep.episode?.let { params.put("episode", it) }
             callData("downloadStart", params)
@@ -4047,13 +4095,33 @@ class BrowseViewModel(
         }
     }
 
-    /** Per-episode download button (owner 2026-12-16). */
+    /** Per-episode download button: server + quality sheet
+     * (v2.8.9; was a silent direct queue at the setting's
+     * quality). Done/active/paused keep their direct paths. */
     fun downloadEpisode(ep: EpisodeRow) {
         val details = _uiState.value.details ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            queueEpisodeDownload(details, ep, toast = true)
-            startDetailsDownloadPolling()
+        val existing = _uiState.value.episodeDownloads[episodeDownloadKey(ep)]
+        when (existing?.status) {
+            "done" -> {
+                showToast(BrowseStrings.dlAlready(isBengali()))
+                return
+            }
+            "downloading", "queued" -> {
+                showToast(
+                    if (isBengali()) "ডাউনলোড চলছে — Downloads-এ দেখুন"
+                    else "Already downloading — see Downloads",
+                )
+                return
+            }
+            "paused" -> {
+                viewModelScope.launch(Dispatchers.IO) {
+                    queueEpisodeDownload(details, ep, toast = true)
+                    startDetailsDownloadPolling()
+                }
+                return
+            }
         }
+        openDownloadSheet(kind = "episode", ep = ep)
     }
 
     /** Pause/resume/cancel/retry one episode from its row. */
@@ -4080,6 +4148,17 @@ class BrowseViewModel(
      * skipped, paused ones resumed, failed ones retried. Adding can
      * be cancelled — episodes already queued stay queued. */
     fun downloadSeason() {
+        val details = _uiState.value.details ?: return
+        if (seasonDownloadJob?.isActive == true) return
+        val episodes = episodesForSeason(details)
+        if (episodes.isEmpty()) return
+        // (v2.8.9) Quality sheet first (options from the
+        // season's first episode; the chosen quality applies
+        // to every episode, server stays per-episode best).
+        openDownloadSheet(kind = "season", ep = episodes.first())
+    }
+
+    private fun runSeasonDownload(qualityLabel: String) {
         val details = _uiState.value.details ?: return
         if (seasonDownloadJob?.isActive == true) return
         val episodes = episodesForSeason(details)
@@ -4114,7 +4193,10 @@ class BrowseViewModel(
                             ),
                         )
                     }
-                    val ok = queueEpisodeDownload(details, ep, toast = false)
+                    val ok = queueEpisodeDownload(
+                        details, ep, toast = false,
+                        qualityLabel = qualityLabel,
+                    )
                     when {
                         !ok -> failed++
                         before == "done" || before == "downloading" || before == "queued" -> skipped++
@@ -4149,9 +4231,10 @@ class BrowseViewModel(
 
     // ---- movie download: server + quality choice sheet ----
 
+    private var sheetEpisode: EpisodeRow? = null
+
     fun openMovieDownloadSheet() {
         val details = _uiState.value.details ?: return
-        val item = details.item
         val existing = _uiState.value.episodeDownloads["movie"]
         if (existing?.status == "done") {
             showToast(BrowseStrings.dlAlready(isBengali()))
@@ -4164,7 +4247,34 @@ class BrowseViewModel(
             )
             return
         }
-        _uiState.update { it.copy(movieDownloadSheet = MovieDownloadSheetUi(loading = true)) }
+        openDownloadSheet(kind = "movie", ep = null)
+    }
+
+    /** (v2.8.9) One server+quality sheet for movie, episode
+     * and season. Episode/season options resolve that
+     * episode's real links (incl. HLS variant heights). */
+    private fun openDownloadSheet(kind: String, ep: EpisodeRow?) {
+        val details = _uiState.value.details ?: return
+        val item = details.item
+        sheetEpisode = ep
+        val label = when (kind) {
+            "episode" -> ep?.let { episodeSeLabel(it) } ?: ""
+            "season" -> when (details.seasonSel) {
+                "all" -> BrowseStrings.ALL_SEASONS
+                "other" -> BrowseStrings.OTHER_EPISODES
+                else -> BrowseStrings.seasonLabel(
+                    details.seasonSel.toIntOrNull() ?: 1,
+                )
+            }
+            else -> ""
+        }
+        _uiState.update {
+            it.copy(
+                movieDownloadSheet = MovieDownloadSheetUi(
+                    loading = true, kind = kind, titleLabel = label,
+                ),
+            )
+        }
         movieSheetJob?.cancel()
         movieSheetJob = viewModelScope.launch(Dispatchers.IO) {
             // Stream usable options as servers arrive: poll the
@@ -4180,7 +4290,12 @@ class BrowseViewModel(
                             JSONObject()
                                 .put("url", item.url)
                                 .put("providerName", item.providerName)
-                                .put("title", item.title),
+                                .put("title", item.title)
+                                .apply {
+                                    if (ep != null && ep.data.isNotBlank()) {
+                                        put("episodeData", ep.data)
+                                    }
+                                },
                         )
                     } catch (e: CancellationException) {
                         throw e
@@ -4196,7 +4311,7 @@ class BrowseViewModel(
                             .takeIf { src -> opts.any { it.source == src } }
                             ?: opts.first().source
                         val keepQuality = sheet.selectedQuality
-                            .takeIf { q -> opts.any { it.source == keepSource && it.quality == q } }
+                            .takeIf { q -> q > 0 && opts.any { it.source == keepSource && it.quality == q } }
                             ?: opts.filter { it.source == keepSource }.maxOf { it.quality }
                         st.copy(
                             movieDownloadSheet = sheet.copy(
@@ -4217,6 +4332,9 @@ class BrowseViewModel(
                 // Known Details data: skip the duplicate provider
                 // load() the engine otherwise repeats.
                 if (details.data.isNotBlank()) params.put("data", details.data)
+                if (ep != null && ep.data.isNotBlank()) {
+                    params.put("episodeData", ep.data)
+                }
                 if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
                 val data = callData("links", params)
                 val options = parseDownloadOptions(data, item.providerName)
@@ -4228,6 +4346,7 @@ class BrowseViewModel(
                             movieDownloadSheet = MovieDownloadSheetUi(
                                 loading = false,
                                 error = BrowseStrings.dlNoLinks(isBengali()),
+                                kind = cur.kind, titleLabel = cur.titleLabel,
                             ),
                         )
                     }
@@ -4240,13 +4359,15 @@ class BrowseViewModel(
                         ?.takeIf { src -> options.any { it.source == src } }
                         ?: options.first().source
                     val keepQuality = sheet?.selectedQuality
-                        ?.takeIf { q -> options.any { it.source == keepSource && it.quality == q } }
+                        ?.takeIf { q -> q > 0 && options.any { it.source == keepSource && it.quality == q } }
                         ?: options.filter { it.source == keepSource }.maxOf { it.quality }
                     st.copy(
                         movieDownloadSheet = MovieDownloadSheetUi(
                             loading = false, options = options,
                             selectedSource = keepSource,
                             selectedQuality = keepQuality,
+                            kind = sheet?.kind ?: "movie",
+                            titleLabel = sheet?.titleLabel ?: "",
                         ),
                     )
                 }
@@ -4261,6 +4382,7 @@ class BrowseViewModel(
                             loading = false,
                             error = e.message?.ifBlank { null }
                                 ?: BrowseStrings.dlNoLinks(isBengali()),
+                            kind = cur.kind, titleLabel = cur.titleLabel,
                         ),
                     )
                 }
@@ -4311,6 +4433,12 @@ class BrowseViewModel(
         }
     }
 
+    /** Retry from the sheet error state, same kind/episode. */
+    fun retryDownloadSheet() {
+        val sheet = _uiState.value.movieDownloadSheet ?: return
+        openDownloadSheet(kind = sheet.kind, ep = sheetEpisode)
+    }
+
     fun closeMovieDownloadSheet() {
         movieSheetJob?.cancel()
         _uiState.update { it.copy(movieDownloadSheet = null) }
@@ -4320,6 +4448,29 @@ class BrowseViewModel(
         val details = _uiState.value.details ?: return
         val sheet = _uiState.value.movieDownloadSheet ?: return
         if (sheet.starting) return
+        // (v2.8.9) Episode/season confirm from the same sheet.
+        if (sheet.kind == "episode" || sheet.kind == "season") {
+            val qualityLabel = sheet.options.firstOrNull {
+                it.source == sheet.selectedSource &&
+                    it.quality == sheet.selectedQuality
+            }?.qualityLabel ?: ""
+            val ep = sheetEpisode
+            _uiState.update { it.copy(movieDownloadSheet = null) }
+            movieSheetJob?.cancel()
+            if (sheet.kind == "season") {
+                runSeasonDownload(qualityLabel)
+            } else if (ep != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    queueEpisodeDownload(
+                        details, ep, toast = true,
+                        server = sheet.selectedSource,
+                        qualityLabel = qualityLabel,
+                    )
+                    startDetailsDownloadPolling()
+                }
+            }
+            return
+        }
         val item = details.item
         _uiState.update {
             it.copy(movieDownloadSheet = sheet.copy(starting = true))
