@@ -1838,12 +1838,23 @@ const MANIFEST_MAX_PROVIDERS = 500;
 // Plain https URLs pass through (trailing slashes stripped).
 // Exported for unit tests.
 export function normalizeRepoInput(rawInput) {
-  let u = String(rawInput || "").trim();
-  if (!u || u.length > 500 || /\s/.test(u)) return "";
-  const unwrap = u.match(/^(?:cloudstreamrepo:\/\/|https:\/\/cs\.repo\/\??)/i);
+  let u = String(rawInput || "").trim().replace(/^[\uFEFF\u200B-\u200D\u2060]+/, "");
+  if (!u || u.length > 500) return "";
+  // Keyboard-inserted whitespace inside a shortcode (app mirror).
+  const compact = u.replace(/\s+/g, "");
+  if (compact !== u && /^[A-Za-z0-9!_-]{1,64}$/.test(compact)) u = compact;
+  else if (/\s/.test(u)) return "";
+  const unwrap = u.match(/^(?:cloudstreamrepo:\/\/|(?:https?:\/\/)?cs\.repo\/\??)/i);
   if (unwrap) {
     u = u.slice(unwrap[0].length).trim();
+    try { u = decodeURIComponent(u); } catch { /* keep raw */ }
     if (!u || u.length > 500 || /\s/.test(u)) return "";
+  }
+  // Pasted redirector link = its bare shortcode (app mirror).
+  const redirector = u.match(/^https?:\/\/(?:www\.)?(cutt\.ly|py\.md)\/([A-Za-z0-9_-]+)\/?$/i);
+  if (redirector) {
+    return redirector[1].toLowerCase() === "py.md"
+      ? `!${redirector[2]}` : redirector[2];
   }
   // Shortcode, same shape the app's parseRepoUrl accepts.
   if (/^[A-Za-z0-9!_-]{1,64}$/.test(u)) return u;
@@ -1873,7 +1884,14 @@ export function normalizeRepoInput(rawInput) {
     }
     return "";
   }
-  if (parsed.protocol !== "https:") return "";
+  if (parsed.protocol === "http:") {
+    // Known public hosts upgrade to https (app mirror); any
+    // other http manifest stays rejected.
+    const known = ["raw.githubusercontent.com", "cdn.jsdelivr.net",
+      "cutt.ly", "www.cutt.ly", "py.md", "www.py.md"];
+    if (!known.includes(host)) return "";
+    u = `https://${u.slice(u.indexOf("://") + 3)}`;
+  } else if (parsed.protocol !== "https:") return "";
   if (!host.includes(".")) return "";
   return u.replace(/\/+$/, "");
 }
