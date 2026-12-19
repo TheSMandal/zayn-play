@@ -329,6 +329,11 @@ class MainActivity : AppCompatActivity() {
     private var sourcesJob: Job? = null
     private var lastProgressSaveMs = 0L
     private var playerReturnView: View? = null
+    // (v2.9.5) Exact Browse parent stack captured at player entry.
+    // Returning only to the Browse module trusted its mutable stack;
+    // a stale/posted Search root could replace Details underneath
+    // the player, so Back intermittently landed on Search.
+    private var playerReturnBrowseStack: List<BrowseDestination>? = null
 
     /** Identity of the current play (JS TITLES entry, native form).
      *  (v2.1.29) Also carries the played item + the full episode
@@ -1780,7 +1785,15 @@ class MainActivity : AppCompatActivity() {
         // already visible: keep the original return screen instead
         // of overwriting it with null (exit would go Home, not back
         // to Details).
-        currentVisibleComposeView()?.let { playerReturnView = it }
+        currentVisibleComposeView()?.let { returnView ->
+            playerReturnView = returnView
+            playerReturnBrowseStack =
+                if (::composeBrowseView.isInitialized && returnView == composeBrowseView) {
+                    browseViewModel?.uiState?.value?.backStack?.toList()
+                } else {
+                    null
+                }
+        }
         // (v2.3.9 owner) A fresh play starts in sensor landscape
         // as always; if the video turns out portrait, the
         // playerVideoSize event rotates to portrait mode. An
@@ -1905,7 +1918,14 @@ class MainActivity : AppCompatActivity() {
         playerViewModel?.setSourcesAvailable(false)
         playerViewModel?.setSources(emptyList())
         val target = playerReturnView
+        val returnBrowseStack = playerReturnBrowseStack
         playerReturnView = null
+        playerReturnBrowseStack = null
+        if (::composeBrowseView.isInitialized && target == composeBrowseView &&
+            !returnBrowseStack.isNullOrEmpty()
+        ) {
+            browseViewModel?.restorePlayerReturnStack(returnBrowseStack)
+        }
         currentPlay = null
         lastPlayParams = null
         if (target != null) {
