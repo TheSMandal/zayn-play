@@ -59,8 +59,16 @@ object ZaynHeaderManager {
             "secure", "st", "e", "download_token", "access_token",
             "policy", "key-pair-id",
         )
+        // (engineering audit) Generic short keys (t/e/key/st) also
+        // appear as ordinary params; require a plausible token
+        // length for those so unsigned URLs are not misclassified
+        // (probe/TTFB skipped, cache excluded). Specific signed
+        // keys match at any length.
+        val genericKeys = setOf("t", "e", "key", "st")
         return query.split("&").any { part ->
-            part.substringBefore("=").lowercase() in signedKeys
+            val k = part.substringBefore("=").lowercase()
+            val v = part.substringAfter("=", "")
+            k in signedKeys && (k !in genericKeys || v.length >= 6)
         }
     }
 
