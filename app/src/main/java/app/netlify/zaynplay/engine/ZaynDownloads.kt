@@ -1732,11 +1732,7 @@ class ZaynDownloads(
                 lastStatusWrite.remove(id)
                 deleteFilesFor(entry)
                 store.removeMapEntry(EngineStore.KEY_DOWNLOADS, id)
-                try {
-                    notifManager.cancel(notifIdFor(id))
-                } catch (e: Exception) {
-                }
-                notifIds.remove(id)
+                // (v2.8.2) No alert notification to cancel.
                 updateFgs()
                 JSONObject().put("status", if (action == "cancel") "cancelled" else "deleted")
             }
