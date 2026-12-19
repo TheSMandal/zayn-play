@@ -165,7 +165,7 @@ object FeedLaunchOrder {
  */
 class TitleEnricher(
     private val scope: CoroutineScope,
-    private val fetchHeal: suspend (HomeItem) -> HomeItem,
+    private val fetchHeal: suspend (HomeItem, Boolean) -> HomeItem,
     private val onHealed: (HomeItem) -> Unit,
 ) {
     companion object {
@@ -196,7 +196,7 @@ class TitleEnricher(
         // from the 4-wide full-load budget, so a whole CNC
         // feed of blank titles heals in seconds, visible
         // cards first via the same queue order.
-        private val cheapTitleSemaphore = Semaphore(10)
+        private val cheapTitleSemaphore = Semaphore(32)
         // (v2.9.1 speed) Drain accounting is now SEPARATE per
         // lane. The old drain capped ALL active attempts at
         // CONCURRENCY (4), so the 10-wide cheap semaphore was
@@ -209,7 +209,7 @@ class TitleEnricher(
         // semaphore width itself is unchanged (10); the
         // Details-load fallback inside a cheap attempt stays
         // bounded by detailsFallbackSemaphore (4).
-        private const val CHEAP_CONCURRENCY = 8
+        private const val CHEAP_CONCURRENCY = 32
         private val cheapActive =
             java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -904,7 +904,7 @@ class TitleEnricher(
                     // (a timeout job outside a switched Job
                     // cannot cancel the switched coroutine).
                     return withContext(fetchHandle) {
-                        withTimeoutOrNull(timeoutMs) { fetchHeal(item) }
+                        withTimeoutOrNull(timeoutMs) { fetchHeal(item, isPriority) }
                     }
                 }
                 val result = when {
