@@ -118,11 +118,18 @@ object ZaynBackup {
         // restore under a different account can be refused outright.
         val owner = store.dataOwner()
         val cloudEntry = store.accountEntry("cloud")
-        val ownerIdValue = owner?.str("id", "")?.ifBlank { cloudEntry?.str("userId", "") ?: "" }
-            ?: (cloudEntry?.str("userId", "") ?: "")
-        val ownerEmailValue = owner?.str("email", "")?.ifBlank {
-            cloudEntry?.str("email", "") ?: store.getSettingString("cloudEmail", "")
-        } ?: (cloudEntry?.str("email", "") ?: store.getSettingString("cloudEmail", ""))
+        // (login-restore fix) The signed-in token identity wins
+        // over the local owner marker: a marker carrying a
+        // stale half from a previous account used to stamp
+        // this account's snapshot with that stale id, and the
+        // both-halves import check then refused the snapshot
+        // on every later login. The marker is only the
+        // fallback for a signed-out file backup.
+        val ownerIdValue = cloudEntry?.str("userId", "")?.ifBlank { owner?.str("id", "") ?: "" }
+            ?: (owner?.str("id", "") ?: "")
+        val ownerEmailValue = cloudEntry?.str("email", "")?.ifBlank {
+            owner?.str("email", "") ?: store.getSettingString("cloudEmail", "")
+        } ?: (owner?.str("email", "") ?: store.getSettingString("cloudEmail", ""))
         return JSONObject()
             // (v2.9.0 leak audit) Owner stamp is hashed: a shareable
             // backup file must not carry the account email/id in
