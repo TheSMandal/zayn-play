@@ -311,21 +311,8 @@ class HomeViewModel(
 ) : ViewModel() {
 
     companion object {
-        /** (v2.1.85) Hero section-name signals. Providers name their
-         * latest/trending rails many ways ("Latest Movies", "New
-         * Releases", "Recently Added", "Trending Web Series", "Most
-         * Watched", …); the old exact-name set matched almost none
-         * of them, so the hero fell back to arbitrary first feed
-         * items instead of the provider's latest/trending releases. */
-        private val TRENDING_SIGNALS = listOf(
-            "trending", "popular", "most watched", "top 10", "top10",
-            "hot now", "featured",
-        )
-        private val LATEST_SIGNALS = listOf(
-            "latest", "new release", "recently added", "recent",
-            "just added", "new movies", "new series", "new episodes",
-            "newly added", "fresh", "updated",
-        )
+        // (v2.1.85) Hero section-name signals live in
+        // FeedLaunchOrder (v2.9.1: shared with launch order).
         private const val HERO_MAX = 8
         // Fresh window stays 5 min (owner dropped showing
         // cached content longer); larger cache is storage
@@ -349,13 +336,6 @@ class HomeViewModel(
          *  budgets. Total time is bounded by construction:
          *  waves x section budget, never unbounded. */
         private const val FEED_SECTION_BUDGET_MS = 150_000L
-        // (v2.6.5 perf) Precompiled once: heroSectionScore runs
-        // per section per partial paint (twice per derive before)
-        // and the name-norm ran per provider per applyProviders,
-        // each compiling these Regexes on every call.
-        private val HERO_CAMEL_REGEX = Regex("([a-z])([A-Z])")
-        private val HERO_NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
-        private val HERO_LETTER_DIGIT_REGEX = Regex("([a-z])([0-9])")
         private val NAME_NORM_REGEX = Regex("[\\s+\\-.]")
         private const val PROVIDER_LOAD_RETRIES = 3
         private const val PROVIDER_LOAD_RETRY_DELAY_MS = 3_000L
@@ -2069,7 +2049,18 @@ class HomeViewModel(
             }
             coroutineScope {
                 val sem = FeedSectionGate.semaphore // (v2.4.7) one global section budget, Home + Browse
-                val jobs = (fanOutFrom until sectionCount).map { i ->
+                // (v2.9.1 speed) Launch hero/first rails first
+                // (FeedLaunchOrder): index-order launch left a
+                // trending rail past index 10 waiting for a
+                // gate permit behind lower rails, so the hero
+                // painted last. Display/merge order stays
+                // canonical index order via byIndex; sequential
+                // and own-solver paths above are untouched.
+                val jobs = FeedLaunchOrder.launchOrder(
+                    FeedLaunchOrder.namesByIndex(listData),
+                    fanOutFrom,
+                    sectionCount,
+                ).map { i ->
                     async {
                         sem.withPermit {
                             try {
@@ -2366,24 +2357,11 @@ class HomeViewModel(
     }
 
     /** (v2.1.85) Score a section name as a latest/trending rail.
-     * 0 = neither. Trending and latest both count; a name carrying
-     * both signals ranks highest. Word-ish matching on the
-     * normalised name so "LatestMovies" / "Latest-Movies" count. */
-    private fun heroSectionScore(name: String): Int {
-        val n = " " + name
-            .replace(HERO_CAMEL_REGEX, "$1 $2")
-            .lowercase()
-            .replace(HERO_NON_ALNUM_REGEX, " ")
-            .replace(HERO_LETTER_DIGIT_REGEX, "$1 $2")
-            .trim() + " "
-        var score = 0
-        if (TRENDING_SIGNALS.any { n.contains(" $it ") || n.contains(" $it") }) score += 2
-        if (LATEST_SIGNALS.any { n.contains(" $it ") || n.contains(" $it") }) score += 2
-        // Bare "new" ("New", "New Arrivals") is a latest rail too,
-        // but weaker than an explicit latest/trending signal.
-        if (score == 0 && n.contains(" new ")) score += 1
-        return score
-    }
+     * 0 = neither. (v2.9.1 speed) One shared definition in
+     * FeedLaunchOrder (hero build + feed launch order + Browse
+     * launch order all score identically); this delegates. */
+    private fun heroSectionScore(name: String): Int =
+        FeedLaunchOrder.heroScore(name)
 
     /** Latest/trending sections of this provider, best first,
      * provider order preserved within a score. Erotic sections are
