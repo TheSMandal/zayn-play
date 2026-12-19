@@ -23,15 +23,17 @@ class CachedDns(private val primary: Dns) : Dns {
         ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
     // (engineering audit) Per-host single-flight: parallel first
     // requests to one host used to each pay a DoH lookup.
-    private val locks = ConcurrentHashMap<String, Any>()
+    // (ultimate opt) Striped locks: the per-host lock map had a
+    // removal race (a waiter could hold a removed lock while a new
+    // lock was created for the same host, breaking single-flight).
+    private val locks = Array(64) { Any() }
 
     override fun lookup(hostname: String): List<InetAddress> {
         cache[hostname]?.let { (ips, ts) ->
             if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
         }
-        val lock = locks.computeIfAbsent(hostname) { Any() }
-        try {
-            synchronized(lock) {
+        val lock = locks[(hostname.hashCode() and Int.MAX_VALUE) % locks.size]
+        synchronized(lock) {
                 cache[hostname]?.let { (ips, ts) ->
                     if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
                 }
@@ -39,10 +41,7 @@ class CachedDns(private val primary: Dns) : Dns {
                     .ifEmpty { throw UnknownHostException(hostname) }
                 if (cache.size > 512) cache.clear()
                 cache[hostname] = ips to System.currentTimeMillis()
-                return ips
-            }
-        } finally {
-            locks.remove(hostname, lock)
+            return ips
         }
     }
 
