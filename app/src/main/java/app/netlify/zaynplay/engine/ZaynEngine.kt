@@ -2480,7 +2480,8 @@ class ZaynEngine(
                 // dropped ("Engine timed out — try again" with no
                 // native cancellation). Single-flight lives in
                 // repoProviders itself.
-                "repoProviders" -> withTimeout(120_000) { repoProviders(params.str("repoId", "")) }
+                "repoProviders" -> withTimeout(120_000) { repoProviders(params.str("repoId", ""), params.optBoolean("force", false)) }
+                "repoRefresh" -> withTimeout(180_000) { repoRefreshAll() }
                 // (v2.1.25 Fix 2) Local-first provider list: ON
                 // providers from the disk snapshot + live Room state,
                 // no network. Home calls this first at cold start so
@@ -3585,7 +3586,7 @@ class ZaynEngine(
 
     // ---- E5 / E6 ----
 
-    private suspend fun repoProviders(repoId: String): JSONObject {
+    private suspend fun repoProviders(repoId: String, force: Boolean = false): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
         // (v2.2.0 profile isolation) Hidden in active profile = absent.
         if (repoId(repo.url) in store.hiddenRepoIds()) return err("repo_not_found", "Repository not found")
@@ -3593,14 +3594,19 @@ class ZaynEngine(
         // A dispatch-timeout kill of a waiter cancels only its wait —
         // the holder's fetch runs on. A kill of the holder releases
         // the lock and the waiter fetches fresh.
-        return lock.withLock { repoProvidersLocked(repo, repoId) }
+        return lock.withLock { repoProvidersLocked(repo, repoId, force) }
     }
 
-    private suspend fun repoProvidersLocked(repo: RepositoryData, repoId: String): JSONObject {
+    private suspend fun repoProvidersLocked(
+        repo: RepositoryData, repoId: String, force: Boolean = false,
+    ): JSONObject {
         // (v0.2.1-o) A failed manifest fetch is no longer flattened to
         // "network_error": network / HTTP / parse failures get distinct
         // codes, so the UI never silently shows an empty provider list.
-        return when (val result = RepositoryManager.getRepoPluginsResult(repo)) {
+        // (v2.9.4) force = bypass 15-min manifest cache +
+        // HTTP cache: Refresh / auto-refresh must see a
+        // just-removed provider now, not after TTL.
+        return when (val result = RepositoryManager.getRepoPluginsResult(repo, force)) {
             is RepoPluginsResult.Ok -> {
                 // (v2.6.5) Fresh manifest = fresh chance to load:
                 // clear this repo's ensure-load negative cache.
@@ -3614,8 +3620,9 @@ class ZaynEngine(
                 // providersLocal kept tabbing them and an older cloud
                 // snapshot kept resurrecting them. Runs ONLY here, on
                 // a successful fetch: offline/failure never wipes.
+                var removedCount = 0
                 try {
-                    reconcileRemovedProviders(repo, result.wrappers, providers)
+                    removedCount = reconcileRemovedProviders(repo, result.wrappers, providers)
                 } catch (e: Exception) {
                     EngineLogger.log("repo", "reconcile removed providers threw ${e.javaClass.simpleName}")
                 }
@@ -3684,6 +3691,7 @@ class ZaynEngine(
                         .put("catalogueId", catalogueIdOf(repo.url) ?: JSONObject.NULL)
                         .put("repo", repoJson(freshRepo))
                         .put("providers", providers)
+                        .put("removedCount", removedCount)
                 )
             }
             is RepoPluginsResult.Err -> when (result.kind) {
@@ -3705,7 +3713,7 @@ class ZaynEngine(
         repo: RepositoryData,
         wrappers: List<PluginWrapper>,
         providers: JSONArray,
-    ) {
+    ): Int {
         val rid = repoId(repo.url)
         val manifestInternals = wrappers.map { it.plugin.internalName }.toSet()
         val manifestNames = mutableSetOf<String>()
@@ -3719,15 +3727,15 @@ class ZaynEngine(
             manifestNames.map { "$rid|$it" } + manifestInternals.map { "$rid|@$it" },
         )
         val oldRows = snapshotRowsFor(repo)
-        if (oldRows.isEmpty()) return
+        if (oldRows.isEmpty()) return 0
         // Empty-manifest guard: an upstream accident returning []
         // must not wipe every installed provider.
-        if (wrappers.isEmpty()) return
+        if (wrappers.isEmpty()) return 0
         val removedInternals = oldRows
             .map { it.str("internalName", "") }
             .filter { it.isNotBlank() && it !in manifestInternals }
             .toSet()
-        if (removedInternals.isEmpty()) return
+        if (removedInternals.isEmpty()) return 0
         val purgeNames = mutableSetOf<String>()
         for (row in oldRows) {
             if (row.str("internalName", "") !in removedInternals) continue
@@ -3763,6 +3771,48 @@ class ZaynEngine(
         EngineLogger.log(
             "repo",
             "reconcile removed providers repo=$rid removed=${removedInternals.joinToString(",")} purgedRows=${purgeNames.size}",
+        )
+        return removedInternals.size
+    }
+
+    /**
+     * (v2.9.4) Repo refresh sweep: force-fetch every repo
+     * manifest, reconcile removed providers instantly
+     * (ON rows/order/saved/.cs3 purged, tombstoned),
+     * overwrite snapshots. ON/order of remaining providers
+     * untouched. Honest aggregate for the Refresh button
+     * and auto refresh on app/Providers open.
+     */
+    private suspend fun repoRefreshAll(): JSONObject {
+        val hidden = store.hiddenRepoIds()
+        var reposOk = 0
+        var reposFailed = 0
+        var removed = 0
+        for (repo in RepositoryManager.getRepositories()) {
+            val id = repoId(repo.url)
+            if (id in hidden) continue
+            try {
+                val r = repoProviders(id, force = true)
+                if (r.optBoolean("ok", false)) {
+                    reposOk++
+                    removed += r.optJSONObject("data")
+                        ?.optInt("removedCount", 0) ?: 0
+                } else reposFailed++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reposFailed++
+            }
+        }
+        EngineLogger.log(
+            "repo",
+            "repoRefresh ok=$reposOk failed=$reposFailed removed=$removed",
+        )
+        return ok(
+            JSONObject()
+                .put("reposOk", reposOk)
+                .put("reposFailed", reposFailed)
+                .put("removed", removed),
         )
     }
 
@@ -7170,6 +7220,45 @@ class ZaynEngine(
      * ON. Single-flight; the periodic loop keeps a long-open app
      * checking at throttle expiry. Silent: no toast, ever.
      */
+    @Volatile private var lastRepoAutoRefreshAt = 0L
+    private val repoAutoRefreshActive =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * (v2.9.4) Auto repo refresh on app open/resume:
+     * force-manifest reconcile (removed providers vanish,
+     * added appear) at most every 30 min, after a short
+     * delay and only while idle — never races the first
+     * feed/playback. Plugin downloads stay with the
+     * plugAutoUpd sweep. Silent; Home/Providers repaint
+     * via the pluginsUpdated event.
+     */
+    fun scheduleAutoRepoRefresh(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastRepoAutoRefreshAt < 30 * 60_000L) return
+        if (!repoAutoRefreshActive.compareAndSet(false, true)) return
+        bridgeScope.launch {
+            try {
+                delay(8_000L)
+                while (TitleEnricher.playbackActive ||
+                    TitleEnricher.isForegroundBusy() ||
+                    TitleEnricher.isForegroundFeedActive()
+                ) delay(5_000L)
+                if (!cloudSignedIn() || cloudBannedRecord() != null) return@launch
+                lastRepoAutoRefreshAt = System.currentTimeMillis()
+                EngineLogger.log("repo", "auto repo refresh ($reason)")
+                repoRefreshAll()
+                onEvent("pluginsUpdated", JSONObject().put("repoRefresh", true))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                EngineLogger.log("repo", "auto repo refresh threw ${e.javaClass.simpleName}")
+            } finally {
+                repoAutoRefreshActive.set(false)
+            }
+        }
+    }
+
     fun scheduleAutoPluginUpdate(reason: String, force: Boolean = false) {
         if (force) pluginAutoForce.set(true)
         synchronized(pluginUpdateLock) {
@@ -7308,6 +7397,7 @@ class ZaynEngine(
         val dead = JSONArray()
         val failed = JSONArray()
         val deferredList = JSONArray()
+        var removedTotal = 0
         fun result(upToDate: Boolean, extra: JSONObject.() -> Unit = {}): JSONObject =
             ok(
                 JSONObject()
@@ -7315,6 +7405,7 @@ class ZaynEngine(
                     .put("dead", dead)
                     .put("failed", failed)
                     .put("deferred", deferredList)
+                    .put("removed", removedTotal)
                     .put("upToDate", upToDate)
                     .apply(extra),
             )
@@ -7363,6 +7454,13 @@ class ZaynEngine(
             val wrappers = when (val r = RepositoryManager.getRepoPluginsResult(repo, true)) {
                 is RepoPluginsResult.Ok -> {
                     clearEnsureFailuresForRepo(id)
+                    try {
+                        removedTotal += reconcileRemovedProviders(
+                            repo, r.wrappers, providerEntries(repo, r.wrappers),
+                        )
+                    } catch (e: Exception) {
+                        EngineLogger.log("repo", "update sweep reconcile threw")
+                    }
                     r.wrappers
                 }
                 is RepoPluginsResult.Err -> {
