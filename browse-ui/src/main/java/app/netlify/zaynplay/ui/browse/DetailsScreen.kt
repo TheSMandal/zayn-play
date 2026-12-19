@@ -1501,7 +1501,12 @@ fun DetailsScreen(
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = BrowseStrings.dlChoose(bnDl),
+                            text = if (sheet.titleLabel.isNotBlank()) {
+                                sheet.titleLabel + " • " +
+                                    BrowseStrings.dlChoose(bnDl)
+                            } else {
+                                BrowseStrings.dlChoose(bnDl)
+                            },
                             color = pal.ink2, fontSize = 13.sp,
                             modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
                         )
@@ -1528,7 +1533,7 @@ fun DetailsScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(99.dp))
                                     .background(gradSelectedBrush(pal))
-                                    .clickable { viewModel.openMovieDownloadSheet() }
+                                    .clickable { viewModel.retryDownloadSheet() }
                                     .padding(horizontal = 20.dp, vertical = 13.dp),
                             )
                             Text(
