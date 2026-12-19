@@ -1616,6 +1616,21 @@ function detailSettings(settings) {
 // newer than the snapshot. Once the app applies + syncs, the
 // snapshot itself carries the state and the overlay stops applying
 // that command, so a later manual change by the user wins honestly.
+// Honest display name for a repo the user has not synced yet:
+// the path segment that names the repo (parent of repo.json),
+// never an invented provider/repo title. The real name replaces
+// it as soon as the user's app syncs.
+function repoDisplayName(url) {
+  const clean = String(url || "").trim().replace(/\/+$/, "");
+  const parts = clean.split("/").filter(Boolean);
+  let seg = parts.length ? parts[parts.length - 1] : "";
+  if (/\.json$/i.test(seg) && parts.length > 1) seg = parts[parts.length - 2];
+  seg = seg.replace(/\.json$/i, "").trim();
+  if (seg && !seg.includes(".")) return seg.slice(0, 200);
+  try { return new URL(clean).hostname || clean.slice(0, 200); }
+  catch { return (seg || clean).slice(0, 200); }
+}
+
 export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec, repoIdByUrl = {}) {
   const root = detailObj(snap);
   const profilesDoc = detailObj(root.profiles);
@@ -1682,22 +1697,30 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
       if (!url) continue;
       if (!Array.isArray(root.repos)) root.repos = [];
       if (!root.repos.some((r) => normUrl(detailObj(r).url) === normUrl(url))) {
-        let name = url;
-        try { name = new URL(url).hostname || url; } catch { /* shortcode */ }
-        root.repos.push({ name, url, description: "" });
+        root.repos.push({ name: repoDisplayName(url), url, description: "" });
       }
     } else if (type === "delete_repo") {
       const url = detailStr(cmd.url, 500).trim();
       if (!url) continue;
-      const rid = repoIdByUrl[url] || "";
+      // The provider keys were hashed from the snapshot's exact repo
+      // URL; a command URL differing only by trailing slash/case
+      // hashes differently, so resolve through the matched repo.
+      const matched = detailArr(root.repos)
+        .map((r) => detailObj(r))
+        .find((r) => normUrl(r.url) === normUrl(url));
+      const rid = (matched && repoIdByUrl[detailStr(matched.url, 500)]) ||
+        repoIdByUrl[url] || "";
       if (Array.isArray(root.repos)) {
         root.repos = root.repos.filter((r) => normUrl(detailObj(r).url) !== normUrl(url));
       }
       const holders = [root, ...bundles.map((b) => b.bundle)];
       for (const holder of holders) {
-        const [provOn] = provMaps(holder);
+        const [provOn, provOnAt] = provMaps(holder);
         for (const key of Object.keys(provOn)) {
           if (rid && key.startsWith(`${rid}|`)) delete provOn[key];
+        }
+        for (const key of Object.keys(provOnAt)) {
+          if (rid && key.startsWith(`${rid}|`)) delete provOnAt[key];
         }
       }
     } else if (type === "set_setting" && cmd.key === "providersLocked" &&
@@ -1720,7 +1743,7 @@ async function handleAdminUserDetail(request, env) {
   const email = (new URL(request.url).searchParams.get("email") || "").trim().toLowerCase();
   if (!isValidEmail(email)) return errorResponse(400, "invalid_email", "A valid email address is required.");
   const row = await env.DB.prepare(
-    `SELECT u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
+    `SELECT u.id, u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
             u.banned, u.photo_key, b.snapshot, b.updated_at AS last_sync,
             (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login
      FROM users u LEFT JOIN backups b ON b.user_id = u.id WHERE u.email = ?`,
@@ -1745,11 +1768,19 @@ async function handleAdminUserDetail(request, env) {
   try {
     await ensureAdminControlTable(env);
     const ctl = await env.DB.prepare(
-      "SELECT payload, applied_version FROM admin_control WHERE user_id = ?",
-    ).bind(row.id).first();
+      "SELECT payload, applied_version FROM admin_control " +
+      "WHERE user_id = (SELECT id FROM users WHERE email = ?)",
+    ).bind(email).first();
     if (ctl) {
       const commands = parseControlPayload(ctl.payload);
       const urls = [];
+      // Snapshot repo URLs too: a delete command whose URL differs
+      // only by trailing slash/case must still resolve the repo id
+      // the snapshot's provider keys were hashed from.
+      for (const r of detailArr(snap.repos)) {
+        const u = detailStr(detailObj(r).url, 500);
+        if (u) urls.push({ url: u });
+      }
       for (const c of commands) {
         if (c && typeof c.url === "string") urls.push({ url: c.url });
         if (c && typeof c.repo_url === "string") urls.push({ url: c.repo_url });
@@ -1764,7 +1795,12 @@ async function handleAdminUserDetail(request, env) {
         snapshotSec, cmdRepoIds,
       );
     }
-  } catch { /* detail must never fail because of the overlay */ }
+  } catch (err) {
+    // Detail must never fail because of the overlay, but never
+    // swallow silently either: a missing u.id once disabled the
+    // whole overlay with no trace (v2.8.2 fix).
+    console.error("admin detail overlay failed:", err && err.message);
+  }
   const settings = detailObj(snap.settings);
   const repoNames = await detailRepoNameMap(snap.repos);
   const repoIdsByUrl = await detailRepoIdsByUrlAsync(snap.repos);
