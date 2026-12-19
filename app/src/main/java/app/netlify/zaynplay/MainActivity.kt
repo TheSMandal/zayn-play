@@ -3716,9 +3716,23 @@ class MainActivity : AppCompatActivity() {
         content.scaleX = 0.96f
         content.scaleY = 0.96f
         content.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start()
-        // Install keeps the dialog open during download.
+        // (Downloads flow) Update now downloads in-app with real
+        // progress and saves the verified APK to Download/Zayn
+        // Play; the button then becomes Open Downloads and the
+        // user taps the APK there to install (Files/Downloads
+        // owns the prompt — this app never installs packages).
+        var updateDownloadedToDownloads = false
         installButton.setOnClickListener {
             if (updatePopupDownloading) return@setOnClickListener
+            if (updateDownloadedToDownloads) {
+                engineScope.launch {
+                    runCatching {
+                        zaynEngine.call("appUpdateOpenDownloads", JSONObject(), null)
+                    }
+                }
+                dialog.dismiss()
+                return@setOnClickListener
+            }
             val rec = record
             if (rec == null || rec.str("url", "").isBlank()) {
                 dialog.dismiss()
@@ -3739,32 +3753,44 @@ class MainActivity : AppCompatActivity() {
                         "appUpdateDownload",
                         JSONObject()
                             .put("url", rec.str("url", ""))
-                            .put("autoInstall", true)
+                            .put("autoInstall", false)
                             .put("size", rec.optLong("size", -1))
                             .put("sha256", rec.str("sha256", ""))
                             .put("apkSha256", rec.str("apkSha256", ""))
-                            .put("versionCode", rec.optLong("versionCode", -1)),
+                            .put("versionCode", rec.optLong("versionCode", -1))
+                            .put("assetName", rec.str("assetName", "")),
                         null,
                     )
                 }.getOrNull()
                 val data = reply?.optJSONObject("data")
                 runOnUiThread {
                     updatePopupDownloading = false
-                    if (data?.optBoolean("started", false) == true) {
-                        // Installer screen already opened automatically.
-                        dialog.dismiss()
+                    if (data?.optBoolean("started", false) == true &&
+                        data.optBoolean("savedToDownloads", false)
+                    ) {
+                        updateDownloadedToDownloads = true
+                        progressBar.isIndeterminate = false
+                        progressBar.progress = 100
+                        progressText.visibility = View.VISIBLE
+                        val fileName = data.str("fileName", rec.str("assetName", ""))
+                        progressText.text = if (isBn) {
+                            "ডাউনলোড হয়ে গেছে — Download/Zayn Play ফোল্ডারে $fileName সেভ হয়েছে। Open Downloads চাপুন, তারপর APK-তে ট্যাপ করে ইনস্টল করুন।"
+                        } else {
+                            "Downloaded — $fileName saved in Download/Zayn Play. Tap Open Downloads, then tap the APK to install."
+                        }
+                        installButton.text = "Open Downloads"
+                        laterButton.text = if (isBn) "বন্ধ করুন" else "Close"
+                        dialog.setCancelable(true)
+                        setButtonsEnabled(true)
                     } else {
                         val err = data?.str("error", "download_failed") ?: "download_failed"
                         progressBar.visibility = View.GONE
                         progressText.visibility = View.GONE
                         errorText.visibility = View.VISIBLE
                         errorText.text = when {
-                            err == "install_permission" ->
-                                if (isBn) "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার ইনস্টল করুন চাপুন।"
-                                else "Allow install permission — Settings opened; allow it, then tap Install again."
-                            data?.optBoolean("downloaded", false) == true ->
-                                if (isBn) "ডাউনলোড হয়েছে — ইনস্টল শুরু হয়নি, আবার ইনস্টল করুন চাপুন।"
-                                else "Downloaded — install did not start, tap Install again."
+                            err == "downloads_unavailable" ->
+                                if (isBn) "ডাউনলোড হয়েছে কিন্তু Download ফোল্ডারে সেভ হয়নি — আবার চেষ্টা করুন।"
+                                else "Downloaded but could not save to the Download folder — please try again."
                             err.startsWith("verification_failed:") ->
                                 if (isBn) "আপডেট যাচাই হয়নি — আবার চেষ্টা করুন।"
                                 else "Update verification failed — please try again."
