@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.netlify.zaynplay.ui.home.CncTitleResolver
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.FeedCacheCodec
+import app.netlify.zaynplay.ui.home.FeedLaunchOrder
 import app.netlify.zaynplay.ui.home.FeedSectionGate
 import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.HomeFilter
@@ -1175,7 +1176,15 @@ class BrowseViewModel(
         } else {
             coroutineScope {
                 val sem = FeedSectionGate.semaphore // (v2.4.7) one global section budget, Home + Browse
-                val jobs = (0 until sectionCount).map { i ->
+                // (v2.9.1 speed) Hero/first rails launch first
+                // (Home twin, FeedLaunchOrder); merge/display
+                // stays canonical index order via byIndex and
+                // the sequential path above is untouched.
+                val jobs = FeedLaunchOrder.launchOrder(
+                    FeedLaunchOrder.namesByIndex(listData),
+                    0,
+                    sectionCount,
+                ).map { i ->
                     async {
                         sem.withPermit {
                             try {
@@ -2320,13 +2329,38 @@ class BrowseViewModel(
         return rankSearchResults(results, state.query, { it.title }, searchProviderOrderOf())
     }
 
+    /** (v2.9.1 speed) Foreground search token wrapper: bottom
+     * Search, provider Search and the global filter scan hold
+     * a TitleEnricher search token for their whole run, so
+     * title probes / prefetch / plugin-auto park instead of
+     * competing with the fan-out. The finally clears only
+     * this run's token — end, cancel (blank query, profile
+     * switch, onCleared) and supersede (a newer query's job
+     * replacing this one) all clear owner-safely, and a stale
+     * run finishing after its replacement began can never
+     * lift the replacement's gate. */
+    private suspend fun withSearchForeground(
+        block: suspend () -> Unit,
+    ) {
+        val token = TitleEnricher.beginForegroundSearch()
+        try {
+            block()
+        } finally {
+            TitleEnricher.endForegroundSearch(token)
+        }
+    }
+
     private fun runSearch(query: String, providerScope: Boolean) {
         // (v2.1.24 P2-20) No self-cancel any more: the debounce job already
         // fired, and the real work gets its own field.
         if (providerScope) {
-            psearchJob = viewModelScope.launch(Dispatchers.IO) { runSearchInner(query, true) }
+            psearchJob = viewModelScope.launch(Dispatchers.IO) {
+                withSearchForeground { runSearchInner(query, true) }
+            }
         } else {
-            searchJob = viewModelScope.launch(Dispatchers.IO) { runSearchInner(query, false) }
+            searchJob = viewModelScope.launch(Dispatchers.IO) {
+                withSearchForeground { runSearchInner(query, false) }
+            }
         }
     }
 
@@ -2875,7 +2909,9 @@ class BrowseViewModel(
 
     private fun runGlobalFilterSearch(query: String, filter: HomeFilter) {
         searchFilterJob = viewModelScope.launch(Dispatchers.IO) {
-            runGlobalFilterSearchInner(query, filter)
+            withSearchForeground {
+                runGlobalFilterSearchInner(query, filter)
+            }
         }
     }
 
