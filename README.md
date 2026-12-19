@@ -105,12 +105,24 @@ official website, and check the hash matches the release notes.
 
 ## What's new in v2.8.8
 
-- Faster, smoother loading everywhere: Home posters and titles,
-  provider switching, Details, search and downloads start sooner.
-- Providers and repository loading are more reliable, and
-  provider updates now apply quietly in the background.
-- Smaller, lighter app with the same design and features.
-- Stability and bug fixes.
+- Much faster, instant loading everywhere: Home content,
+  posters and titles, provider switching, Details, server
+  search and the Download options all appear sooner.
+- Posters and titles now load together reliably on every
+  provider, including multi-provider packs and their
+  sub-providers, without waiting or scrolling away.
+- Providers and sub-providers update automatically in the
+  background when you are not watching, so fixes arrive
+  without manual updates; your ON/OFF choices are kept.
+- Adding a repository by shortcode or link is faster and
+  more reliable, with clearer messages if something is wrong.
+- MovieLinkBD loading verified and improved.
+- Theme: Dark and Light modes polished; the app can follow
+  your phone's automatic Dark/Light setting.
+- Downloads are more reliable: interrupted downloads resume
+  safely, and sign-in with email code is more dependable.
+- Smaller, lighter app with the same design and features,
+  plus stability and bug fixes throughout.
 
 ## What's new in v2.8.7
 
