@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+// Static checks for the Home title-fix TEST round. Source-level
+// assertions only; phone proof is separate.
+const fs = require('fs');
+const path = require('path');
+const root = path.join(__dirname, '..');
+const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+const te = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/TitleEnrichment.kt');
+const hvm = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/HomeViewModel.kt');
+const hs = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/HomeScreen.kt');
+const bvm = read('browse-ui/src/main/java/app/netlify/zaynplay/ui/browse/BrowseViewModel.kt');
+let pass = 0, fail = 0;
+const check = (name, ok) => { if (ok) pass++; else { fail++; console.log('FAIL', name); } };
+
+check('no 96 enqueue cap', !te.includes('needsHeal.size >= 96'));
+check('drain chunk = concurrency (no 24 barrier)', te.includes('DRAIN_CHUNK = CONCURRENCY'));
+check('visible feed lane semaphore 2', te.includes('feedTitleSemaphore = Semaphore(2)'));
+check('priority bypasses feed park only', te.includes('val feedPark = isForegroundFeedActive() && !isPriority'));
+check('details/play park all probes', te.includes('remaining <= 0L && !playbackActive && !feedPark'));
+check('park before shared permit', te.indexOf('val feedPark') < te.indexOf('sharedSemaphore.withPermit'));
+check('candidate order authoritative reprioritise', te.includes('Candidate order is authoritative'));
+check('blank-title partition in shared enqueue', te.includes('Blank titles (visible skeletons) before poster-only'));
+check('canonical apiName|url key', te.includes('item.apiName.ifBlank { item.providerName }}|${item.url}'));
+check('partial heal retries still-blank field', te.includes('Partial heal painted; retry only the still-blank'));
+check('priority attempt timeout 25s', te.includes('if (isPriority) 25_000L'));
+check('retry jobs tracked/cancelled', te.includes('retryJobs.forEach { it.cancel() }'));
+check('priority keys bounded', te.includes('priorityKeys.size > 512'));
+check('home visible tier priority', hvm.includes('priorityCount = visible.count { it.title.isBlank() }'));
+check('viewport prioritise function', hvm.includes('fun prioritizeVisibleTitles'));
+check('rail reports visible indices', hs.includes('visibleItemsInfo.map { it.index }') && hs.includes('prioritizeVisibleTitles(visibleBlank)'));
+check('refreshing clears on partial paint', hvm.includes('refreshing = if (partial && (dynamic.isNotEmpty()'));
+check('refreshing clears on provider switch', hvm.includes('refreshing = false,\n                showPicker = false'));
+check('browse retry has no feed token', !bvm.includes('Enrichment parks during retry feed work'));
+check('browse priority first 24', bvm.includes('priorityCount = 24'));
+check('library poster-blank rows enrich', bvm.includes('it.title.isBlank() || it.poster.isBlank()'));
+check('details retry clears attempts', bvm.includes('fun retryDetails()') && bvm.includes('titleEnricher.clearAttempts()'));
+const pm = read('app/src/main/java/com/lagradost/cloudstream3/plugins/PluginManager.kt');
+const repo = read('app/src/main/java/app/netlify/zaynplay/engine/APIRepository.kt');
+const ze = read('app/src/main/java/app/netlify/zaynplay/engine/ZaynEngine.kt');
+check('movielinkbd activity context allowlist', pm.includes('"MLSBDProvider", "MovieLinkBDProvider"'));
+check('own-solver cap scoped by name', repo.includes('OWN_SOLVER_NAMES = setOf("MovieLinkBD", "MLSBD")'));
+check('other providers keep 30/35 caps', repo.includes('LOAD_CAP_MS = 35_000L') && repo.includes('MAIN_PAGE_CAP_MS = 30_000L'));
+check('dispatch caps scoped', ze.includes('OWN_SOLVER_NAMES) 165_000 else 45_000'));
+check('preload excludes own-solver', hvm.includes('.filter { it.name !in ownSolverNames }'));
+check('serial verify warm-up section', hvm.includes('Serial verify warm-up') || hvm.includes('one section first, alone'));
+check('switch keeps own-solver feed', hvm.includes('?.name !in ownSolverNames'));
+const settings = read('account-ui/src/main/java/app/netlify/zaynplay/ui/account/SettingsScreens.kt');
+const themePrefs = read('app/src/main/java/app/netlify/zaynplay/ThemePrefs.kt');
+check('theme toggle only dark/light', settings.includes('vm.setSetting("theme", if (dark) "light" else "dark")'));
+check('no system theme touch choice', !settings.includes('"system" -> "dark"'));
+check('unset/system theme follows phone', themePrefs.includes('MODE_NIGHT_FOLLOW_SYSTEM'));
+console.log(`home-title checks: ${pass} PASS / ${fail} FAIL`);
+process.exit(fail ? 1 : 0);
