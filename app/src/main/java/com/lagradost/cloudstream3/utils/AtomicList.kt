@@ -37,11 +37,13 @@ open class AtomicList<T>(
     override fun indexOf(element: T): Int = withLock { delegate.indexOf(element) }
     override fun lastIndexOf(element: T): Int = withLock { delegate.lastIndexOf(element) }
 
-    // Iterators intentionally NOT synchronized, callers must use withLock { } for safe iteration.
-    override fun iterator(): Iterator<T> = delegate.iterator()
-    override fun listIterator(): ListIterator<T> = delegate.listIterator()
-    override fun listIterator(index: Int): ListIterator<T> = delegate.listIterator(index)
-    override fun subList(fromIndex: Int, toIndex: Int): List<T> = delegate.subList(fromIndex, toIndex)
+    // (engineering audit) Snapshot iterators: concurrent plugin
+    // load/unload mutates the mutable delegate while feed/search/play
+    // iterate; a live iterator could throw or skip entries.
+    override fun iterator(): Iterator<T> = withLock { delegate.toList().iterator() }
+    override fun listIterator(): ListIterator<T> = withLock { delegate.toList().listIterator() }
+    override fun listIterator(index: Int): ListIterator<T> = withLock { delegate.toList().listIterator(index) }
+    override fun subList(fromIndex: Int, toIndex: Int): List<T> = withLock { delegate.toList().subList(fromIndex, toIndex) }
 
     operator fun plus(element: T): AtomicList<T> = withLock { AtomicList(delegate + element) }
     operator fun plus(elements: Collection<T>): AtomicList<T> = withLock { AtomicList(delegate + elements) }
@@ -62,9 +64,10 @@ class AtomicMutableList<T>(
     override fun set(index: Int, element: T): T = withLock { mutableDelegate.set(index, element) }
     override fun clear() = withLock { mutableDelegate.clear() }
 
-    // Iterators intentionally NOT synchronized, callers must use withLock { } for safe iteration.
-    override fun iterator(): MutableIterator<T> = mutableDelegate.iterator()
-    override fun listIterator(): MutableListIterator<T> = mutableDelegate.listIterator()
-    override fun listIterator(index: Int): MutableListIterator<T> = mutableDelegate.listIterator(index)
-    override fun subList(fromIndex: Int, toIndex: Int): MutableList<T> = mutableDelegate.subList(fromIndex, toIndex)
+    // Snapshot iterators (see AtomicList): remove() on the returned
+    // iterator affects only the snapshot, never the live list.
+    override fun iterator(): MutableIterator<T> = withLock { mutableDelegate.toMutableList().iterator() }
+    override fun listIterator(): MutableListIterator<T> = withLock { mutableDelegate.toMutableList().listIterator() }
+    override fun listIterator(index: Int): MutableListIterator<T> = withLock { mutableDelegate.toMutableList().listIterator(index) }
+    override fun subList(fromIndex: Int, toIndex: Int): MutableList<T> = withLock { mutableDelegate.toMutableList().subList(fromIndex, toIndex) }
 }
