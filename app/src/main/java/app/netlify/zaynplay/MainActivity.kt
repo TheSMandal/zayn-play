@@ -3,7 +3,6 @@ package app.netlify.zaynplay
 import com.lagradost.cloudstream3.InternalAPI
 
 import android.view.animation.DecelerateInterpolator
-import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
@@ -11,7 +10,6 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Color
@@ -1362,11 +1360,6 @@ class MainActivity : AppCompatActivity() {
                         .show(WindowInsetsCompat.Type.statusBars())
                     applySystemBarAppearance()
                 }
-                if (!bootLoginActive && ::composeHomeView.isInitialized &&
-                    composeHomeView.visibility == View.VISIBLE
-                ) {
-                    maybeRequestNotificationPermission()
-                }
                 maybeShowUpdatePopup()
             }
             .start()
@@ -1946,9 +1939,6 @@ class MainActivity : AppCompatActivity() {
         // a possibly stale stored key on a plain Home entry.
         readSavedProvider(allowOverride = false)
         homeViewModel?.onReturnedToHome()
-        // (v2.1.29) Post-login Home entry is where the one-time
-        // notification permission ask belongs (never before login).
-        maybeRequestNotificationPermission()
         // (v2.1.28) A launch update popup that landed while Home was
         // hidden shows now, on this Home entry (once per launch).
         tryShowPendingUpdatePopup()
@@ -2474,36 +2464,6 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             }
-        }
-    }
-
-    /**
-     * (v2.1.29) POST_NOTIFICATIONS runtime request (Android 13+):
-     * once ever, after login/Home first entry — never before
-     * login, never repeated. The manifest already declares the
-     * permission; downloads/updater notifications were silently
-     * skipped without the grant. The asked flag is persisted
-     * (ThemePrefs prefs file) before requesting, so a process
-     * death mid-dialog cannot re-nag.
-     */
-    private fun maybeRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < 33) return
-        if (bootLoginActive) return
-        try {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                return
-            }
-            if (ThemePrefs.notificationPermissionAsked(this)) return
-            ThemePrefs.markNotificationPermissionAsked(this)
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2901)
-        } catch (e: Exception) {
-            EngineLogger.log(
-                "settings",
-                "notification permission request failed: " +
-                    ZaynLogRedactor.redactText(e.message),
-            )
         }
     }
 
@@ -3507,8 +3467,7 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed) return false
         if (updatePopupDialog?.isShowing == true) return false
         if (splashOverlay?.visibility == View.VISIBLE) return false
-        // Popup language follows the update notification
-        // (ZaynUpdater.notifyUpdateFound): Bengali when the app
+        // Popup language: Bengali when the app
         // language is Bengali, English otherwise — never invent a
         // translation for the other 9 languages.
         val isBn = try {
