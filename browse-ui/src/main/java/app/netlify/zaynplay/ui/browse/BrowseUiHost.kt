@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.browse
 
+import app.netlify.zaynplay.ui.home.ZaynDirection
+
 import android.widget.Toast
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedContent
@@ -35,7 +37,7 @@ import app.netlify.zaynplay.ui.home.HomeItem
  */
 object BrowseUiHost {
     fun attach(composeView: ComposeView, viewModel: BrowseViewModel) {
-        composeView.setContent { BrowseScreen(viewModel) }
+        composeView.setContent { ZaynDirection { BrowseScreen(viewModel) } }
     }
 }
 
