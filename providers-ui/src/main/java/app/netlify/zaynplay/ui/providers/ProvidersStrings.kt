@@ -114,8 +114,10 @@ object ProvidersStrings {
         "Plugins update on their own when a repo is opened",
         bn,
     )
-    fun update(bn: Boolean) = tr("রিফ্রেশ", "Refresh", bn)
-    fun updating(bn: Boolean) = tr("রিফ্রেশ হচ্ছে…", "Refreshing…", bn)
+    fun refresh(bn: Boolean) = tr("রিফ্রেশ", "Refresh", bn)
+    fun refreshing(bn: Boolean) = tr("রিফ্রেশ হচ্ছে…", "Refreshing…", bn)
+    fun update(bn: Boolean) = tr("আপডেট", "Update", bn)
+    fun updating(bn: Boolean) = tr("আপডেট হচ্ছে…", "Updating…", bn)
     fun repoRefreshDone(bn: Boolean, updated: Int, removed: Int, failed: Int): String {
         val parts = mutableListOf<String>()
         if (bn) {
