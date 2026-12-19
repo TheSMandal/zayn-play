@@ -1,8 +1,5 @@
 package app.netlify.zaynplay.engine
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -11,7 +8,6 @@ import android.content.pm.SigningInfo
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import com.lagradost.cloudstream3.app
 import java.io.File
@@ -62,10 +58,9 @@ import org.json.JSONObject
  * - Truncated downloads are rejected (B11): written bytes must equal
  *   Content-Length when known, and the file size must equal the
  *   asset size.
- * - When an update is found, a real system notification is posted
- *   once per version (F7 remainder), reusing the NotificationCompat
- *   pattern from ZaynDownloads; POST_NOTIFICATIONS is already
- *   declared in the manifest and posting is best-effort.
+ * - (v2.8.2) No system notifications: update found / download
+ *   progress / downloaded are shown in-app only (popup, banner,
+ *   Update screen). POST_NOTIFICATIONS is not declared.
  *
  * Rules kept from before:
  * - NO debug short-circuit: this build IS a release APK from CI, and
@@ -122,11 +117,6 @@ class ZaynUpdater(
         // match the longer name.
         private val SUPPORTED_ABI_TOKENS =
             listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
-        private const val UPDATE_CHANNEL_ID = "app.netlify.zaynplay.updates"
-        private const val UPDATE_NOTIF_ID = 3200
-        // (v2.1.28) Download-progress notification id — separate from
-        // the update-found one so progress never replaces it.
-        private const val DOWNLOAD_NOTIF_ID = 3201
         private const val MAX_ZIP_ENTRIES = 50
         private const val MAX_EXTRACTED_BYTES = 250L * 1024 * 1024
 
@@ -587,190 +577,14 @@ class ZaynUpdater(
             if (apkSha256 != null) out.put("apkSha256", apkSha256)
             out.put("isZip", isZip)
             out.put("assetName", asset.str("name", ""))
-            notifyUpdateFound(remoteName)
         }
         return out
     }
 
-    /** (v1.0.20 F7 remainder) Post a real system notification the first
-     * time a version is found; once per version, best-effort (no
-     * permission = silently skipped, never a crash).
-     * (v2.1.27 Fix 6) The "Update notifications" toggle (Settings →
-     * Backup & Restore) gates this: off means no unsolicited update
-     * alerts — no system notification here, and no launch auto popup
-     * (MainActivity.maybeShowUpdatePopup reads the same setting). A
-     * manual check (Settings → Update) still shows everything
-     * in-app, and the Home banner still shows. */
-    private fun notifyUpdateFound(version: String) {
-        if (!updateNotificationsEnabled()) return
-        try {
-            val prefs = context.getSharedPreferences("zayn_updater", Context.MODE_PRIVATE)
-            if (prefs.getString("notified_version", "") == version) return
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    UPDATE_CHANNEL_ID,
-                    "Zayn Play updates",
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ).apply { description = "New Zayn Play versions" }
-                manager.createNotificationChannel(channel)
-            }
-            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-            val pending = launch?.let {
-                PendingIntent.getActivity(
-                    context, 0, it,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
-            // (v1.0.27 item 2, M6) Notification in the selected app language:
-            // appLang is stored via settingsSet (native)
-            // as the language NAME ("English"/"Bengali"/...) in the
-            // DataStore settings wrapper "zayn/settings/appLang". Bengali
-            // is the only non-English translation that exists in the app
-            // for this text, so every other language falls back to English
-            // (the app's own forward-fallback rule) -- never invent one.
-            val appLangName = try {
-                ZaynPrefsStore.get(context).getWrapper("zayn/settings/appLang")
-                    ?.let { JSONObject(it).str("v", "English") } ?: "English"
-            } catch (e: Exception) { "English" }
-            val isBn = appLangName == "Bengali"
-            val builder = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
-                .setContentTitle(if (isBn) "Zayn Play v$version এসেছে" else "Zayn Play v$version is here")
-                .setContentText(if (isBn) "নতুন ভার্সন ডাউনলোড করতে অ্যাপটি খুলুন" else "Open the app to download the new version")
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setAutoCancel(true)
-            if (pending != null) builder.setContentIntent(pending)
-            manager.notify(UPDATE_NOTIF_ID, builder.build())
-            prefs.edit().putString("notified_version", version).apply()
-        } catch (e: Exception) {
-            // Notifications are best-effort (e.g. POST_NOTIFICATIONS denied).
-        }
-    }
-
-    /** (v2.1.27 Fix 6) Read the `updNotify` setting the way the
-     *  appLang read below does: the DataStore settings wrapper
-     *  "zayn/settings/updNotify", JSON `{"v": <bool>}`. Missing or
-     *  unreadable = ON (the EngineStore default): a broken read must
-     *  never silence update alerts. */
-    private fun updateNotificationsEnabled(): Boolean {
-        return try {
-            ZaynPrefsStore.get(context).getWrapper("zayn/settings/updNotify")
-                ?.let { JSONObject(it).optBoolean("v", true) } ?: true
-        } catch (e: Exception) {
-            true
-        }
-    }
-
-    /** (v2.1.28) Bengali-or-English for updater notifications — the
-     *  same rule as notifyUpdateFound (Bengali is the only translated
-     *  text that exists; every other language falls back to English). */
-    // (v2.1.29 E-55) Cached lang parse + channel creation.
-    @Volatile private var langCacheRaw: String? = null
-    @Volatile private var langCacheBn: Boolean = false
-    @Volatile private var channelEnsured: Boolean = false
-
-    private fun appLangIsBn(): Boolean {
-        return try {
-            val raw = ZaynPrefsStore.get(context).getWrapper("zayn/settings/appLang")
-            if (raw == langCacheRaw) return langCacheBn
-            val bn = raw?.let { JSONObject(it).str("v", "English") } == "Bengali"
-            langCacheRaw = raw
-            langCacheBn = bn
-            bn
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    private fun updateNotificationManager(): NotificationManager {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (!channelEnsured && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            channelEnsured = true
-            val channel = NotificationChannel(
-                UPDATE_CHANNEL_ID,
-                "Zayn Play updates",
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = "New Zayn Play versions" }
-            manager.createNotificationChannel(channel)
-        }
-        return manager
-    }
-
-    /**
-     * (v2.1.28) Visible download progress. The onProgress callback
-     * already fired every 500 ms, but its only consumer was the
-     * engine event "updateDownloadProgress", which MainActivity
-     * routes solely to the player ViewModel — no UI ever showed it,
-     * so the owner could not tell the update was downloading. This
-     * ongoing notification carries the real percentage + MB on the
-     * same channel/pattern as notifyUpdateFound; the Update screen
-     * shows a progress bar while `downloading` is true. Best-effort:
-     * no POST_NOTIFICATIONS grant = silently skipped, never a crash,
-     * and the download itself is unaffected.
-     */
-    private fun notifyDownloadProgress(written: Long, total: Long) {
-        try {
-            val isBn = appLangIsBn()
-            val pct = if (total > 0) ((written * 100) / total).toInt().coerceIn(0, 100) else -1
-            fun mb(bytes: Long) = String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
-            val builder = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
-                .setContentTitle(if (isBn) "আপডেট ডাউনলোড হচ্ছে" else "Downloading update")
-                .setContentText(
-                    if (pct >= 0) "$pct% • ${mb(written)} / ${mb(total)}"
-                    else mb(written),
-                )
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-            if (pct >= 0) builder.setProgress(100, pct, false)
-            else builder.setProgress(0, 0, true)
-            updateNotificationManager().notify(DOWNLOAD_NOTIF_ID, builder.build())
-        } catch (e: Exception) {
-            // Progress notification is best-effort.
-        }
-    }
-
-    /** (v2.1.28) Download finished + verified, waiting for the user
-     *  to tap Install in the app (autoInstall=false): replace the
-     *  progress notification with a tappable "downloaded" one so the
-     *  install step is discoverable even outside the Update screen. */
-    private fun notifyDownloadDone() {
-        try {
-            val isBn = appLangIsBn()
-            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-            val pending = launch?.let {
-                PendingIntent.getActivity(
-                    context, 1, it,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
-            val builder = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
-                .setContentTitle(if (isBn) "আপডেট ডাউনলোড হয়েছে" else "Update downloaded")
-                .setContentText(
-                    if (isBn) "ইনস্টল করতে Zayn Play খুলুন — Settings → Update → এখন ইনস্টল করুন"
-                    else "Open Zayn Play to install — Settings → Update → Install now",
-                )
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setAutoCancel(true)
-            if (pending != null) builder.setContentIntent(pending)
-            updateNotificationManager().notify(DOWNLOAD_NOTIF_ID, builder.build())
-        } catch (e: Exception) {
-            // Best-effort, like notifyUpdateFound.
-        }
-    }
-
-    /** (v2.1.28) Clear the progress notification on failure/cancel/
-     *  installer-fire so a stale "downloading" bar never sticks. */
-    private fun cancelDownloadNotification() {
-        try {
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.cancel(DOWNLOAD_NOTIF_ID)
-        } catch (e: Exception) {
-            // Best-effort.
-        }
-    }
+    // (v2.8.2) Update notifications removed: progress and the
+    // downloaded state are shown in-app only (Update screen +
+    // popup/banner); the updNotify setting still gates the
+    // in-app popup in MainActivity.
 
     /**
      * (v1.0.2) Android 8+ needs the per-app unknown-sources grant before
@@ -965,14 +779,11 @@ class ZaynUpdater(
                 // (v2.1.29 E-22) Reuse honours autoInstall + notification
                 // exactly like a fresh download.
                 if (!autoInstall) {
-                    notifyDownloadDone()
                     return JSONObject().put("started", true).put("downloaded", true).put("reused", true)
                 }
-                cancelDownloadNotification()
                 return try {
                     fireInstaller(apkFile).put("downloaded", true).put("reused", true)
                 } catch (e: Exception) {
-                    notifyDownloadDone()
                     JSONObject().put("started", false).put("downloaded", true)
                         .put("reused", true).put("error", "install_failed")
                 }
@@ -993,12 +804,10 @@ class ZaynUpdater(
             downloadActive = true
             lastDownloadedBytes = 0
             lastTotalBytes = expSize
-            notifyDownloadProgress(0, expSize)
             val resp = app.get(url)
             try {
             val body = resp.body
             if (!resp.isSuccessful || body == null) {
-                cancelDownloadNotification()
                 return JSONObject().put("started", false).put("error", "download_failed")
             }
             // (v1.0.4) F3: stream in 64 KB chunks and report progress (throttled to 500 ms, like video downloads) instead of one blocking copyTo with no feedback.
@@ -1023,7 +832,6 @@ class ZaynUpdater(
                             try { onProgress(written, total) } catch (e: Exception) { }
                             // (v2.1.28) Same 500 ms cadence drives the
                             // visible progress notification.
-                            notifyDownloadProgress(written, total)
                         }
                     }
                 }
@@ -1031,27 +839,22 @@ class ZaynUpdater(
             lastDownloadedBytes = written
             lastTotalBytes = total
             try { onProgress(written, total) } catch (e: Exception) { }
-            notifyDownloadProgress(written, total)
             // (v1.0.20 P20-B11) A truncated non-empty download must fail
             // here, not later at the system installer with no message.
             if (!file.exists() || file.length() <= 0) {
                 file.delete()
-                cancelDownloadNotification()
                 return JSONObject().put("started", false).put("error", "download_empty")
             }
             if (total >= 0 && written != total) {
                 file.delete()
-                cancelDownloadNotification()
                 return JSONObject().put("started", false).put("error", "verification_failed:truncated")
             }
             if (expSize > 0 && file.length() != expSize) {
                 file.delete()
-                cancelDownloadNotification()
                 return JSONObject().put("started", false).put("error", "verification_failed:size")
             }
             if (expSha != null && sha256Hex(file) != expSha.lowercase()) {
                 file.delete()
-                cancelDownloadNotification()
                 return JSONObject().put("started", false).put("error", "verification_failed:sha256")
             }
             if (isZip) {
@@ -1059,7 +862,6 @@ class ZaynUpdater(
                 if (extractErr != null) {
                     zipFile.delete()
                     apkFile.delete()
-                    cancelDownloadNotification()
                     return JSONObject().put("started", false).put("error", extractErr)
                 }
                 zipFile.delete()
@@ -1072,7 +874,6 @@ class ZaynUpdater(
                 )
                 if (apkErr != null) {
                     apkFile.delete()
-                    cancelDownloadNotification()
                     return JSONObject().put("started", false).put("error", apkErr)
                 }
             } else {
@@ -1085,17 +886,14 @@ class ZaynUpdater(
                 )
                 if (apkErr != null) {
                     apkFile.delete()
-                    cancelDownloadNotification()
                     return JSONObject().put("started", false).put("error", apkErr)
                 }
             }
             if (!autoInstall) {
                 // (v2.1.28) Verified + waiting for the in-app Install
                 // tap: progress notification becomes "downloaded".
-                notifyDownloadDone()
                 return JSONObject().put("started", true).put("downloaded", true)
             }
-            cancelDownloadNotification()
             // (v2.1.28) A failed installer launch must not be reported
             // as a failed download (the old catch-all did exactly
             // that): the verified APK stays, the error is named, and
@@ -1104,7 +902,6 @@ class ZaynUpdater(
                 fireInstaller(apkFile)
             } catch (e: Exception) {
                 EngineLogger.log("updater", "install intent failed after download")
-                notifyDownloadDone()
                 JSONObject().put("started", false).put("downloaded", true).put("error", "install_failed")
             }
             } finally {
@@ -1118,11 +915,9 @@ class ZaynUpdater(
             // installDownloadedApk to fire later.
             file.delete()
             apkFile.delete()
-            cancelDownloadNotification()
             throw e
         } catch (e: Exception) {
             EngineLogger.log("updater", "download failed")
-            cancelDownloadNotification()
             JSONObject().put("started", false).put("error", "download_failed")
         }
     }
@@ -1173,7 +968,6 @@ class ZaynUpdater(
             val result = fireInstaller(file)
             // (v2.1.28) The system installer owns the flow now; the
             // "downloaded" notification has done its job.
-            cancelDownloadNotification()
             result
         } catch (e: Exception) {
             // (v2.1.28) Named error, never a bare started:false — the
