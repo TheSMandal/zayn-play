@@ -1,5 +1,7 @@
 @file:OptIn(InternalAPI::class)
 package app.netlify.zaynplay
+
+import app.netlify.zaynplay.ui.home.ZaynI18n
 import com.lagradost.cloudstream3.InternalAPI
 
 import android.view.animation.DecelerateInterpolator
@@ -391,8 +393,10 @@ class MainActivity : AppCompatActivity() {
     /** (v2.1.29 language-leak fix) True only when app language is
      *  Bengali — toasts must never show Bengali in English mode. */
     private fun isBengaliUi(): Boolean = try {
-        ZaynPrefsStore.get(this).getWrapper("zayn/settings/appLang")
-            ?.let { JSONObject(it).str("v", "English") } in listOf("Bengali", "বাংলা")
+        val lang = ZaynPrefsStore.get(this).getWrapper("zayn/settings/appLang")
+            ?.let { JSONObject(it).str("v", "English") } ?: "English"
+        ZaynI18n.setLanguage(lang)
+        lang in listOf("Bengali", "বাংলা")
     } catch (e: Exception) { false }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -406,6 +410,7 @@ class MainActivity : AppCompatActivity() {
         // super.onCreate so the splash + first frame already match
         // the resolved mode.
         ThemePrefs.applyStoredNightMode(this)
+        isBengaliUi() // (v2.9.6) seed ZaynI18n from stored appLang before first frame
         super.onCreate(savedInstanceState)
         // (Phase 3 native Account & Settings) Restore file picker + profile
         // photo picker for the Compose Account screens (same
@@ -422,12 +427,12 @@ class MainActivity : AppCompatActivity() {
                     readRestoreFileCapped(uri)
                 } catch (e: RestoreFileTooLarge) {
                     withContext(Dispatchers.Main) {
-                        accountViewModel?.toast("Backup file is too large")
+                        accountViewModel?.toast(ZaynI18n.t("Backup file is too large"))
                     }
                     return@launch
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
-                        accountViewModel?.toast("Could not read the backup file")
+                        accountViewModel?.toast(ZaynI18n.t("Could not read the backup file"))
                     }
                     return@launch
                 }
@@ -455,7 +460,7 @@ class MainActivity : AppCompatActivity() {
                     if (dataUrl == null) {
                         accountViewModel?.awaitingSignupPhoto = false
                         accountViewModel?.awaitingSubProfilePhoto = false
-                        accountViewModel?.toast("Could not read that photo")
+                        accountViewModel?.toast(ZaynI18n.t("Could not read that photo"))
                         return@withContext
                     }
                     // (v2.1.36) Sub-profile edit photo: stage it for
@@ -1250,7 +1255,7 @@ class MainActivity : AppCompatActivity() {
                         onBackPressedDispatcher.onBackPressed()
                     } else {
                         lastAccountBackPress = now
-                        Toast.makeText(this@MainActivity, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, ZaynI18n.t("Press Back again to exit", "বের হতে আবার Back চাপুন"), Toast.LENGTH_SHORT).show()
                     }
                     return
                 }
@@ -1280,7 +1285,7 @@ class MainActivity : AppCompatActivity() {
                         onBackPressedDispatcher.onBackPressed()
                     } else {
                         lastComposeBackPress = now
-                        Toast.makeText(this@MainActivity, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, ZaynI18n.t("Press Back again to exit", "বের হতে আবার Back চাপুন"), Toast.LENGTH_SHORT).show()
                     }
                     return
                 }
@@ -1293,7 +1298,7 @@ class MainActivity : AppCompatActivity() {
                     onBackPressedDispatcher.onBackPressed()
                 } else {
                     lastComposeBackPress = now
-                    Toast.makeText(this@MainActivity, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, ZaynI18n.t("Press Back again to exit", "বের হতে আবার Back চাপুন"), Toast.LENGTH_SHORT).show()
                 }
             }
         })
@@ -2103,7 +2108,7 @@ class MainActivity : AppCompatActivity() {
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
                                 this@MainActivity,
-                                if (isBengaliUi()) "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে…" else "Opening in ${engineStore.getSettingString("extApp", "VLC")}…",
+                                ZaynI18n.t("Opening in \$arg0…", "\$arg0 দিয়ে খুলছে…", "arg0" to (engineStore.getSettingString("extApp", "VLC"))),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -2119,7 +2124,7 @@ class MainActivity : AppCompatActivity() {
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
                                 this@MainActivity,
-                                if (isBengaliUi()) "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে" else "Opening in ${engineStore.getSettingString("extApp", "VLC")}",
+                                ZaynI18n.t("Opening in \$arg0", "\$arg0 দিয়ে খুলছে", "arg0" to (engineStore.getSettingString("extApp", "VLC"))),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -2209,7 +2214,7 @@ class MainActivity : AppCompatActivity() {
                             stopPlayback = true,
                             saveProgress = !wasPlayerVisible,
                         )
-                        Toast.makeText(this@MainActivity, "Could not start playback", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, ZaynI18n.t("Could not start playback"), Toast.LENGTH_SHORT).show()
                     }
                 }
             } finally {
@@ -2302,7 +2307,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun playErrorText(reply: JSONObject?): String {
         return reply?.str("message", "")?.takeIf { it.isNotBlank() }
-            ?: "Could not start playback"
+            ?: ZaynI18n.t("Could not start playback")
     }
 
     /** Server re-play from the native Sources panel (JS playFromServer(idx, force=true)). */
@@ -2497,7 +2502,7 @@ class MainActivity : AppCompatActivity() {
         if (params == null) {
             Toast.makeText(
                 this,
-                "No stream info to open externally",
+                ZaynI18n.t("No stream info to open externally"),
                 Toast.LENGTH_SHORT,
             ).show()
             return
@@ -2523,14 +2528,14 @@ class MainActivity : AppCompatActivity() {
                 if (launched) {
                     Toast.makeText(
                         this@MainActivity,
-                        if (isBengaliUi()) "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে" else "Opening in ${engineStore.getSettingString("extApp", "VLC")}",
+                        ZaynI18n.t("Opening in \$arg0", "\$arg0 দিয়ে খুলছে", "arg0" to (engineStore.getSettingString("extApp", "VLC"))),
                         Toast.LENGTH_SHORT,
                     ).show()
                 } else {
                     Toast.makeText(
                         this@MainActivity,
                         reply?.str("message", "")?.takeIf { it.isNotBlank() }
-                            ?: "Could not open external player",
+                            ?: ZaynI18n.t("Could not open external player"),
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -2954,7 +2959,7 @@ class MainActivity : AppCompatActivity() {
                     finish()
                 } else {
                     lastAccountBackPress = now
-                    Toast.makeText(this, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, ZaynI18n.t("Press Back again to exit", "বের হতে আবার Back চাপুন"), Toast.LENGTH_SHORT).show()
                 }
             }
             return
@@ -3011,7 +3016,7 @@ class MainActivity : AppCompatActivity() {
                             } else {
                                 Toast.makeText(
                                     this@MainActivity,
-                                    reply?.str("message", "")?.takeIf { it.isNotBlank() } ?: "Download not found",
+                                    reply?.str("message", "")?.takeIf { it.isNotBlank() } ?: ZaynI18n.t("Download not found"),
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
@@ -3046,7 +3051,7 @@ class MainActivity : AppCompatActivity() {
                         finish()
                     } else {
                         lastAccountBackPress = now
-                        Toast.makeText(this@MainActivity, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, ZaynI18n.t("Press Back again to exit", "বের হতে আবার Back চাপুন"), Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -3409,11 +3414,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             Toast.makeText(
                 this,
-                if (isBengaliUi()) {
-                    "মেইল অ্যাপ পাওয়া যায়নি — ZaynPlayOfficial@gmail.com-এ মেইল পাঠান"
-                } else {
-                    "No mail app found — please email ZaynPlayOfficial@gmail.com"
-                },
+                ZaynI18n.t("No mail app found — please email ZaynPlayOfficial@gmail.com", "মেইল অ্যাপ পাওয়া যায়নি — ZaynPlayOfficial@gmail.com-এ মেইল পাঠান"),
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -3618,7 +3619,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
         })
         val titleView = TextView(this).apply {
-            text = if (isBn) "নতুন আপডেট এসেছে" else "New update available"
+            text = ZaynI18n.t("New update available", "নতুন আপডেট এসেছে")
             setTextColor(textPrimary)
             textSize = 21f
             gravity = Gravity.CENTER
@@ -3632,14 +3633,10 @@ class MainActivity : AppCompatActivity() {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull()
         val subtitleView = TextView(this).apply {
-            text = when {
-                !installedVersion.isNullOrBlank() && isBn ->
-                    "Zayn Play v$version তৈরি — এখন আছে v$installedVersion"
-                !installedVersion.isNullOrBlank() ->
-                    "Zayn Play v$version is ready — you have v$installedVersion"
-                isBn -> "Zayn Play v$version তৈরি"
-                else -> "Zayn Play v$version is ready"
-            }
+            text = if (!installedVersion.isNullOrBlank())
+                ZaynI18n.t("Zayn Play v\$version is ready — you have v\$installedVersion", "Zayn Play v\$version তৈরি — এখন আছে v\$installedVersion", "version" to version, "installedVersion" to installedVersion)
+            else
+                ZaynI18n.t("Zayn Play v\$version is ready", "Zayn Play v\$version তৈরি", "version" to version)
             setTextColor(textSecondary)
             textSize = 14f
             gravity = Gravity.CENTER
@@ -3670,7 +3667,7 @@ class MainActivity : AppCompatActivity() {
                 background = roundedGradient(innerColors, 16, borderColor)
             }
             val whatsNewView = TextView(this).apply {
-                text = if (isBn) "নতুন যা আছে" else "What's new"
+                text = ZaynI18n.t("What's new", "নতুন যা আছে")
                 setTextColor(textPrimary)
                 textSize = 13f
                 letterSpacing = 0.08f
@@ -3717,7 +3714,7 @@ class MainActivity : AppCompatActivity() {
         }
         content.addView(progressBar, fullParams(20, 8))
         val progressText = TextView(this).apply {
-            text = if (isBn) "ডাউনলোড শুরু হচ্ছে…" else "Starting download…"
+            text = ZaynI18n.t("Starting download…", "ডাউনলোড শুরু হচ্ছে…")
             setTextColor(textSecondary)
             textSize = 13f
             gravity = Gravity.CENTER
@@ -3738,7 +3735,7 @@ class MainActivity : AppCompatActivity() {
         // = primary (accent fill, onAccent bold, 16dp radius, 52dp
         // tall); Later = secondary outlined below it.
         val installButton = TextView(this).apply {
-            text = if (isBn) "এখনই আপডেট করুন" else "Update now"
+            text = ZaynI18n.t("Update now", "এখনই আপডেট করুন")
             setTextColor(onAccent)
             textSize = 16f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -3749,7 +3746,7 @@ class MainActivity : AppCompatActivity() {
         }
         content.addView(installButton, fullParams(22, 52))
         val laterButton = TextView(this).apply {
-            text = if (isBn) "পরে" else "Later"
+            text = ZaynI18n.t("Later", "পরে")
             setTextColor(textPrimary)
             textSize = 15f
             gravity = Gravity.CENTER
@@ -3812,7 +3809,7 @@ class MainActivity : AppCompatActivity() {
             progressBar.visibility = View.VISIBLE
             progressBar.isIndeterminate = true
             progressText.visibility = View.VISIBLE
-            progressText.text = if (isBn) "ডাউনলোড শুরু হচ্ছে…" else "Starting download…"
+            progressText.text = ZaynI18n.t("Starting download…", "ডাউনলোড শুরু হচ্ছে…")
             setButtonsEnabled(false)
             dialog.setCancelable(false)
             engineScope.launch {
@@ -3842,21 +3839,17 @@ class MainActivity : AppCompatActivity() {
                         errorText.visibility = View.VISIBLE
                         errorText.text = when {
                             err == "install_permission" ->
-                                if (isBn) "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার ইনস্টল করুন চাপুন।"
-                                else "Allow install permission — Settings opened; allow it, then tap Install again."
+                                ZaynI18n.t("Allow install permission — Settings opened; allow it, then tap Install again.", "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার ইনস্টল করুন চাপুন।")
                             data?.optBoolean("downloaded", false) == true ->
-                                if (isBn) "ডাউনলোড হয়েছে — ইনস্টল শুরু হয়নি, আবার ইনস্টল করুন চাপুন।"
-                                else "Downloaded — install did not start, tap Install again."
+                                ZaynI18n.t("Downloaded — install did not start, tap Install again.", "ডাউনলোড হয়েছে — ইনস্টল শুরু হয়নি, আবার ইনস্টল করুন চাপুন।")
                             err.startsWith("verification_failed:") ->
-                                if (isBn) "আপডেট যাচাই হয়নি — আবার চেষ্টা করুন।"
-                                else "Update verification failed — please try again."
+                                ZaynI18n.t("Update verification failed — please try again.", "আপডেট যাচাই হয়নি — আবার চেষ্টা করুন।")
                             else ->
-                                if (isBn) "ডাউনলোড হয়নি — আবার চেষ্টা করুন।"
-                                else "Download failed — please try again."
+                                ZaynI18n.t("Download failed — please try again.", "ডাউনলোড হয়নি — আবার চেষ্টা করুন।")
                         }
                         dialog.setCancelable(true)
                         setButtonsEnabled(true)
-                        installButton.text = if (isBn) "আবার চেষ্টা করুন" else "Retry"
+                        installButton.text = ZaynI18n.t("Retry", "আবার চেষ্টা করুন")
                     }
                 }
             }
