@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
+import app.netlify.zaynplay.ui.home.ZaynDirection
+
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 
@@ -30,10 +32,12 @@ object PlayerUiHost {
         val gestureController = createPlayerGestureController(context)
         viewModel.runtime.gestureController = gestureController
         composeView.setContent {
+          ZaynDirection {
             ZaynPlayerScreen(
                 runtime = viewModel.runtime,
                 onBack = onBack,
             )
+          }
         }
         composeView.addOnAttachStateChangeListener(
             object : android.view.View.OnAttachStateChangeListener {
