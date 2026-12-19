@@ -42,5 +42,20 @@ check('worker-case-rescue', worker.includes('body.toLowerCase()') &&
 check('hosts-full-collect',
   read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersUiHost.kt')
     .includes('collectAsState()'));
+const engine = read('app/src/main/java/app/netlify/zaynplay/engine/ZaynEngine.kt');
+check('shortcode-budget-inside-cap',
+  repo.includes('timeoutSeconds = if (index == 0) 6 else 4') &&
+  repo.includes('timeoutSeconds = 5'));
+check('timeout-error-all-shortcode-forms',
+  engine.includes('compactInput.contains("cutt.ly/"'));
+check('placeholder-name-not-branch',
+  engine.includes('substringBefore("@")') && engine.includes('branchNames'));
+check('catalog-stale-apply-rejected', vm.includes('if (seq < catalogSeq.get()) return'));
+check('dead-repo-keeps-last-good-rows', vm.includes('providersByRepo[id]?.let { byRepo[id] = it }'));
+check('sync-busy-guards',
+  vm.includes('deletingRepos.add(repoId)') &&
+  vm.indexOf('togglingKeys = it.togglingKeys + key') < vm.indexOf('val job = viewModelScope.launch'));
+check('worker-mirror-forms',
+  worker.includes('redirector') && worker.includes('cs\\.repo') && worker.includes('known.includes(host)'));
 console.log(`\n${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
