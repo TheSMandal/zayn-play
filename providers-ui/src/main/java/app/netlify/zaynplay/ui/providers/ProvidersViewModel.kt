@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.providers
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.netlify.zaynplay.ui.home.HomeEngine
@@ -344,7 +346,7 @@ class ProvidersViewModel(
                     it.copy(
                         settings = snap,
                         settingsLoaded = true,
-                        isBengali = snap.str("appLang", "English") in listOf("Bengali", "বাংলা"),
+                        isBengali = snap.str("appLang", "English").also { ZaynI18n.setLanguage(it) } in listOf("Bengali", "বাংলা"),
                         plugAutoUpd = snap.optBoolean("plugAutoUpd", true),
                         providerOrder = order,
                     )
@@ -410,7 +412,7 @@ class ProvidersViewModel(
                     }
                     s
                 }
-                toast(if (_uiState.value.isBengali) "সেটিংস সংরক্ষণ করা যায়নি" else "Could not save setting")
+                toast(ZaynI18n.t("Could not save setting", "সেটিংস সংরক্ষণ করা যায়নি"))
             }
         }
     }
