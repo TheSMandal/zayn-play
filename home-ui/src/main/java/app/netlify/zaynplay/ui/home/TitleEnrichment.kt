@@ -593,7 +593,6 @@ class TitleEnricher(
         val job = scope.launch(Dispatchers.IO) {
             delay(backoffMs)
             synchronized(lock) {
-                retryJobs.remove(currentCoroutineContext()[Job])
                 if (!pending.containsKey(key) && key !in inFlight) {
                     if (isPriority) {
                         val merged = LinkedHashMap<String, HomeItem>()
@@ -609,5 +608,8 @@ class TitleEnricher(
             kick()
         }
         synchronized(lock) { retryJobs.add(job) }
+        job.invokeOnCompletion {
+            synchronized(lock) { retryJobs.remove(job) }
+        }
     }
 }
