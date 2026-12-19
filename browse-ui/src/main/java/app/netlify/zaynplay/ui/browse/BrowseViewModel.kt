@@ -284,6 +284,7 @@ class BrowseViewModel(
     private val downloadInFlight = Collections.synchronizedSet(mutableSetOf<String>())
     private var detailsDownloadPollJob: Job? = null
     private var seasonDownloadJob: Job? = null
+    private var movieSheetJob: Job? = null
     private var listJob: Job? = null
     private var libraryJob: Job? = null
     // (v2.1.24 B4) Atomic: incremented and read from Dispatchers.IO jobs —
@@ -401,11 +402,18 @@ class BrowseViewModel(
      * under apiName before giving the queue a blank to retry.
      */
     private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
-        val first = detailsHealFor(item, item.providerName)
+        // (poster-regression fix) Bounded heal calls (Home
+        // twin): first 25 s, apiName retry 10 s.
+        val first = withTimeoutOrNull(25_000L) {
+            detailsHealFor(item, item.providerName)
+        } ?: item
         val merged = mergeHeal(item, first)
         if (merged.title.isNotBlank() && merged.poster.isNotBlank()) return merged
         if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
-            return mergeHeal(merged, detailsHealFor(item, item.apiName))
+            val second = withTimeoutOrNull(10_000L) {
+                detailsHealFor(item, item.apiName)
+            } ?: item
+            return mergeHeal(merged, second)
         }
         return merged
     }
@@ -470,12 +478,14 @@ class BrowseViewModel(
                 existing
             } else {
                 val created = viewModelScope.async(Dispatchers.IO) {
-                    // (v2.6.1) Details deadline aligned with the
-                    // engine budget (dispatch 150 s, upstream load
-                    // 120 s): the old 45 s UI cap killed slow-but-
-                    // valid provider loads the engine would have
-                    // completed. Cache/instant paint unchanged.
-                    withTimeoutOrNull(120_000L) {
+                    // (repo-fix round, owner 22:15) Bounded
+                    // Details: known title/poster/meta already
+                    // paint instantly; the full load must settle
+                    // or fail honestly with Retry inside ~40 s,
+                    // never spin 2-3 minutes. Engine load() is
+                    // capped at 35 s (APIRepository), dispatch
+                    // at 45 s.
+                    withTimeoutOrNull(if (item.providerName == "MovieLinkBD" || item.providerName == "MLSBD" || item.apiName == "MovieLinkBD" || item.apiName == "MLSBD") 160_000L else 40_000L) {
                         val params = JSONObject()
                             .put("url", item.url)
                             .put("providerName", item.providerName)
@@ -992,7 +1002,11 @@ class BrowseViewModel(
                         // (v2.4.7 buffering audit) Background
                         // refresh parks for the whole play.
                         while (TitleEnricher.playbackActive) delay(400L)
-                        val fresh = fetchFeedShared(provider, onRefreshed)
+                        // Background stale-refresh holds the
+                        // feed token too (poster regression):
+                        // title probes yield to section/poster
+                        // traffic behind the stale paint.
+                        val fresh = fetchFeedShared(provider, onRefreshed, foreground = true)
                         if (fresh.isNotEmpty()) onRefreshed?.invoke(fresh)
                     } catch (e: CancellationException) {
                         throw e
@@ -1011,6 +1025,7 @@ class BrowseViewModel(
     private suspend fun fetchFeedShared(
         provider: HomeProvider,
         onRefreshed: ((List<HomeSection>) -> Unit)? = null,
+        foreground: Boolean = true,
     ): List<HomeSection> {
         val deferred = synchronized(feedInFlight) {
             val existing = feedInFlight[provider.key]
@@ -1018,7 +1033,7 @@ class BrowseViewModel(
                 existing
             } else {
                 val created = viewModelScope.async(Dispatchers.IO) {
-                    fetchAndCacheFeed(provider, onRefreshed)
+                    fetchAndCacheFeed(provider, onRefreshed, foreground)
                 }
                 feedInFlight[provider.key] = created
                 created.invokeOnCompletion {
@@ -1059,14 +1074,17 @@ class BrowseViewModel(
     private suspend fun fetchAndCacheFeed(
         provider: HomeProvider,
         onRefreshed: ((List<HomeSection>) -> Unit)? = null,
+        foreground: Boolean = true,
     ): List<HomeSection> {
         // (v2.6.2) No whole-feed cap (see FEED_SECTION_BUDGET_MS);
-        // enrichment parks for the whole feed fetch.
-        val feedToken = TitleEnricher.beginForegroundFeed()
+        // enrichment parks for a FOREGROUND feed fetch only — a
+        // background stale-refresh holds no token (plugin-auto
+        // round), so visible names keep healing behind it.
+        val feedToken = if (foreground) TitleEnricher.beginForegroundFeed() else 0L
         val sections = try {
             fetchFeed(provider, onRefreshed)
         } finally {
-            TitleEnricher.endForegroundFeed(feedToken)
+            if (feedToken != 0L) TitleEnricher.endForegroundFeed(feedToken)
         }
         if (sections.isNotEmpty()) {
             cacheFeed(provider.key, sections, System.currentTimeMillis())
@@ -1258,13 +1276,9 @@ class BrowseViewModel(
                     delay(400L)
                     parkedMs += 400L
                 }
-                // (v2.6.2) Enrichment parks during retry feed work.
-                val feedToken = TitleEnricher.beginForegroundFeed()
-                try {
-                    retrySections(snapshot)
-                } finally {
-                    TitleEnricher.endForegroundFeed(feedToken)
-                }
+                // Background missing-section retry must not park
+                // visible title healing (mirrors Home).
+                retrySections(snapshot)
                 val merged = (0 until sectionCount)
                     .flatMap { snapshot[it] ?: emptyList() }
                 if (merged.any { it.items.isNotEmpty() }) {
@@ -1660,7 +1674,14 @@ class BrowseViewModel(
         // re-checks the store at attempt time, and the re-read's
         // healStateFromStore repaints what it healed.
         loadHealedIfNeeded()
-        titleEnricher.enqueue(candidates)
+        // (plugin-auto round) Priority = bounded first
+        // screenful only. The old first-24 priority stole the
+        // visible lane from Home's on-screen cards whenever a
+        // Browse list/search derived in the background.
+        titleEnricher.enqueue(
+            candidates,
+            priorityItems = candidates.filter { it.title.isBlank() }.take(12),
+        )
     }
 
     /**
@@ -3371,6 +3392,7 @@ class BrowseViewModel(
      * and re-run the real fetch for the open title. */
     fun retryDetails() {
         val item = _uiState.value.details?.item ?: return
+        titleEnricher.clearAttempts()
         detailsCache.remove(item.id)
         detailsCacheAt.remove(item.id)
         openDetailsData(item)
@@ -3974,6 +3996,18 @@ class BrowseViewModel(
         }
         val dlKey = "${item.url}|${item.providerName}|$key"
         if (!downloadInFlight.add(dlKey)) return true
+        // Instant honest queued paint on tap; refresh replaces
+        // it with the real row, failure removes it below.
+        val optimisticId = downloadIdFor(episodeDownloadTitle(item, ep), item.url, ep.data)
+        _uiState.update { st ->
+            if (st.details?.item?.url != item.url) st
+            else st.copy(
+                episodeDownloads = st.episodeDownloads + (key to EpisodeDownloadState(
+                    id = optimisticId, status = "queued", pct = 0,
+                    downloadedBytes = 0L, totalBytes = -1L,
+                )),
+            )
+        }
         return try {
             val params = JSONObject()
                 .put("title", episodeDownloadTitle(item, ep))
@@ -3984,6 +4018,7 @@ class BrowseViewModel(
                 .put("poster", ep.posterUrl.ifBlank { item.poster })
                 .put("episodeData", ep.data)
                 .put("episodeName", ep.name)
+            if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
             ep.season?.let { params.put("season", it) }
             ep.episode?.let { params.put("episode", it) }
             callData("downloadStart", params)
@@ -3997,6 +4032,12 @@ class BrowseViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            _uiState.update { st ->
+                val cur = st.episodeDownloads[key]
+                if (cur?.id == optimisticId && cur.status == "queued") {
+                    st.copy(episodeDownloads = st.episodeDownloads - key)
+                } else st
+            }
             if (toast) {
                 showToast(e.message?.ifBlank { null } ?: BrowseStrings.DOWNLOAD_FAILED)
             }
@@ -4124,32 +4165,66 @@ class BrowseViewModel(
             return
         }
         _uiState.update { it.copy(movieDownloadSheet = MovieDownloadSheetUi(loading = true)) }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val data = callData(
-                    "links",
-                    JSONObject()
-                        .put("url", item.url)
-                        .put("providerName", item.providerName)
-                        .put("title", item.title),
-                )
-                val arr = data.optJSONArray("links") ?: JSONArray()
-                val options = mutableListOf<DownloadLinkOption>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val type = o.str("type", "")
-                    // Same honest refusals as downloadStart.
-                    if (type == "TORRENT" || type == "MAGNET" || type == "DASH") continue
-                    val source = o.str("source", "").ifBlank { item.providerName }
-                    val quality = o.optInt("quality", 0)
-                    val label = o.str("qualityLabel", "")
-                        .ifBlank { if (quality > 0) "${quality}p" else "Auto" }
-                    val opt = DownloadLinkOption(source, quality, label)
-                    if (opt !in options) options.add(opt)
+        movieSheetJob?.cancel()
+        movieSheetJob = viewModelScope.launch(Dispatchers.IO) {
+            // Stream usable options as servers arrive: poll the
+            // engine snapshot while the full collection runs, so
+            // the sheet is usable at once instead of after the
+            // whole loadLinks + grace. Selection is preserved.
+            val poller = launch {
+                while (true) {
+                    delay(400L)
+                    val partial = try {
+                        callData(
+                            "linksPartial",
+                            JSONObject()
+                                .put("url", item.url)
+                                .put("providerName", item.providerName)
+                                .put("title", item.title),
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    } ?: continue
+                    val opts = parseDownloadOptions(partial, item.providerName)
+                    if (opts.isEmpty()) continue
+                    _uiState.update { st ->
+                        val sheet = st.movieDownloadSheet ?: return@update st
+                        if (!sheet.loading || sheet.starting) return@update st
+                        val keepSource = sheet.selectedSource
+                            .takeIf { src -> opts.any { it.source == src } }
+                            ?: opts.first().source
+                        val keepQuality = sheet.selectedQuality
+                            .takeIf { q -> opts.any { it.source == keepSource && it.quality == q } }
+                            ?: opts.filter { it.source == keepSource }.maxOf { it.quality }
+                        st.copy(
+                            movieDownloadSheet = sheet.copy(
+                                options = opts,
+                                selectedSource = keepSource,
+                                selectedQuality = keepQuality,
+                            ),
+                        )
+                    }
                 }
+            }
+            try {
+                val params = JSONObject()
+                    .put("url", item.url)
+                    .put("providerName", item.providerName)
+                    .put("title", item.title)
+                    .put("streamOptions", true)
+                // Known Details data: skip the duplicate provider
+                // load() the engine otherwise repeats.
+                if (details.data.isNotBlank()) params.put("data", details.data)
+                if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
+                val data = callData("links", params)
+                val options = parseDownloadOptions(data, item.providerName)
                 if (options.isEmpty()) {
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { st ->
+                        val cur = st.movieDownloadSheet
+                        if (cur == null || cur.starting) st
+                        else st.copy(
                             movieDownloadSheet = MovieDownloadSheetUi(
                                 loading = false,
                                 error = BrowseStrings.dlNoLinks(isBengali()),
@@ -4158,23 +4233,30 @@ class BrowseViewModel(
                     }
                     return@launch
                 }
-                val firstSource = options.first().source
-                val bestQuality = options.filter { it.source == firstSource }
-                    .maxOf { it.quality }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { st ->
+                    val sheet = st.movieDownloadSheet
+                    if (sheet == null || sheet.starting) return@update st
+                    val keepSource = sheet?.selectedSource
+                        ?.takeIf { src -> options.any { it.source == src } }
+                        ?: options.first().source
+                    val keepQuality = sheet?.selectedQuality
+                        ?.takeIf { q -> options.any { it.source == keepSource && it.quality == q } }
+                        ?: options.filter { it.source == keepSource }.maxOf { it.quality }
+                    st.copy(
                         movieDownloadSheet = MovieDownloadSheetUi(
                             loading = false, options = options,
-                            selectedSource = firstSource,
-                            selectedQuality = bestQuality,
+                            selectedSource = keepSource,
+                            selectedQuality = keepQuality,
                         ),
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
+                _uiState.update { st ->
+                    val cur = st.movieDownloadSheet
+                    if (cur == null || cur.starting) st
+                    else st.copy(
                         movieDownloadSheet = MovieDownloadSheetUi(
                             loading = false,
                             error = e.message?.ifBlank { null }
@@ -4182,8 +4264,31 @@ class BrowseViewModel(
                         ),
                     )
                 }
+            } finally {
+                poller.cancel()
             }
         }
+    }
+
+    private fun parseDownloadOptions(
+        data: JSONObject,
+        fallbackSource: String,
+    ): List<DownloadLinkOption> {
+        val arr = data.optJSONArray("links") ?: JSONArray()
+        val options = mutableListOf<DownloadLinkOption>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val type = o.str("type", "")
+            // Same honest refusals as downloadStart.
+            if (type == "TORRENT" || type == "MAGNET" || type == "DASH") continue
+            val source = o.str("source", "").ifBlank { fallbackSource }
+            val quality = o.optInt("quality", 0)
+            val label = o.str("qualityLabel", "")
+                .ifBlank { if (quality > 0) "${quality}p" else "Auto" }
+            val opt = DownloadLinkOption(source, quality, label)
+            if (opt !in options) options.add(opt)
+        }
+        return options
     }
 
     fun selectMovieDownloadSource(source: String) {
@@ -4207,6 +4312,7 @@ class BrowseViewModel(
     }
 
     fun closeMovieDownloadSheet() {
+        movieSheetJob?.cancel()
         _uiState.update { it.copy(movieDownloadSheet = null) }
     }
 
@@ -4218,6 +4324,7 @@ class BrowseViewModel(
         _uiState.update {
             it.copy(movieDownloadSheet = sheet.copy(starting = true))
         }
+        movieSheetJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val qualityLabel = sheet.options.firstOrNull {
@@ -4231,6 +4338,8 @@ class BrowseViewModel(
                     .put("providerName", item.providerName)
                     .put("poster", item.poster)
                     .put("server", sheet.selectedSource)
+                if (details.data.isNotBlank()) params.put("data", details.data)
+                if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
                 if (qualityLabel.isNotBlank() && qualityLabel != "Auto") {
                     params.put("quality", qualityLabel)
                 }
@@ -6224,10 +6333,14 @@ class BrowseViewModel(
                     it.copy(library = it.library.copy(entries = entries, history = history, loading = false))
                 }
                 scheduleTitleEnrichment(
-                    (entries.filter { it.title.isBlank() }.map {
-                        HomeItem(it.id, "", it.type, it.poster, it.year, null, it.url, it.providerName, it.providerName, "")
-                    } + history.filter { it.title.isBlank() }.map {
-                        HomeItem(it.base, "", "movie", it.poster, "", null, it.url, it.providerName, it.providerName, "")
+                    (entries.filter { it.title.isBlank() || it.poster.isBlank() }.map {
+                        HomeItem(
+                            it.id, it.title, it.type, it.poster, it.year, null, it.url,
+                            it.apiName.ifBlank { it.providerName }, it.providerName, "",
+                            repoId = it.repoId,
+                        )
+                    } + history.filter { it.title.isBlank() || it.poster.isBlank() }.map {
+                        HomeItem(it.base, it.title, "movie", it.poster, "", null, it.url, it.providerName, it.providerName, "")
                     }),
                 )
             } catch (e: CancellationException) {
@@ -6265,6 +6378,11 @@ class BrowseViewModel(
                     progressEp = o.str("progressEp", ""),
                     providerIconUrl = cleanNull(o.str("providerIconUrl", "")),
                     providerPluginName = cleanNull(o.str("providerPluginName", "")),
+                    // (plugin-auto round) Engine-stamped identity
+                    // so blank Library titles enrich against the
+                    // RIGHT repo/api instead of a blank repoId.
+                    repoId = cleanNull(o.str("repoId", "")),
+                    apiName = cleanNull(o.str("apiName", "")),
                 ),
             )
         }
