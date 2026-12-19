@@ -298,7 +298,16 @@ class ProvidersViewModel(
         // immediately, not stay stale-Bengali until restart.
         loadSettings()
         when (dest) {
-            is ProvidersDestination.List -> loadCatalog()
+            is ProvidersDestination.List -> {
+                // (v2.9.4) Auto refresh on Providers open:
+                // force manifest (bypass 15-min cache) at
+                // most every 5 min, so removed/added
+                // providers reconcile without a manual tap.
+                val now = System.currentTimeMillis()
+                val force = now - lastAutoRefreshAt > 5 * 60_000L
+                if (force) lastAutoRefreshAt = now
+                loadCatalog(forceManifest = force)
+            }
             is ProvidersDestination.RepoDetail -> {
                 _uiState.update { it.copy(repoTypeFilter = "all") }
                 ensureRepoLoaded(dest.repoId)
@@ -462,7 +471,9 @@ class ProvidersViewModel(
         loadCatalog()
     }
 
-    fun loadCatalog() {
+    @Volatile private var lastAutoRefreshAt = 0L
+
+    fun loadCatalog(forceManifest: Boolean = false) {
         catalogJob?.cancel()
         val seq = catalogSeq.incrementAndGet()
         catalogJob = viewModelScope.launch(Dispatchers.IO) {
@@ -489,7 +500,7 @@ class ProvidersViewModel(
                     val results = chunk.map { repo ->
                         async {
                             try {
-                                val data = callData("repoProviders", JSONObject().put("repoId", repo.id))
+                                val data = callData("repoProviders", JSONObject().put("repoId", repo.id).put("force", forceManifest))
                                 Triple(repo.id, parseProviders(repo.id, data), parseRepoItem(data.optJSONObject("repo")))
                             } catch (e: CancellationException) {
                                 throw e
@@ -1429,29 +1440,44 @@ class ProvidersViewModel(
         }
     }
 
+    /**
+     * (v2.9.4) Visible Refresh: force every repo manifest
+     * now (removed providers purge instantly, ON/order of
+     * the rest preserved), then the plugin update sweep.
+     * Progress = button label; result toast names refreshed
+     * repos, removed providers, updates and failures —
+     * never a fake "up to date".
+     */
     fun runPluginUpdateCheck() {
         if (_uiState.value.updateChecking) return
         _uiState.update { it.copy(updateChecking = true) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // runUpdateCheck (HTML:11452-11469): pluginUpdateCheck, 120 s native timeout.
+                var removed = 0
+                var refreshFailed = 0
+                try {
+                    val refresh = callData("repoRefresh", JSONObject())
+                    removed = refresh.optInt("removed", 0)
+                    refreshFailed = refresh.optInt("reposFailed", 0)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    refreshFailed = 1
+                }
+                lastAutoRefreshAt = System.currentTimeMillis()
                 val data = callData("pluginUpdateCheck", JSONObject().put("manual", true))
+                removed += data.optInt("removed", 0)
                 val n = data.optJSONArray("updated")?.length() ?: 0
                 // (plugin-auto round) Honest manual result: dead
                 // repos / failed / deferred plugins are named as
                 // not-updated, never folded into "up to date".
                 val notUpdated = (data.optJSONArray("dead")?.length() ?: 0) +
                     (data.optJSONArray("failed")?.length() ?: 0) +
-                    (data.optJSONArray("deferred")?.length() ?: 0)
+                    (data.optJSONArray("deferred")?.length() ?: 0) +
+                    refreshFailed
                 val bn = _uiState.value.isBengali
                 toast(
-                    when {
-                        n > 0 && notUpdated > 0 ->
-                            ProvidersStrings.pluginUpdateDoneFailed(bn, n, notUpdated)
-                        n > 0 -> ProvidersStrings.pluginUpdateDone(bn, n)
-                        notUpdated > 0 -> ProvidersStrings.pluginUpdateFailed(bn, notUpdated)
-                        else -> ProvidersStrings.pluginUpdateNone(bn)
-                    },
+                    ProvidersStrings.repoRefreshDone(bn, n, removed, notUpdated),
                 )
                 loadCatalog()
             } catch (e: CancellationException) {
