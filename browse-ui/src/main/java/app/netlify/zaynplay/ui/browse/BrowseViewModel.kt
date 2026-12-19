@@ -411,26 +411,25 @@ class BrowseViewModel(
         // provider load() per blank card. Non-CNC cards return
         // "" instantly and take the exact old path.
         if (item.title.isBlank()) {
-            val cncTitle = CncTitleResolver.titleFor(item)
+            val cncTitle = withTimeoutOrNull(4_000L) { CncTitleResolver.titleFor(item) } ?: ""
             if (cncTitle.isNotBlank()) {
                 return item.copy(title = cncTitle)
             }
-            // (CNC audit) Poster+id+ott known: post.php is the
-            // heal; a failed probe retries cheaply (20 s
-            // negative) instead of paying a 25 s provider
-            // load() per card that starved the whole queue.
-            if (CncTitleResolver.isCheapTitleCard(item)) return item
+            // Cheap resolver is ONLY an accelerator: on any
+            // failure fall through to the same provider
+            // load()/Details path that proves the title on
+            // the Details page. Never strand a blank card.
         }
         // (poster-regression fix) Bounded heal calls (Home
         // twin): first 25 s, apiName retry 10 s.
-        val first = withTimeoutOrNull(25_000L) {
-            detailsHealFor(item, item.providerName)
+        val first = TitleEnricher.detailsFallbackSemaphore.withPermit {
+            withTimeoutOrNull(25_000L) { detailsHealFor(item, item.providerName) }
         } ?: item
         val merged = mergeHeal(item, first)
         if (merged.title.isNotBlank() && merged.poster.isNotBlank()) return merged
         if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
-            val second = withTimeoutOrNull(10_000L) {
-                detailsHealFor(item, item.apiName)
+            val second = TitleEnricher.detailsFallbackSemaphore.withPermit {
+                withTimeoutOrNull(10_000L) { detailsHealFor(item, item.apiName) }
             } ?: item
             return mergeHeal(merged, second)
         }
