@@ -169,20 +169,70 @@ object RepositoryManager {
      * filename would corrupt into a jsDelivr "@<file>" branch). */
     class RepoUrlException(val code: String, message: String) : Exception(message)
 
+    /** (v2.8.6 repo-add fix) One normalization for every repo
+     * paste, mirrored in the worker (normalizeRepoInput) and the
+     * Admin app: a bare host/path ("github.com/owner/repo",
+     * "raw.githubusercontent.com/owner/repo/main/repo.json" — the
+     * exact form the Admin dialog hints at) gains https://, and a
+     * github.com web link that names a repo or a file inside one
+     * becomes its Raw manifest link (owner/repo ->
+     * raw.../main/repo.json, blob/<branch>/<path> and
+     * tree/<branch>/<path>.json -> raw equivalent). Any other
+     * github.com web link keeps the honest repo_url_not_raw
+     * rejection. Shortcodes and cloudstreamrepo/cs.repo payloads
+     * are handled by parseRepoUrl itself, not here. */
+    private fun normalizeRepoInputUrl(raw: String): String {
+        var u = raw.trim()
+        val bareHost = u.substringBefore("/")
+        if (!u.contains("://") && u.contains("/") && bareHost.contains(".")) {
+            u = "https://$u"
+        }
+        val gh = Regex(
+            "(?i)^https?://(?:www\\.)?github\\.com/(.+)$"
+        ).find(u.trimEnd('/')) ?: return u
+        val segments = gh.groupValues[1]
+            .substringBefore("?").substringBefore("#")
+            .split("/").filter { it.isNotEmpty() }
+        return when {
+            segments.size == 2 ->
+                "https://raw.githubusercontent.com/${segments[0]}/" +
+                    "${segments[1].removeSuffix(".git")}/main/repo.json"
+            segments.size >= 5 && segments[2] == "blob" ->
+                "https://raw.githubusercontent.com/${segments[0]}/" +
+                    "${segments[1]}/${segments.drop(3).joinToString("/")}"
+            segments.size >= 5 && segments[2] == "tree" &&
+                segments.last().endsWith(".json", ignoreCase = true) ->
+                "https://raw.githubusercontent.com/${segments[0]}/" +
+                    "${segments[1]}/${segments.drop(3).joinToString("/")}"
+            else -> throw RepoUrlException(
+                "repo_url_not_raw",
+                "That is a GitHub web-page link — open the file and use its Raw link"
+            )
+        }
+    }
+
     suspend fun parseRepoUrl(url: String): String? {
-        val input = url.trim()
+        var input = url.trim()
         // The cs.repo / cloudstreamrepo payload lives IN the query
         // string, which canonicalisation strips — so this branch is
         // extracted from the raw input first. Every other branch below
         // sees the canonical form.
         if (input.contains("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex(RegexOption.IGNORE_CASE))) {
-            return input.replace("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex(RegexOption.IGNORE_CASE), "").let {
-                // (v0.2.1-b) The old code returned fixedUrl here — the
-                // STILL-PREFIXED url — when the stripped url already had a
-                // scheme. Return the stripped url (it), not fixedUrl.
-                return@let if (!it.contains("^https?://".toRegex(RegexOption.IGNORE_CASE)))
-                    canonicalRepoUrl("https://${it}")
-                else canonicalRepoUrl(it)
+            val inner = input.replace(
+                "^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex(RegexOption.IGNORE_CASE), ""
+            ).trim()
+            if (inner.matches("^[a-zA-Z0-9!_-]+$".toRegex())) {
+                // cloudstreamrepo://<shortcode> — resolve it through
+                // the shortcode leg below, never store it raw.
+                input = inner
+            } else {
+                // (v0.2.1-b) Return the stripped url, not the
+                // still-prefixed input. (v2.8.6) The unwrapped
+                // payload gets the same bare-host / github-web
+                // normalization as a plain paste, so
+                // cloudstreamrepo://github.com/owner/repo and
+                // cs.repo/?raw.githubusercontent.com/... work.
+                return canonicalRepoUrl(normalizeRepoInputUrl(inner))
             }
         }
         // (repo-fix-2 §9) Canonicalise BEFORE branching: scheme/host
@@ -190,7 +240,7 @@ object RepositoryManager {
         // normalised first, so an uppercase-scheme paste (HTTPS://…)
         // takes the URL branch instead of matching nothing and failing
         // with repo_not_found.
-        val fixedUrl = canonicalRepoUrl(input)
+        val fixedUrl = canonicalRepoUrl(normalizeRepoInputUrl(input))
         // Helpful rejections, checked on the canonical form: a
         // github.com web link is never a manifest link, and a raw link
         // whose "branch" is really its filename (…/user/repo/repo.json
@@ -219,14 +269,32 @@ object RepositoryManager {
             val shortUrl = if (isPy) "https://py.md/${fixedUrl.removePrefix("!")}" else "https://cutt.ly/$fixedUrl"
             val invalidPrefix = if (isPy) "https://py.md/404" else "https://cutt.ly/404"
             val homeUrl = if (isPy) "https://py.md" else "https://cutt.ly"
-            val response = try {
-                app.get(shortUrl, allowRedirects = false)
-            } catch (e: java.io.IOException) {
-                logError(e)
+            // (v2.8.6 repo-add fix) One GET with no call timeout
+            // used to decide the whole add: a single slow or
+            // dropped redirector answer failed a valid shortcode
+            // with "try again" (owner report). Retry once on a
+            // transport failure or a missing Location, 15 s per
+            // attempt; repoAdd's cap (35 s) covers both attempts.
+            var location: String? = null
+            var lastIo: java.io.IOException? = null
+            for (attempt in 1..2) {
+                try {
+                    val response = app.get(
+                        shortUrl, allowRedirects = false, timeout = 15
+                    )
+                    location = response.headers["Location"]
+                    if (location != null) break
+                } catch (e: java.io.IOException) {
+                    logError(e)
+                    lastIo = e
+                }
+            }
+            if (location == null && lastIo != null) {
                 throw RepoUrlException("shortcode_unreachable", "The shortcode service did not answer — check your connection and try again")
             }
-            val url = response.headers["Location"]
-            if (url == null || url.startsWith(invalidPrefix) || url.removeSuffix("/") == homeUrl) null else canonicalRepoUrl(url)
+            val url = location
+            if (url == null || url.startsWith(invalidPrefix) || url.removeSuffix("/") == homeUrl) null
+            else canonicalRepoUrl(normalizeRepoInputUrl(url))
         } else null
     }
 
