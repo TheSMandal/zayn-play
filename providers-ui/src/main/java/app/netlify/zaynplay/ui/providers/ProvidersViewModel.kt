@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.HomeSettings
+import app.netlify.zaynplay.ui.home.SharedEngineCalls
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -131,7 +132,6 @@ class ProvidersViewModel(
     companion object {
         private const val MAX_BACK_STACK = 50
         private const val RECENT_TOGGLE_MS = 60_000L
-        private const val REPO_PROVIDERS_CHUNK = 4
     }
 
     private val _uiState = MutableStateFlow(ProvidersUiState())
@@ -239,7 +239,32 @@ class ProvidersViewModel(
         "$method:${System.currentTimeMillis()}:${callCounter.incrementAndGet()}"
 
     private suspend fun callData(method: String, params: JSONObject): JSONObject {
-        val resp = engine.call(method, params, nextRequestId(method))
+        // Shared catalog single-flight with Home/Browse: entering
+        // Providers used to re-run every repo manifest fetch Home
+        // had just run. A FORCED manifest refresh (Refresh /
+        // auto-refresh) never joins an unforced flight — it runs
+        // its own call under the same shared catalog budget.
+        val forced = method == "repoProviders" &&
+            params.optBoolean("force", false)
+        val resp = when {
+            method == "repos" -> SharedEngineCalls.call(
+                key = store.feedCacheProfileKey() + "|repos|" + params.toString(),
+                catalog = true,
+            ) { engine.call(method, params, nextRequestId(method)) }
+            method == "repoProviders" && !forced -> SharedEngineCalls.call(
+                key = store.feedCacheProfileKey() + "|repoProviders|" +
+                    params.optString("repoId", ""),
+                catalog = true,
+            ) { engine.call(method, params, nextRequestId(method)) }
+            method == "repoProviders" -> SharedEngineCalls.catalogSemaphore
+                .withPermit { engine.call(method, params, nextRequestId(method)) }
+            method == "repoProvidersLocal" -> SharedEngineCalls.call(
+                key = store.feedCacheProfileKey() + "|repoProvidersLocal|" +
+                    params.optString("repoId", ""),
+                catalog = false,
+            ) { engine.call(method, params, nextRequestId(method)) }
+            else -> engine.call(method, params, nextRequestId(method))
+        }
         if (!resp.optBoolean("ok", false)) {
             throw EngineError(resp.str("code", "engine_error"), resp.str("message", "Engine error"))
         }
@@ -459,13 +484,14 @@ class ProvidersViewModel(
     /** zpProvKeysFor (HTML:6517-6531): every API key of the plugin with this internalName/name. */
     fun provKeysFor(internalName: String, name: String): List<String> {
         val out = mutableListOf<String>()
+        val seen = HashSet<String>()
         for (rows in _uiState.value.providersByRepo.values) {
             for (row in rows) {
                 if ((row.internalName.isNotBlank() && row.internalName == internalName) ||
                     (row.name.isNotBlank() && row.name == internalName) ||
                     (row.name.isNotBlank() && row.name == name)
                 ) {
-                    if (row.key !in out) out.add(row.key)
+                    if (seen.add(row.key)) out.add(row.key)
                 }
             }
         }
@@ -518,7 +544,6 @@ class ProvidersViewModel(
                 // the fetch, so fetch here as before).
                 val repos = paintLocalCatalog(seq)
                     ?: parseRepos(callData("repos", JSONObject()))
-                // repoProviders in parallel chunks of 4 (rebuildCatalogInner, HTML:10969-10979).
                 val byRepo = mutableMapOf<String, List<ProviderRow>>()
                 val dead = mutableSetOf<String>()
                 // (v2.6.7 repo icon) repoProviders replies carry the
@@ -526,14 +551,15 @@ class ProvidersViewModel(
                 // the Added Repos card shows the photo in THIS load.
                 val freshRepos = mutableMapOf<String, RepoItem>()
                 val healedRemoved = AtomicInteger(0)
-                for (chunk in repos.chunked(REPO_PROVIDERS_CHUNK)) {
-                    val results = chunk.map { repo ->
+                // All repos at once under the SHARED catalog
+                // budget (8 across Home/Browse/Providers): the old
+                // chunk-of-4 barrier let one slow repo stall every
+                // later chunk while permits sat idle.
+                val results = coroutineScope {
+                    repos.map { repo ->
                         async {
                             try {
                                 val data = callData("repoProviders", JSONObject().put("repoId", repo.id).put("force", forceManifest))
-                                // Manifest reconcile purged removed
-                                // providers in the engine: order/saved
-                                // in settings changed under us.
                                 healedRemoved.addAndGet(maxOf(
                                     data.optInt("removedCount", 0),
                                     data.optInt("healedProviders", 0),
@@ -546,19 +572,19 @@ class ProvidersViewModel(
                             }
                         }
                     }.awaitAll()
-                    for ((id, rows, fresh) in results) {
-                        if (rows == null) {
-                            dead.add(id)
-                            _uiState.update {
-                                it.copy(repoLoadError = it.repoLoadError + (id to "network_error"))
-                            }
-                            // Keep last-good rows painted: a dead/
-                            // offline manifest must not erase known
-                            // providers or drop counts to zero.
-                            _uiState.value.providersByRepo[id]?.let { byRepo[id] = it }
-                        } else byRepo[id] = rows
-                        if (fresh != null) freshRepos[id] = fresh
-                    }
+                }
+                for ((id, rows, fresh) in results) {
+                    if (rows == null) {
+                        dead.add(id)
+                        _uiState.update {
+                            it.copy(repoLoadError = it.repoLoadError + (id to "network_error"))
+                        }
+                        // Keep last-good rows painted: a dead/
+                        // offline manifest must not erase known
+                        // providers or drop counts to zero.
+                        _uiState.value.providersByRepo[id]?.let { byRepo[id] = it }
+                    } else byRepo[id] = rows
+                    if (fresh != null) freshRepos[id] = fresh
                 }
                 applyCatalog(repos.map { freshRepos[it.id] ?: it }, byRepo, dead, seq)
                 if (healedRemoved.get() > 0) {
@@ -687,6 +713,29 @@ class ProvidersViewModel(
      * 5 s window while downloads run far longer. */
     private fun guardRows(rows: List<ProviderRow>, seq: Long = catalogSeq.get()): List<ProviderRow> {
         val now = System.currentTimeMillis()
+        // Prune stale marks so the maps stay bounded by recent
+        // toggles, not every toggle of the session.
+        if (toggleMarks.size > 512) {
+            synchronized(toggleMarks) {
+                toggleMarks.entries.removeAll {
+                    it.value.catalogSeq < seq &&
+                        now - it.value.atMs >= RECENT_TOGGLE_MS
+                }
+            }
+        }
+        if (recentToggle.size > 512) {
+            synchronized(recentToggle) {
+                recentToggle.entries.removeAll { now - it.value >= RECENT_TOGGLE_MS }
+            }
+        }
+        // Old-row lookup indexed once (was firstOrNull per row).
+        val oldByKey: Map<String, ProviderRow> =
+            if (recentToggle.isEmpty()) {
+                emptyMap()
+            } else {
+                _uiState.value.providersByRepo.values.flatten()
+                    .associateBy { it.key }
+            }
         return rows.map { row ->
             val mark = toggleMarks[row.key]
             if (mark != null && (mark.catalogSeq >= seq || now - mark.atMs < RECENT_TOGGLE_MS)) {
@@ -694,7 +743,7 @@ class ProvidersViewModel(
             } else {
                 val t = recentToggle[row.key]
                 if (t != null && now - t < RECENT_TOGGLE_MS) {
-                    val old = _uiState.value.providersByRepo[row.repoId]?.firstOrNull { it.key == row.key }
+                    val old = oldByKey[row.key]
                     if (old != null) row.copy(on = old.on, autoOff = old.autoOff) else row
                 } else row
             }
@@ -1473,12 +1522,11 @@ class ProvidersViewModel(
                     }
                 }
             }
-            val order = _uiState.value.providerOrder
+            val orderIndex = _uiState.value.providerOrder.withIndex()
+                .associate { (i, k) -> k to i }
             val sorted = grouped.values.sortedWith { a, b ->
-                val ia = order.indexOf("${a.repoId}|${a.name}")
-                    .let { if (it == -1) 1_000_000_000 else it }
-                val ib = order.indexOf("${b.repoId}|${b.name}")
-                    .let { if (it == -1) 1_000_000_000 else it }
+                val ia = orderIndex["${a.repoId}|${a.name}"] ?: 1_000_000_000
+                val ib = orderIndex["${b.repoId}|${b.name}"] ?: 1_000_000_000
                 ia - ib
             }
             _uiState.update {
