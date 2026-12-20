@@ -104,8 +104,9 @@ object CncTitleResolver {
             try { call.cancel() } catch (e: Exception) { }
         }
         bulkDirectCalls.clear()
-        synchronized(batchQueue) {
-            batchQueue.removeAll { it.bulk }
+        synchronized(batchLock) {
+            batchPriorityQueue.removeAll { it.bulk }
+            batchBackgroundQueue.removeAll { it.bulk }
         }
         if (cancelled > 0) {
             Log.i("CncTitle", "playback gate: cancelled bulk flights=$cancelled")
@@ -115,9 +116,19 @@ object CncTitleResolver {
     private fun playbackActive(): Boolean =
         TitleEnricher.playbackActive
 
+    // (WiFi/mobile audit) Title pool sockets + negative
+    // cache belong to the old network; evict/clear on a
+    // debounced network change (DNS mode untouched).
+    private val networkEvictListener: () -> Unit = {
+        try { cachedClient?.second?.connectionPool?.evictAll() }
+        catch (e: Exception) { }
+        synchronized(negativeUntil) { negativeUntil.clear() }
+    }
+
     fun init(context: Context) {
         appContext = context.applicationContext
         SmartDns.init(context.applicationContext)
+        SmartDns.addNetworkChangeListener(networkEvictListener)
     }
 
     fun onDnsModeChanged(mode: Int) {
@@ -126,7 +137,7 @@ object CncTitleResolver {
             cachedClient?.second?.connectionPool?.evictAll()
             cachedClient = null
         }
-        negativeUntil.clear()
+        synchronized(negativeUntil) { negativeUntil.clear() }
         Log.i("CncTitle", "dns mode -> $mode, client rebuilt")
     }
 
@@ -192,18 +203,48 @@ object CncTitleResolver {
                 item.poster.contains("imgcdn.kim/pv/") ||
                 item.poster.contains("imgcdn.kim/hs/"))
 
-    /** ott|id -> real title (success only, bounded). */
-    private val cache = ConcurrentHashMap<String, String>()
+    /** ott|id -> real title (success only, bounded LRU).
+     * The old ConcurrentHashMap cleared ALL 10k titles when
+     * full — every healed name then re-probed at once. */
+    private val cache = object : LinkedHashMap<String, String>(256, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, String>,
+        ): Boolean = size > MAX_CACHE
+    }
     /** ott|id -> epoch ms until which a failed probe rests.
      * Short: a transient failure must not pin a blank name. */
-    private val negativeUntil = ConcurrentHashMap<String, Long>()
+    private val negativeUntil = object : LinkedHashMap<String, Long>(256, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Long>,
+        ): Boolean = size > MAX_CACHE
+    }
+
+    private fun cacheGet(key: String): String? =
+        synchronized(cache) { cache[key] }
+
+    private fun cachePut(key: String, title: String) {
+        synchronized(cache) { cache[key] = title }
+    }
+
+    private fun negativeRestUntil(key: String): Long =
+        synchronized(negativeUntil) { negativeUntil[key] ?: 0L }
+
+    private fun negativePut(key: String, until: Long) {
+        synchronized(negativeUntil) { negativeUntil[key] = until }
+    }
+
+    private fun negativeRemove(key: String) {
+        synchronized(negativeUntil) { negativeUntil.remove(key) }
+    }
 
     /** ott code for a CNC inner name, or null when the name is
      * not one of the seven inners. */
+    private val NON_LETTER_REGEX = Regex("[^a-z]")
+
     fun ottFor(providerName: String, apiName: String): String? {
-        val names = listOf(providerName, apiName)
-            .map { it.lowercase().replace(Regex("[^a-z]"), "") }
-        for (n in names) {
+        for (raw in arrayOf(providerName, apiName)) {
+            if (raw.isBlank()) continue
+            val n = raw.lowercase().replace(NON_LETTER_REGEX, "")
             when {
                 n.contains("netflix") -> return "nf"
                 n.contains("prime") -> return "pv"
@@ -213,6 +254,18 @@ object CncTitleResolver {
             }
         }
         return null
+    }
+
+    /** ott|id identity of a cheap card, computed once. */
+    private fun keyOf(item: HomeItem): String? {
+        val ott = ottFor(item.providerName, item.apiName)
+            ?: when {
+                item.poster.contains("imgcdn.kim/pv/") -> "pv"
+                item.poster.contains("imgcdn.kim/hs/") -> "hs"
+                else -> return null
+            }
+        val id = cncIdOf(item.url) ?: return null
+        return "$ott|$id"
     }
 
     /** The opaque CNC id from a {"id": "..."} card url, else null. */
@@ -262,8 +315,8 @@ object CncTitleResolver {
                 else -> return ""
             }
         val key = "$ott|$id"
-        cache[key]?.let { return it }
-        if (!force && (negativeUntil[key] ?: 0L) > System.currentTimeMillis()) return ""
+        cacheGet(key)?.let { return it }
+        if (!force && negativeRestUntil(key) > System.currentTimeMillis()) return ""
         // (v2.9.1 speed) Single-flight per ott|id: Home,
         // Browse and the play path could each probe the same
         // card at once (the enrichment shared-probe mark does
@@ -295,18 +348,13 @@ object CncTitleResolver {
                     raceTitle(ott, id, priority, bulk)
                 } ?: ""
                 if (title.isNotBlank()) {
-                    if (cache.size > MAX_CACHE) cache.clear()
-                    cache[key] = title
-                    negativeUntil.remove(key)
+                    cachePut(key, title)
+                    negativeRemove(key)
                 } else if (!bulk || !playbackActive()) {
                     // A gate-cancelled bulk flight records no
                     // negative rest: titles must heal at once
                     // when the user returns to the feed.
-                    if (negativeUntil.size > MAX_CACHE) {
-                        negativeUntil.clear()
-                    }
-                    negativeUntil[key] =
-                        System.currentTimeMillis() + NEGATIVE_MS
+                    negativePut(key, System.currentTimeMillis() + NEGATIVE_MS)
                 }
                 flight.done.complete(title)
             } catch (e: CancellationException) {
@@ -339,69 +387,78 @@ object CncTitleResolver {
         priority: Boolean,
         onTitle: (HomeItem, String) -> Unit,
     ): Int {
-        val all = items.filter { isCheapTitleCard(it) }
-            .distinctBy { "${ottFor(it.providerName, it.apiName)}|${cncIdOf(it.url)}" }
+        // Identity computed ONCE per card (ott + id parse used to
+        // repeat in distinct/filter/finally — 3x per card).
+        val seen = HashSet<String>()
+        val all = mutableListOf<Pair<HomeItem, String>>()
+        for (item in items) {
+            if (!isCheapTitleCard(item)) continue
+            val key = keyOf(item) ?: continue
+            if (seen.add(key)) all.add(item to key)
+        }
         // Repeated derives must not relaunch the whole bulk:
         // keys already bulk-healing are skipped this pass.
         // Playback gate: bulk never starts during playback.
         // Priority bulk is the feed's own instant-title work
-        // (allowed during feed load); neighbour bulk also
-        // yields to foreground content load.
+        // (allowed during feed load); neighbour/background bulk
+        // also yields to a foreground feed + content load.
         if (playbackActive()) return 0
-        if (!priority && TitleEnricher.isForegroundBusy()) return 0
+        if (!priority && (TitleEnricher.isForegroundBusy() ||
+                TitleEnricher.isForegroundFeedActive())
+        ) return 0
         val gateSeq = playbackGateSeq.get()
-        val targets = all.filter {
-            bulkInFlight.add("${ottFor(it.providerName, it.apiName)}|${cncIdOf(it.url)}")
-        }
+        val targets = all.filter { bulkInFlight.add(it.second) }
         if (targets.isEmpty()) return 0
         val healed = java.util.concurrent.atomic.AtomicInteger(0)
-        suspend fun pass(list: List<HomeItem>, force: Boolean): List<HomeItem> {
-            val misses = java.util.Collections.synchronizedList(mutableListOf<HomeItem>())
+        fun gated(): Boolean = playbackActive() ||
+            playbackGateSeq.get() != gateSeq ||
+            (!priority && TitleEnricher.isForegroundFeedActive())
+        suspend fun pass(
+            list: List<Pair<HomeItem, String>>,
+            force: Boolean,
+        ): List<Pair<HomeItem, String>> {
+            val misses = java.util.Collections.synchronizedList(
+                mutableListOf<Pair<HomeItem, String>>(),
+            )
+            // Fixed 12 lanes pulling from one index: the old
+            // shape launched one coroutine per card (hundreds
+            // suspended on a semaphore, all on shared IO).
+            val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
             coroutineScope {
-                list.map { item ->
-                    // Bounded bulk dispatcher: the old
-                    // async(Dispatchers.IO) per card put
-                    // hundreds of bulk coroutines on the
-                    // shared IO pool against playback
-                    // resolve/probes. 12 bulk lanes max.
+                val lanes = (1..minOf(12, list.size)).map {
                     async(Dispatchers.IO) {
-                        if (playbackActive() ||
-                            playbackGateSeq.get() != gateSeq
-                        ) {
-                            misses.add(item)
-                            return@async
-                        }
-                        val t = bulkSemaphore.withPermit {
-                            if (playbackActive() ||
-                                playbackGateSeq.get() != gateSeq
-                            ) {
-                                ""
+                        while (true) {
+                            val i = nextIndex.getAndIncrement()
+                            if (i >= list.size) break
+                            val (item, _) = list[i]
+                            if (gated()) {
+                                misses.add(list[i])
+                                continue
+                            }
+                            val t = withTimeoutOrNull(9_000L) {
+                                titleFor(item, priority, force, bulk = true)
+                            } ?: ""
+                            if (t.isNotBlank()) {
+                                healed.incrementAndGet()
+                                onTitle(item, t)
                             } else {
-                                withTimeoutOrNull(9_000L) {
-                                    titleFor(item, priority, force, bulk = true)
-                                } ?: ""
+                                misses.add(list[i])
                             }
                         }
-                        if (t.isNotBlank()) {
-                            healed.incrementAndGet()
-                            onTitle(item, t)
-                        } else misses.add(item)
                     }
-                }.forEach { it.await() }
+                }
+                lanes.forEach { it.await() }
             }
             return misses
         }
         try {
             val misses = pass(targets, force = false)
             // No force-retry pass into a running playback.
-            if (misses.isNotEmpty() && !playbackActive() &&
-                playbackGateSeq.get() == gateSeq
-            ) pass(misses, force = true)
-        } finally {
-            for (item in targets) {
-                bulkInFlight.remove(
-                    "${ottFor(item.providerName, item.apiName)}|${cncIdOf(item.url)}")
+            if (misses.isNotEmpty() && !gated()) {
+                pass(misses, force = true)
             }
+        } finally {
+            for ((_, key) in targets) bulkInFlight.remove(key)
         }
         Log.i("CncTitle", "bulk targets=${targets.size} healed=${healed.get()} priority=$priority")
         return healed.get()
@@ -421,10 +478,7 @@ object CncTitleResolver {
     /** In-flight probes by ott|id (single-flight, above). */
     private val flights = ConcurrentHashMap<String, Flight>()
 
-    // At most 12 bulk cards actively probing at once;
-    // the rest suspend on the semaphore, off the shared
-    // IO threads playback resolve/probes need.
-    private val bulkSemaphore = Semaphore(12)
+    // Bulk concurrency is the fixed 12 lanes in bulkTitles.
 
     /** Direct OkHttp calls owned by bulk flights, cancelled
      * outright when playback starts (coroutine cancellation
@@ -509,7 +563,11 @@ object CncTitleResolver {
         val done: CompletableDeferred<String>,
         val bulk: Boolean = false,
     )
-    private val batchQueue = mutableListOf<BatchWaiter>()
+    // Two FIFO queues (priority / background): taking a chunk
+    // used to sort the WHOLE queue per 40 ids.
+    private val batchLock = Any()
+    private val batchPriorityQueue = ArrayDeque<BatchWaiter>()
+    private val batchBackgroundQueue = ArrayDeque<BatchWaiter>()
     private val batchSeq = java.util.concurrent.atomic.AtomicLong(0)
     private var batchDraining = false
 
@@ -522,8 +580,9 @@ object CncTitleResolver {
             ott, id, priority, batchSeq.incrementAndGet(),
             CompletableDeferred(), bulk,
         )
-        val startDrain = synchronized(batchQueue) {
-            batchQueue.add(waiter)
+        val startDrain = synchronized(batchLock) {
+            if (priority) batchPriorityQueue.addLast(waiter)
+            else batchBackgroundQueue.addLast(waiter)
             if (batchDraining) false else {
                 batchDraining = true
                 true
@@ -540,21 +599,27 @@ object CncTitleResolver {
         } catch (e: CancellationException) {
             // Gate-cancelled bulk waiter leaves the queue at
             // once instead of riding the next Worker chunk.
-            synchronized(batchQueue) { batchQueue.remove(waiter) }
+            synchronized(batchLock) {
+                batchPriorityQueue.remove(waiter)
+                batchBackgroundQueue.remove(waiter)
+            }
             throw e
         }
-        if (result == null) synchronized(batchQueue) { batchQueue.remove(waiter) }
+        if (result == null) synchronized(batchLock) {
+            batchPriorityQueue.remove(waiter)
+            batchBackgroundQueue.remove(waiter)
+        }
         return result ?: ""
     }
 
-    private fun takeBatchChunk(): List<BatchWaiter> = synchronized(batchQueue) {
-        if (batchQueue.isEmpty()) return emptyList()
-        val ordered = batchQueue.sortedWith(
-            compareBy<BatchWaiter> { if (it.priority) 0 else 1 }
-                .thenBy { it.seq },
-        )
-        val chunk = ordered.take(40)
-        batchQueue.removeAll(chunk.toSet())
+    private fun takeBatchChunk(): List<BatchWaiter> = synchronized(batchLock) {
+        val chunk = mutableListOf<BatchWaiter>()
+        while (chunk.size < 40 && batchPriorityQueue.isNotEmpty()) {
+            chunk.add(batchPriorityQueue.removeFirst())
+        }
+        while (chunk.size < 40 && batchBackgroundQueue.isNotEmpty()) {
+            chunk.add(batchBackgroundQueue.removeFirst())
+        }
         chunk
     }
 
@@ -576,8 +641,12 @@ object CncTitleResolver {
         // A waiter may have arrived just as the last lane saw
         // an empty queue and cleared batchDraining; if it was
         // added before that clear it is still queued here.
-        val restart = synchronized(batchQueue) {
-            if (batchQueue.isNotEmpty()) true else {
+        val restart = synchronized(batchLock) {
+            if (batchPriorityQueue.isNotEmpty() ||
+                batchBackgroundQueue.isNotEmpty()
+            ) {
+                true
+            } else {
                 batchDraining = false
                 false
             }
@@ -666,6 +735,11 @@ object CncTitleResolver {
      * Rewrite only the proven template shapes; anything else
      * is returned untouched.
      */
+    private val POSTER_V_REGEX =
+        Regex("""imgcdn\.kim/poster/v/([A-Za-z0-9_-]+)\.jpg""")
+    private val HS_V_REGEX =
+        Regex("""imgcdn\.kim/hs/v/(?!166/)([A-Za-z0-9_-]+)\.jpg""")
+
     fun downsizedPoster(url: String): String {
         if (!url.contains("imgcdn.kim/")) return url
         // Verified live 2026-12-20: pv/v 1.48 MB -> pv/341
@@ -673,8 +747,7 @@ object CncTitleResolver {
         // poster/341 39 KB; hs/v/<id> 51 KB -> hs/v/166/<id>
         // 17 KB. poster/341 does NOT exist for Prime/Hotstar
         // ids (404), so the id shape decides the small form.
-        val posterV = Regex("""imgcdn\.kim/poster/v/([A-Za-z0-9_-]+)\.jpg""")
-            .find(url)
+        val posterV = POSTER_V_REGEX.find(url)
         if (posterV != null) {
             val id = posterV.groupValues[1]
             return if (id.all { it.isDigit() }) {
@@ -686,8 +759,7 @@ object CncTitleResolver {
         if (url.contains("imgcdn.kim/pv/v/")) {
             return url.replace("imgcdn.kim/pv/v/", "imgcdn.kim/pv/341/")
         }
-        val hsV = Regex("""imgcdn\.kim/hs/v/(?!166/)([A-Za-z0-9_-]+)\.jpg""")
-        if (hsV.containsMatchIn(url)) {
+        if (HS_V_REGEX.containsMatchIn(url)) {
             return url.replace("imgcdn.kim/hs/v/", "imgcdn.kim/hs/v/166/")
         }
         return url
