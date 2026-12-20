@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.engine
 
 import android.content.Context
+import app.netlify.zaynplay.ui.home.SmartDns
 import android.graphics.Matrix
 import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
@@ -1961,8 +1962,7 @@ class ZaynPlayer(
         cronetReleaseId++
         if (cronetEngineInstance != null &&
             cronetNetworkGeneration !=
-            app.netlify.zaynplay.ui.home.SmartDns
-                .networkGeneration.get()
+            SmartDns.networkGeneration.get()
         ) {
             shutdownCronetNow("network-change")
         }
@@ -1986,8 +1986,7 @@ class ZaynPlayer(
                 .build().also {
                     cronetEngineInstance = it
                     cronetNetworkGeneration =
-                        app.netlify.zaynplay.ui.home.SmartDns
-                            .networkGeneration.get()
+                        SmartDns.networkGeneration.get()
                     EngineLogger.log("player", "CronetEngine created (CloudStream engine)")
                 }
         } catch (t: Throwable) {
