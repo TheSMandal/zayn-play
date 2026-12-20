@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
@@ -176,6 +178,9 @@ class AccountViewModel(
         // (v2.1.36) Profiles make the snapshot bigger; the Worker cap
         // is 1900 KB (D1 row limit ~2 MB) — match it here.
         private const val MAX_SNAPSHOT_BYTES = 1900 * 1024
+        // Bounded pull-merge retries after a 412/409 push
+        // conflict (another device pushed in between).
+        private const val MAX_SYNC_CONFLICT_RETRIES = 3
     }
 
     private val _uiState = MutableStateFlow(AccountUiState())
@@ -1487,11 +1492,23 @@ class AccountViewModel(
         }
     }
 
-    /** zpCloudBackupNow (HTML:6244-6296): single-flight is enforced by
-     * the caller (syncNow / signOut run one at a time in practice);
-     * refuses to POST while _restoreFailed — here: while a restore
-     * error is recorded in this session. 1 MB client pre-check. */
+    /** zpCloudBackupNow (HTML:6244-6296): refuses to POST while
+     * _restoreFailed — here: while a restore error is recorded in
+     * this session. 1 MB client pre-check. */
     private var restoreFailedInSession = false
+
+    /** Single-flight for every push (manual Sync, sign-out final
+     * push, debounced toggle push, restore 404 upload): callers
+     * queue on this mutex instead of interleaving pull/push and
+     * racing the shared ETag/hash/dirty flag into spurious 412s
+     * or an older push clearing a newer change's dirty flag. The
+     * body lives in [cloudBackupNowLocked] so the conflict retry
+     * can recurse WITHOUT re-acquiring this (non-reentrant) mutex
+     * and deadlocking. Nothing called under the lock calls back
+     * into cloudBackupNow synchronously: pullSync(fromPush = true)
+     * never schedules a push, and scheduleCloudBackup only
+     * launches an async job that queues here. */
+    private val cloudBackupMutex = Mutex()
 
     /** (v2.1.39 sync audit) True while restoreOrUpload() is
      * landing the account snapshot. Uploads refuse meanwhile
@@ -1506,7 +1523,23 @@ class AccountViewModel(
         quiet: Boolean,
         allowDuringRestore: Boolean = false,
         pullFirst: Boolean = true,
-        isConflictRetry: Boolean = false,
+    ): Boolean = cloudBackupMutex.withLock {
+        cloudBackupNowLocked(
+            force = force, quiet = quiet,
+            allowDuringRestore = allowDuringRestore,
+            pullFirst = pullFirst, conflictAttempt = 0,
+        )
+    }
+
+    /** Push body; caller must hold [cloudBackupMutex]. The
+     * conflict retry recurses into THIS function, never into
+     * [cloudBackupNow], so it cannot deadlock on the mutex. */
+    private suspend fun cloudBackupNowLocked(
+        force: Boolean,
+        quiet: Boolean,
+        allowDuringRestore: Boolean = false,
+        pullFirst: Boolean = true,
+        conflictAttempt: Int = 0,
     ): Boolean {
         if (restoreFailedInSession) return false
         if (restoreInFlight && !allowDuringRestore) return false
@@ -1589,15 +1622,24 @@ class AccountViewModel(
             } else if (status == 401) {
                 sessionExpired()
                 false
-            } else if ((status == 412 || status == 409) && !isConflictRetry) {
+            } else if ((status == 412 || status == 409) &&
+                conflictAttempt < MAX_SYNC_CONFLICT_RETRIES
+            ) {
                 // (v2.9.0 F1) Another device pushed between our
-                // pull and push: pull-merge its state, then push
-                // the merged result once with the fresh ETag.
+                // pull and push: pull-merge its latest state
+                // (tombstones and per-row latest-wins merge in
+                // the engine import, untouched here), then push
+                // the merged result with the fresh ETag. Bounded
+                // to MAX_SYNC_CONFLICT_RETRIES pull-merge
+                // retries with a small growing delay, so a busy
+                // account settles instead of failing on the
+                // first race — and never loops forever.
+                delay(400L * (conflictAttempt + 1))
                 lastSyncEtag = ""
                 lastSyncHash = ""
                 syncKnownAbsent = false
                 // (login-restore fix) Same blind-push guard on
-                // the conflict retry: if the re-pull fails, do
+                // every conflict retry: if the re-pull fails, do
                 // not push without a precondition.
                 if (!pullSync(fromPush = true) &&
                     lastSyncEtag.isBlank() && !syncKnownAbsent
@@ -1605,11 +1647,23 @@ class AccountViewModel(
                     _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync failed")) }
                     false
                 } else {
-                    cloudBackupNow(
+                    cloudBackupNowLocked(
                         force = force, quiet = quiet,
-                        pullFirst = false, isConflictRetry = true,
+                        pullFirst = false,
+                        conflictAttempt = conflictAttempt + 1,
                     )
                 }
+            } else if (status == 412 || status == 409) {
+                // Conflict retries exhausted: friendly, actionable
+                // text — never the Worker's raw message. The dirty
+                // flag stands, so the change retries on the next
+                // schedule / cold start / manual Sync.
+                _uiState.update {
+                    it.copy(backup = it.backup.copy(
+                        lastSyncError = "Another device updated your account — please tap Sync again",
+                    ))
+                }
+                false
             } else {
                 val msg = data.optJSONObject("json")?.str("message", "") ?: ""
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = msg.ifBlank { "Sync failed" })) }
@@ -1924,6 +1978,7 @@ class AccountViewModel(
                 // change: the push must still happen (an offline
                 // repo delete sat dirty forever behind 304s).
                 if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
+                clearStaleSyncError()
                 return true
             }
             if (status == 404) {
@@ -1931,6 +1986,7 @@ class AccountViewModel(
                 lastSyncEtag = ""
                 lastSyncHash = ""
                 if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
+                clearStaleSyncError()
                 return true
             }
             if (status != 200) return false
@@ -1943,6 +1999,7 @@ class AccountViewModel(
             if (hash == lastSyncHash) {
                 if (etag.isNotBlank()) lastSyncEtag = etag
                 if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
+                clearStaleSyncError()
                 return true
             }
             val json = data.optJSONObject("json") ?: return false
@@ -1964,6 +2021,7 @@ class AccountViewModel(
                 lastSyncHash = hash
                 if (etag.isNotBlank()) lastSyncEtag = etag
                 syncKnownAbsent = false
+                clearStaleSyncError()
                 return true
             }
             val imported = callData(
@@ -1978,9 +2036,33 @@ class AccountViewModel(
             loadSettings()
             onProvidersRestored?.invoke()
             onSyncStateChanged?.invoke()
-            // A local change was waiting behind this pull: push
-            // the merged state (debounced, pull-first inside).
-            if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
+            // The import healed provider rows locally (local state
+            // now differs from the snapshot just pulled): that
+            // healed state must reach the account, or every later
+            // pull/restore re-heals the same stale snapshot.
+            val healedProviders = imported.optInt("healedProviders", 0)
+            if (healedProviders > 0 && fromPush) {
+                // The push that called this pull exports and pushes
+                // the healed state itself right after — scheduling
+                // here would cancel that in-flight push job and
+                // could loop pull -> heal -> push -> pull. Only
+                // mark dirty, so if that push fails the healed
+                // state still retries instead of being forgotten;
+                // a successful push clears the flag as usual.
+                writeSetting(
+                    "cloudSyncDirtyAt",
+                    System.currentTimeMillis().toString(),
+                )
+            }
+            // A local change was waiting behind this pull, or the
+            // import healed providers: push the merged/healed
+            // state (debounced, pull-first inside). No loop: the
+            // healed push pulls first and sees this snapshot's
+            // ETag/hash (304 / unchanged, no re-import, no new
+            // healing), then pushes; the next pull is a 304.
+            if ((dirtyAt > 0L || healedProviders > 0) && !fromPush) {
+                scheduleCloudBackup()
+            }
             return true
         } catch (e: CancellationException) {
             throw e
@@ -1989,6 +2071,18 @@ class AccountViewModel(
             return false
         } finally {
             pullInFlight.set(false)
+        }
+    }
+
+    /** A proven sync success (push 200, or a pull that proved the
+     * account state: 304 / 404 / unchanged / empty / imported)
+     * clears any stale error an earlier failure left behind, so
+     * Settings never keeps showing "Last sync error" after sync
+     * has recovered. Text only — the restore-failed upload block
+     * keeps its own clearing rule in [clearRestoreFailed]. */
+    private fun clearStaleSyncError() {
+        if (_uiState.value.backup.lastSyncError != null) {
+            _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = null)) }
         }
     }
 
