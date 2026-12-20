@@ -60,8 +60,8 @@ check('silent refresh keeps selected tab', hvm.includes('silentApplySeq') &&
 
 // Poster paint path untouched by enrichment/update.
 check('home card poster from item.poster', hs.includes('PosterImage(') && hs.includes('item.poster'));
-check('version name production 2.9.9',
-  read('app/build.gradle.kts').includes('versionName = "2.9.9"'));
+check('version name production 2.10.0',
+  read('app/build.gradle.kts').includes('versionName = "2.10.0"'));
 
 console.log(`poster-regression checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
