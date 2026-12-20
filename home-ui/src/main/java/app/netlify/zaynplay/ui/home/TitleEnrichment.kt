@@ -37,6 +37,36 @@ object FeedSectionGate {
     // (RequestsHelper maxRequestsPerHost), which is the
     // bound that protects any single host / resolve traffic.
     val semaphore = Semaphore(10)
+
+    // Neighbour pre-load lane: at most 2 background section calls,
+    // and only while NO foreground feed is loading. A plain shared
+    // semaphore has no priority — background sections that entered
+    // first held permits the selected provider's rails then queued
+    // behind. Background work now yields structurally: it never
+    // starts during a foreground feed, and the foreground fan-out
+    // always has the full 10-permit budget to itself.
+    private val backgroundSemaphore = Semaphore(2)
+
+    /**
+     * Run [block] as background (neighbour) section work, or return
+     * null without running it when foreground work owns the budget.
+     * Callers treat null as "stop this round", never as an error and
+     * never as a negative-cache signal.
+     */
+    suspend fun <T> withBackgroundPermit(block: suspend () -> T): T? {
+        if (TitleEnricher.isForegroundFeedActive() ||
+            TitleEnricher.isForegroundBusy()
+        ) return null
+        return backgroundSemaphore.withPermit {
+            if (TitleEnricher.isForegroundFeedActive() ||
+                TitleEnricher.isForegroundBusy()
+            ) {
+                null
+            } else {
+                semaphore.withPermit { block() }
+            }
+        }
+    }
 }
 
 /**
@@ -544,6 +574,31 @@ class TitleEnricher(
         "${item.repoId}|${item.apiName.ifBlank { item.providerName }}|${item.url}"
             .ifBlank { item.id }
 
+    // Cheap-card classification + cooldown key forms, computed
+    // ONCE per queued card. Drain/enqueue used to recompute both
+    // (regex/OTT parsing + list building) for every pending card
+    // on every pick — quadratic over a large blank feed.
+    private val cheapByKey = ConcurrentHashMap<String, Boolean>()
+    private val probeKeysByKey = ConcurrentHashMap<String, List<String>>()
+
+    private fun cheapOf(item: HomeItem): Boolean {
+        val key = itemKey(item)
+        cheapByKey[key]?.let { return it }
+        if (cheapByKey.size > 4000) cheapByKey.clear()
+        val cheap = cheapOf(item)
+        cheapByKey[key] = cheap
+        return cheap
+    }
+
+    private fun probeKeysOf(item: HomeItem): List<String> {
+        val key = itemKey(item)
+        probeKeysByKey[key]?.let { return it }
+        if (probeKeysByKey.size > 4000) probeKeysByKey.clear()
+        val keys = cooldownKeys(item)
+        probeKeysByKey[key] = keys
+        return keys
+    }
+
     private fun isBlankCard(item: HomeItem): Boolean {
         val blankTitle = item.title.isBlank() ||
             item.title.trim().equals("Untitled", ignoreCase = true) ||
@@ -616,6 +671,13 @@ class TitleEnricher(
                 val keep = bounded.map { itemKey(it) }.toSet() + pending.keys
                 priorityKeys.retainAll(keep)
             }
+            // Already at the front in viewport order (repeated
+            // snapshot emissions): no rebuild.
+            val boundedKeys = bounded.map { itemKey(it) }
+                .filter { it !in inFlight }
+            if (pending.keys.take(boundedKeys.size) == boundedKeys) {
+                // fall through to kick below
+            } else {
             // Front, in viewport order. A card the OTHER queue
             // is probing still queues here (drain eligibility
             // skips it while sharedProbeKeys holds it) instead
@@ -632,6 +694,7 @@ class TitleEnricher(
             while (pending.size > MAX_PENDING) {
                 val oldest = pending.keys.lastOrNull() ?: break
                 pending.remove(oldest)
+            }
             }
         }
         kick()
@@ -701,7 +764,7 @@ class TitleEnricher(
                 // (v2.9.3) CNC blank title is must-heal: a
                 // rest/cooldown stamp never makes it
                 // "already known" — only pending/in-flight do.
-                val cncMustHeal = CncTitleResolver.isCheapTitleCard(item)
+                val cncMustHeal = cheapOf(item)
                 val alreadyKnown = pending.containsKey(key) ||
                     key in inFlight ||
                     (!cncMustHeal && (
@@ -714,10 +777,10 @@ class TitleEnricher(
             fun titleTier(item: HomeItem): Int =
                 if (item.title.isBlank() || item.title.trim().equals("Untitled", true) ||
                     item.title.trim().equals("null", true)) 0 else 1
-            val orderedNew = needsHeal.sortedBy { titleTier(it) }
-            val freshCnc = orderedNew.count {
-                CncTitleResolver.isCheapTitleCard(it)
-            }
+            // Stable partition, not a sort: title tier is binary.
+            val (newTitles, newPosters) = needsHeal.partition { titleTier(it) == 0 }
+            val orderedNew = newTitles + newPosters
+            val freshCnc = orderedNew.count { cheapOf(it) }
             if (freshCnc > 0) {
                 val q = cncQueued.addAndGet(freshCnc)
                 Log.i("CncTitle", "coverage queued=$q healed=${cncHealed.get()} failed=${cncFailed.get()} pending=${pending.size}")
@@ -736,7 +799,9 @@ class TitleEnricher(
                 if (existing != null) merged[key] = existing
                 else if (key in freshKeys) merged[key] = item
             }
-            for (item in blankCandidates.sortedBy { titleTier(it) }) {
+            val (candTitles, candPosters) =
+                blankCandidates.partition { titleTier(it) == 0 }
+            for (item in candTitles + candPosters) {
                 val key = itemKey(item)
                 if (key in merged) continue
                 val existing = pending[key]
@@ -744,7 +809,10 @@ class TitleEnricher(
                 else if (key in freshKeys) merged[key] = item
             }
             for ((k, v) in pending) if (k !in merged) merged[k] = v
-            if (merged.keys.toList() != pending.keys.toList() || freshKeys.isNotEmpty()) {
+            if (freshKeys.isNotEmpty() ||
+                merged.size != pending.size ||
+                !merged.keys.zip(pending.keys).all { (a, b) -> a == b }
+            ) {
                 pending.clear()
                 pending.putAll(merged)
                 added = true
@@ -826,82 +894,69 @@ class TitleEnricher(
         // in-flight probes too, as the old batch shape did.
         val parentJob = currentCoroutineContext()[Job]
         while (true) {
-            // Launch while a lane slot is free and an eligible
-            // card for that lane waits.
-            while (true) {
-                var pickCheap = false
-                val next: HomeItem? = synchronized(lock) {
-                    active.keys.removeAll { !it.isActive }
-                    val feedActive = isForegroundFeedActive()
-                    val foregroundBusy = playbackActive ||
-                        isForegroundSearchActive() ||
-                        System.currentTimeMillis() < foregroundBusyUntilMs
-                    fun eligible(item: HomeItem, cheap: Boolean): Boolean {
-                        if (foregroundBusy) return false
-                        // (v2.9.4) Titles first priority: while
-                        // a feed loads, only visible/priority
-                        // cards heal (cheap included) — the
-                        // background wave parks instead of
-                        // competing with sections/posters and
-                        // the visible titles themselves.
+            // Pick a BATCH in one scan: the old shape re-mapped,
+            // re-filtered and re-sorted the whole pending set for
+            // every single pick (quadratic over a blank feed, with
+            // cheap-classification recomputed per card per pick).
+            // One pass collects eligible priority cards then
+            // eligible normal cards, each in queue order; lane
+            // slots are claimed in that order until both lanes
+            // are full.
+            val picks: List<Pair<HomeItem, Boolean>> = synchronized(lock) {
+                active.keys.removeAll { !it.isActive }
+                val feedActive = isForegroundFeedActive()
+                val now = System.currentTimeMillis()
+                val foregroundBusy = playbackActive ||
+                    isForegroundSearchActive() ||
+                    now < foregroundBusyUntilMs
+                if (foregroundBusy || pending.isEmpty()) {
+                    emptyList()
+                } else {
+                    var activeNonCheap = active.values.count { !it }
+                    val priorityEligible = mutableListOf<Pair<String, HomeItem>>()
+                    val normalEligible = mutableListOf<Pair<String, HomeItem>>()
+                    for ((key, item) in pending) {
+                        val cheap = cheapOf(item)
+                        val priority = key in priorityKeys
                         // (v2.9.5) Title-first: cheap CNC titles
                         // never park behind feed/posters; only
-                        // non-cheap full loads park.
-                        if (feedActive && !cheap && itemKey(item) !in priorityKeys) return false
-                        if (cooldownKeys(item).any { it in sharedProbeKeys }) return false
-                        // (v2.9.5) Cross-VM duplicate guard:
-                        // a card in retry backoff is not
-                        // eligible from the other queue either.
-                        if (cooldownKeys(item).any {
-                                (cooldownUntil[it] ?: 0L) > System.currentTimeMillis()
-                            }) return false
-                        return true
+                        // non-cheap full loads park (priority
+                        // non-cheap still runs via the feed lane).
+                        if (feedActive && !cheap && !priority) continue
+                        val probeKeys = probeKeysOf(item)
+                        if (probeKeys.any { it in sharedProbeKeys }) continue
+                        // (v2.9.5) Cross-VM duplicate guard: a card
+                        // in retry backoff is not eligible from
+                        // the other queue either.
+                        if (probeKeys.any { (cooldownUntil[it] ?: 0L) > now }) continue
+                        if (priority) priorityEligible.add(key to item)
+                        else normalEligible.add(key to item)
                     }
-                    val activeNonCheap = active.values.count { !it }
-                    // Visible first, then queue order; within
-                    // that order take the first card whose LANE
-                    // has a free slot, so a full non-cheap lane
-                    // never blocks cheap cards behind it (and a
-                    // full cheap lane never blocks non-cheap).
-                    // Parked non-visible attempts may occupy the
-                    // non-cheap slots when a feed starts; a
-                    // visible card still launches (shared/feed
-                    // semaphores bound real network work).
-                    val ordered = pending.values
-                        .map { it to CncTitleResolver.isCheapTitleCard(it) }
-                        .filter { eligible(it.first, it.second) }
-                        .sortedBy {
-                            if (itemKey(it.first) in priorityKeys) 0 else 1
-                        }
-                    var chosen: HomeItem? = null
-                    for ((cand, candCheap) in ordered) {
+                    val chosen = mutableListOf<Pair<HomeItem, Boolean>>()
+                    for ((key, cand) in priorityEligible + normalEligible) {
+                        val candCheap = cheapOf(cand)
                         if (candCheap) {
-                            if (tryAcquireCheapSlot(itemKey(cand) in priorityKeys)) {
-                                chosen = cand
-                                pickCheap = true
-                                break
+                            if (tryAcquireCheapSlot(key in priorityKeys)) {
+                                chosen.add(cand to true)
                             }
                         } else {
                             val slotFree = activeNonCheap < CONCURRENCY ||
-                                (feedActive &&
-                                    itemKey(cand) in priorityKeys &&
+                                (feedActive && key in priorityKeys &&
                                     activeNonCheap < CONCURRENCY + 2)
                             if (slotFree) {
-                                chosen = cand
-                                pickCheap = false
-                                break
+                                chosen.add(cand to false)
+                                activeNonCheap++
                             }
                         }
                     }
-                    if (chosen != null) {
-                        pending.remove(itemKey(chosen))
-                        inFlight.add(itemKey(chosen))
-                        chosen
-                    } else {
-                        null
+                    for ((cand, _) in chosen) {
+                        pending.remove(itemKey(cand))
+                        inFlight.add(itemKey(cand))
                     }
+                    chosen
                 }
-                if (next == null) break
+            }
+            for ((next, pickCheap) in picks) {
                 val job = scope.launch(Dispatchers.IO + Job(parentJob)) {
                     try {
                         attempt(next)
@@ -909,7 +964,7 @@ class TitleEnricher(
                         synchronized(lock) { inFlight.remove(itemKey(next)) }
                         // Backstop: a cancelled/errored attempt
                         // must never leak its shared-probe mark.
-                        sharedProbeKeys.removeAll(cooldownKeys(next).toSet())
+                        sharedProbeKeys.removeAll(probeKeysOf(next).toSet())
                     }
                 }
                 if (pickCheap) {
