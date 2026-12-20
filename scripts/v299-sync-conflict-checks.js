@@ -26,4 +26,5 @@ let stored='E0';const cas=(expected,next)=>{if(stored!==expected)return 0;stored
 check('model CAS one winner',cas('E0','A')===1&&cas('E0','B')===0&&stored==='A');
 check('refresh manifest raw only no jsdelivr fallback',!repoMgr.includes('alternateFetchUrl')&&repoMgr.includes('rawFormOfJsDelivr(converted)'));
 check('refresh manifest always cache-bust',repoMgr.includes('Always cache-bust')&&repoMgr.includes('"zp=" + System.currentTimeMillis()'));
+check('pluginLists hash query preserved',repoMgr.includes('plugins.json?v=<hash>')&&repoMgr.includes('if (fetchUrl.contains("?")) "&" else "?"'));
 console.log(`v299 sync-conflict checks: ${ok} PASS / ${fail} FAIL`);process.exit(fail?1:0);
