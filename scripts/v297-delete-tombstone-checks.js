@@ -29,14 +29,14 @@ const main = read('app/src/main/java/app/netlify/zaynplay/MainActivity.kt');
 const worker = read('cloud/worker.js');
 
 // ---- version ----
-check('version 2.10.3-test1/3003',
+check('version 2.10.3-test2/3003',
   read('app/build.gradle.kts').includes('versionCode = 3003') &&
-  read('app/build.gradle.kts').includes('versionName = "2.10.3-test1"'));
+  read('app/build.gradle.kts').includes('versionName = "2.10.3-test2"'));
 const readme = read('README.md');
-check('readme badge 2.10.3-test1', readme.includes('badge/version-2.10.3--test1'));
+check('readme badge 2.10.3-test2', readme.includes('badge/version-2.10.3--test1'));
 check('readme changelog generic, no admin/ban mention',
   !/admin|ban/i.test(readme.slice(
-    readme.indexOf("## What's new in v2.10.3-test1"),
+    readme.indexOf("## What's new in v2.10.3-test2"),
     readme.indexOf("## What's new in v2.10.1"))));
 
 // ---- (1) addedAt side map + tombstone comparison ----
