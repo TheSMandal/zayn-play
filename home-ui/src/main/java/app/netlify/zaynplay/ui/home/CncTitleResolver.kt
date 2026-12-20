@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -72,6 +73,47 @@ object CncTitleResolver {
 
     /** Worker batch fetcher (auth inside): items JSON -> titles JSON. */
     @Volatile var batchFetcher: ((String) -> String)? = null
+
+    // Playback/content-load gate for BULK title work. Bulk
+    // whole-feed healing used to bypass TitleEnricher's
+    // playback gate entirely: hundreds of async(IO) title
+    // flights kept hitting the same backend (post.php /
+    // Worker batch) and the shared IO dispatcher while a
+    // CNC play was resolving/playing — traffic CloudStream
+    // never generates. Play starting now cancels bulk-only
+    // flights + direct calls and bulk passes stop launching;
+    // single priority titleFor (visible card / play-title
+    // repair) is never gated, so instant titles keep
+    // working, and the enrichment queue backstop resumes
+    // bulk misses after playback.
+    private val playbackGateSeq =
+        java.util.concurrent.atomic.AtomicLong(0)
+
+    fun onPlaybackStarted() {
+        playbackGateSeq.incrementAndGet()
+        var cancelled = 0
+        for ((key, flight) in flights) {
+            if (flight.bulkOnly.get()) {
+                flight.job?.cancel()
+                flight.done.complete("")
+                flights.remove(key, flight)
+                cancelled++
+            }
+        }
+        for (call in bulkDirectCalls) {
+            try { call.cancel() } catch (e: Exception) { }
+        }
+        bulkDirectCalls.clear()
+        synchronized(batchQueue) {
+            batchQueue.removeAll { it.bulk }
+        }
+        if (cancelled > 0) {
+            Log.i("CncTitle", "playback gate: cancelled bulk flights=$cancelled")
+        }
+    }
+
+    private fun playbackActive(): Boolean =
+        TitleEnricher.playbackActive
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -207,7 +249,7 @@ object CncTitleResolver {
         ),
     )
 
-    suspend fun titleFor(item: HomeItem, priority: Boolean = false, force: Boolean = false): String {
+    suspend fun titleFor(item: HomeItem, priority: Boolean = false, force: Boolean = false, bulk: Boolean = false): String {
         if (item.title.isNotBlank() &&
             !item.title.trim().equals("Untitled", ignoreCase = true) &&
             !item.title.trim().equals("null", ignoreCase = true)
@@ -236,33 +278,46 @@ object CncTitleResolver {
         // recorded even when every caller already timed out
         // — the old shape recorded neither on caller timeout,
         // so a slow backend was re-probed on every derive.
-        val flight = CompletableDeferred<String>()
+        val flight = Flight(
+            CompletableDeferred(),
+            java.util.concurrent.atomic.AtomicBoolean(bulk),
+        )
         val existing = flights.putIfAbsent(key, flight)
-        if (existing != null) return existing.await()
-        flightScope.launch {
+        if (existing != null) {
+            // A non-bulk waiter makes the flight uncancellable
+            // by the playback gate (instant titles win).
+            if (!bulk) existing.bulkOnly.set(false)
+            return existing.done.await()
+        }
+        flight.job = flightScope.launch {
             try {
                 val title = withTimeoutOrNull(FLIGHT_TIMEOUT_MS) {
-                    raceTitle(ott, id, priority)
+                    raceTitle(ott, id, priority, bulk)
                 } ?: ""
                 if (title.isNotBlank()) {
                     if (cache.size > MAX_CACHE) cache.clear()
                     cache[key] = title
                     negativeUntil.remove(key)
-                } else {
+                } else if (!bulk || !playbackActive()) {
+                    // A gate-cancelled bulk flight records no
+                    // negative rest: titles must heal at once
+                    // when the user returns to the feed.
                     if (negativeUntil.size > MAX_CACHE) {
                         negativeUntil.clear()
                     }
                     negativeUntil[key] =
                         System.currentTimeMillis() + NEGATIVE_MS
                 }
-                flight.complete(title)
+                flight.done.complete(title)
+            } catch (e: CancellationException) {
+                flight.done.complete("")
             } catch (e: Exception) {
-                flight.complete("")
+                flight.done.complete("")
             } finally {
                 flights.remove(key, flight)
             }
         }
-        return flight.await()
+        return flight.done.await()
     }
 
 
@@ -288,6 +343,13 @@ object CncTitleResolver {
             .distinctBy { "${ottFor(it.providerName, it.apiName)}|${cncIdOf(it.url)}" }
         // Repeated derives must not relaunch the whole bulk:
         // keys already bulk-healing are skipped this pass.
+        // Playback gate: bulk never starts during playback.
+        // Priority bulk is the feed's own instant-title work
+        // (allowed during feed load); neighbour bulk also
+        // yields to foreground content load.
+        if (playbackActive()) return 0
+        if (!priority && TitleEnricher.isForegroundBusy()) return 0
+        val gateSeq = playbackGateSeq.get()
         val targets = all.filter {
             bulkInFlight.add("${ottFor(it.providerName, it.apiName)}|${cncIdOf(it.url)}")
         }
@@ -297,10 +359,29 @@ object CncTitleResolver {
             val misses = java.util.Collections.synchronizedList(mutableListOf<HomeItem>())
             coroutineScope {
                 list.map { item ->
+                    // Bounded bulk dispatcher: the old
+                    // async(Dispatchers.IO) per card put
+                    // hundreds of bulk coroutines on the
+                    // shared IO pool against playback
+                    // resolve/probes. 12 bulk lanes max.
                     async(Dispatchers.IO) {
-                        val t = withTimeoutOrNull(9_000L) {
-                            titleFor(item, priority, force)
-                        } ?: ""
+                        if (playbackActive() ||
+                            playbackGateSeq.get() != gateSeq
+                        ) {
+                            misses.add(item)
+                            return@async
+                        }
+                        val t = bulkSemaphore.withPermit {
+                            if (playbackActive() ||
+                                playbackGateSeq.get() != gateSeq
+                            ) {
+                                ""
+                            } else {
+                                withTimeoutOrNull(9_000L) {
+                                    titleFor(item, priority, force, bulk = true)
+                                } ?: ""
+                            }
+                        }
                         if (t.isNotBlank()) {
                             healed.incrementAndGet()
                             onTitle(item, t)
@@ -312,7 +393,10 @@ object CncTitleResolver {
         }
         try {
             val misses = pass(targets, force = false)
-            if (misses.isNotEmpty()) pass(misses, force = true)
+            // No force-retry pass into a running playback.
+            if (misses.isNotEmpty() && !playbackActive() &&
+                playbackGateSeq.get() == gateSeq
+            ) pass(misses, force = true)
         } finally {
             for (item in targets) {
                 bulkInFlight.remove(
@@ -327,9 +411,28 @@ object CncTitleResolver {
         java.util.Collections.newSetFromMap(
             java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
+    private class Flight(
+        val done: CompletableDeferred<String>,
+        val bulkOnly: java.util.concurrent.atomic.AtomicBoolean,
+    ) {
+        @Volatile var job: Job? = null
+    }
+
     /** In-flight probes by ott|id (single-flight, above). */
-    private val flights =
-        ConcurrentHashMap<String, CompletableDeferred<String>>()
+    private val flights = ConcurrentHashMap<String, Flight>()
+
+    // At most 12 bulk cards actively probing at once;
+    // the rest suspend on the semaphore, off the shared
+    // IO threads playback resolve/probes need.
+    private val bulkSemaphore = Semaphore(12)
+
+    /** Direct OkHttp calls owned by bulk flights, cancelled
+     * outright when playback starts (coroutine cancellation
+     * alone cannot interrupt a blocking execute()). */
+    private val bulkDirectCalls =
+        java.util.Collections.newSetFromMap(
+            ConcurrentHashMap<okhttp3.Call, Boolean>(),
+        )
     private val flightScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // Whole-flight bound: deduped legs are at most 3 x 7 s
@@ -351,6 +454,7 @@ object CncTitleResolver {
      */
     private suspend fun raceTitle(
         ott: String, id: String, priority: Boolean,
+        bulk: Boolean = false,
     ): String = coroutineScope {
         val winner = CompletableDeferred<String>()
         var remaining = 2
@@ -368,7 +472,7 @@ object CncTitleResolver {
         val batchJob = launch {
             settle(try {
                 withTimeoutOrNull(if (priority) 4_000L else 6_000L) {
-                    batchTitle(ott, id, priority)
+                    batchTitle(ott, id, priority, bulk)
                 } ?: ""
             } catch (e: CancellationException) {
                 throw e
@@ -377,7 +481,7 @@ object CncTitleResolver {
         val directJob = launch {
             if (!priority) delay(600L)
             settle(try {
-                fetchTitle(ott, id, priority)
+                fetchTitle(ott, id, priority, bulk)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) { "" })
@@ -403,15 +507,20 @@ object CncTitleResolver {
         val priority: Boolean,
         val seq: Long,
         val done: CompletableDeferred<String>,
+        val bulk: Boolean = false,
     )
     private val batchQueue = mutableListOf<BatchWaiter>()
     private val batchSeq = java.util.concurrent.atomic.AtomicLong(0)
     private var batchDraining = false
 
-    private suspend fun batchTitle(ott: String, id: String, priority: Boolean): String {
+    private suspend fun batchTitle(
+        ott: String, id: String, priority: Boolean,
+        bulk: Boolean = false,
+    ): String {
         if (batchFetcher == null) return ""
         val waiter = BatchWaiter(
-            ott, id, priority, batchSeq.incrementAndGet(), CompletableDeferred(),
+            ott, id, priority, batchSeq.incrementAndGet(),
+            CompletableDeferred(), bulk,
         )
         val startDrain = synchronized(batchQueue) {
             batchQueue.add(waiter)
@@ -426,7 +535,14 @@ object CncTitleResolver {
                 drainBatch()
             }
         }
-        val result = withTimeoutOrNull(10_000L) { waiter.done.await() }
+        val result = try {
+            withTimeoutOrNull(10_000L) { waiter.done.await() }
+        } catch (e: CancellationException) {
+            // Gate-cancelled bulk waiter leaves the queue at
+            // once instead of riding the next Worker chunk.
+            synchronized(batchQueue) { batchQueue.remove(waiter) }
+            throw e
+        }
         if (result == null) synchronized(batchQueue) { batchQueue.remove(waiter) }
         return result ?: ""
     }
@@ -487,24 +603,29 @@ object CncTitleResolver {
         }
     }
 
-    private suspend fun fetchTitle(ott: String, id: String, priority: Boolean): String {
+    private suspend fun fetchTitle(
+        ott: String, id: String, priority: Boolean,
+        bulk: Boolean = false,
+    ): String {
         // One client, no DNS-leg racing. Background probes
         // additionally hold the 24-wide background permit so
         // visible probes keep reserved multiplex slots.
         return if (priority) {
             directSemaphore.withPermit {
-                withContext(Dispatchers.IO) { fetchTitleDirect(ott, id) }
+                withContext(Dispatchers.IO) { fetchTitleDirect(ott, id, bulk) }
             }
         } else {
             directBackgroundSemaphore.withPermit {
                 directSemaphore.withPermit {
-                    withContext(Dispatchers.IO) { fetchTitleDirect(ott, id) }
+                    withContext(Dispatchers.IO) { fetchTitleDirect(ott, id, bulk) }
                 }
             }
         }
     }
 
-    private fun fetchTitleDirect(ott: String, id: String): String = try {
+    private fun fetchTitleDirect(
+        ott: String, id: String, bulk: Boolean = false,
+    ): String = try {
         val req = Request.Builder()
             .url("$BASE?id=" + URLEncoder.encode(id, "UTF-8"))
             .header("User-Agent", UA)
@@ -512,7 +633,10 @@ object CncTitleResolver {
             .header("Referer", "https://tv.imgcdn.kim/newtv/")
             .header("Accept", "application/json")
             .build()
-        directClient().newCall(req).execute().use { resp ->
+        val call = directClient().newCall(req)
+        if (bulk) bulkDirectCalls.add(call)
+        try {
+            call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 Log.i("CncTitle", "ott=$ott direct http=${resp.code}")
                 return@use ""
@@ -525,6 +649,9 @@ object CncTitleResolver {
                         it.isNotBlank() && !it.equals("null", ignoreCase = true)
                     }
                 } ?: ""
+            }
+        } finally {
+            bulkDirectCalls.remove(call)
         }
     } catch (e: Exception) {
         Log.i("CncTitle", "ott=$ott direct fail=${e.javaClass.simpleName}")
