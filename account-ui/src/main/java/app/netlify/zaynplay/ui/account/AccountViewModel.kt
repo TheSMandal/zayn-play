@@ -286,6 +286,30 @@ class AccountViewModel(
         }
     }
 
+    /** (v2.9.7 delete-stays-deleted) Offline queue retry: a
+     * persisted dirty flag (e.g. a repo deleted while offline,
+     * then the app killed inside the debounce) must push on the
+     * next app open / resume, not wait for an unrelated change.
+     * The push itself is pull-first with the ETag guard, so a
+     * still-offline device simply keeps the flag for the next
+     * open/resume/quiet-pull. No-op when a push is already
+     * queued or nothing is dirty. */
+    fun retryDirtySync() {
+        if (cloudPushJob?.isActive == true) return
+        viewModelScope.launch(Dispatchers.IO) {
+            loadSettingsAwait()
+            val dirtyAt = settingString("cloudSyncDirtyAt", "")
+                .toLongOrNull() ?: 0L
+            if (dirtyAt <= 0L) return@launch
+            refreshSignedInAwait()
+            if (_uiState.value.signedIn &&
+                cloudPushJob?.isActive != true
+            ) {
+                scheduleCloudBackup(immediate = true)
+            }
+        }
+    }
+
     /** (v2.1.29 account provider state) Cold start already signed
      * in, but no ON provider locally (restore missed, data cleared,
      * first start after reinstall-login): pull the account snapshot
@@ -320,6 +344,9 @@ class AccountViewModel(
                 }
                 return@launch
             }
+            // (v2.9.7) A dirty flag left by an offline change
+            // (repo delete included) retries its push on open.
+            retryDirtySync()
             // (v2.1.39 sync audit) Raw local truth in one read:
             // installed repos + ON rows. Zero repos on a signed-in
             // device is a wiped/partially-restored device, never an
@@ -1892,11 +1919,18 @@ class AccountViewModel(
             if (lastSyncEtag.isNotBlank()) params.put("etag", lastSyncEtag)
             val data = callRaw("cloudHttp", params)
             val status = data.optInt("status", 0)
-            if (status == 304) return true
+            if (status == 304) {
+                // (v2.9.7) Unchanged snapshot + waiting local
+                // change: the push must still happen (an offline
+                // repo delete sat dirty forever behind 304s).
+                if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
+                return true
+            }
             if (status == 404) {
                 syncKnownAbsent = true
                 lastSyncEtag = ""
                 lastSyncHash = ""
+                if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
                 return true
             }
             if (status != 200) return false
@@ -1908,6 +1942,7 @@ class AccountViewModel(
             val etag = data.str("etag", "")
             if (hash == lastSyncHash) {
                 if (etag.isNotBlank()) lastSyncEtag = etag
+                if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
                 return true
             }
             val json = data.optJSONObject("json") ?: return false
