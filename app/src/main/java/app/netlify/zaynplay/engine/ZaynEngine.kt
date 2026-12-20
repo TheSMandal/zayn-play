@@ -2567,15 +2567,20 @@ class ZaynEngine(
         }
         fun scanClass(cls: Class<*>, target: Any?) {
             var c: Class<*>? = cls
-            while (c != null && c != Any::class.java) {
-                for (f in c.declaredFields) {
+            while (true) {
+                // Immutable snapshot: smart-casting the mutable
+                // `c` inside the loop is a compile error (it is
+                // reassigned below), so bind it once per pass.
+                val cur: Class<*> = c ?: break
+                if (cur == Any::class.java) break
+                for (f in cur.declaredFields) {
                     val isStatic = java.lang.reflect.Modifier
                         .isStatic(f.modifiers)
                     if (isStatic || target != null) {
                         clearField(f, if (isStatic) null else target)
                     }
                 }
-                c = c.superclass
+                c = cur.superclass
             }
         }
         // Reachable objects from the API instance (companion,
@@ -2592,8 +2597,10 @@ class ZaynEngine(
                 scanClass(obj.javaClass, obj)
                 if (depth >= 2) continue
                 var c: Class<*>? = obj.javaClass
-                while (c != null && c != Any::class.java) {
-                    for (f in c.declaredFields) {
+                while (true) {
+                    val cur: Class<*> = c ?: break
+                    if (cur == Any::class.java) break
+                    for (f in cur.declaredFields) {
                         try {
                             if (f.type.isPrimitive) continue
                             f.isAccessible = true
@@ -2612,7 +2619,7 @@ class ZaynEngine(
                         } catch (e: Exception) {
                         }
                     }
-                    c = c.superclass
+                    c = cur.superclass
                 }
             }
         } catch (e: Exception) {
