@@ -1440,16 +1440,33 @@ class ZaynEngine(
     @Volatile private var warmDeferred:
         kotlinx.coroutines.Deferred<Pair<ResolvedLinks?, String?>>? = null
     @Volatile private var warmProviderName: String = ""
+    @Volatile private var warmRepoId: String = ""
+    // Newest queued warm while one is active: switching title
+    // used to drop the new title's warm entirely ("already
+    // warming — skipping"), so its Play paid the cold probe.
+    // Only the newest queued request survives; it starts when
+    // the active warm settles, unless cancelled on exit.
+    @Volatile private var queuedWarmParams: JSONObject? = null
+    private val warmQueueLock = Any()
+
+    /** Repo identity match: both present must be equal; a
+     * blank side is the legacy caller that cannot prove repo
+     * identity and keeps the old name+data matching. */
+    private fun repoIdentityMatches(a: String, b: String): Boolean =
+        a.isBlank() || b.isBlank() || a == b
 
     private fun linkPrefetchKey(params: JSONObject): String? {
         val data = params.str("episodeData", "").ifBlank { params.str("data", "") }
         if (data.isBlank()) return null
-        // (v2.3.0) No repoId in the key: the warm caller sends
-        // the item's repoId while Play re-derives it from the
-        // provider list — a blank-vs-present difference made the
-        // slot miss and forced the second loadLinks. Provider +
-        // episode + data hash is the real identity.
-        return "${params.str("providerName", "")}|" +
+        // Repo identity rides the key when present: the same
+        // provider name + same data string from two repos are
+        // two different play targets, and the old repo-less key
+        // let one repo's warm slot be consumed by the other.
+        // Blank repoId stays blank in the key (legacy caller);
+        // matching treats blank as unproven, never as equal
+        // proof (see repoIdentityMatches).
+        return "${params.str("repoId", "")}|" +
+            "${params.str("providerName", "")}|" +
             "${params.str("ep", "")}|${sha256Hex16(data)}"
     }
     private var lastPlayRequestId: String? = null
@@ -3709,6 +3726,7 @@ class ZaynEngine(
                 // (v1.0.23 D) Background mirror-probe warming (see
                 // warmLinks): fire-and-forget, replies at once.
                 "warmLinks" -> warmLinks(params)
+                "warmLinksCancel" -> warmLinksCancel()
                 "play" -> play(params, requestId)
                 "playerControl" -> playerControl(params, requestId)
                 "playerTracks" -> ok(playerTracks())
@@ -10472,8 +10490,13 @@ class ZaynEngine(
                 return ok(JSONObject().put("warming", true))
             }
             if (!warmLinksActive.compareAndSet(false, true)) {
-                EngineLogger.log("bridge", "warmLinks already warming provider=$providerName — skipping duplicate")
-                return ok(JSONObject().put("warming", false))
+                // Queue the NEWEST request instead of dropping
+                // it: it starts when the active warm settles.
+                synchronized(warmQueueLock) {
+                    queuedWarmParams = JSONObject(params.toString())
+                }
+                EngineLogger.log("bridge", "warmLinks queued newest provider=$providerName")
+                return ok(JSONObject().put("warming", true).put("queued", true))
             }
             existing?.deferred?.cancel()
             val paramsCopy = JSONObject(params.toString())
@@ -10506,10 +10529,13 @@ class ZaynEngine(
                 if (warmDeferred === deferred) {
                     warmDeferred = null
                     warmProviderName = ""
+                    warmRepoId = ""
                 }
+                drainQueuedWarm()
             }
             warmDeferred = deferred
             warmProviderName = providerName
+            warmRepoId = params.str("repoId", "")
             linkPrefetchSlot = LinkPrefetchSlot(
                 key = prefetchKey,
                 providerName = providerName,
@@ -10528,8 +10554,11 @@ class ZaynEngine(
             return ok(JSONObject().put("warming", false))
         }
         if (!warmLinksActive.compareAndSet(false, true)) {
-            EngineLogger.log("bridge", "warmLinks already warming provider=$providerName — skipping duplicate")
-            return ok(JSONObject().put("warming", false))
+            synchronized(warmQueueLock) {
+                queuedWarmParams = JSONObject(params.toString())
+            }
+            EngineLogger.log("bridge", "warmLinks queued newest provider=$providerName")
+            return ok(JSONObject().put("warming", true).put("queued", true))
         }
         EngineLogger.log("bridge", "warmLinks started provider=$providerName")
         warmLinksJob = bridgeScope.launch {
@@ -10580,9 +10609,50 @@ class ZaynEngine(
                 EngineLogger.log("bridge", "warmLinks threw provider=$providerName ${t.javaClass.simpleName}: ${redactUrlForLog(t.message)}")
             } finally {
                 warmLinksActive.set(false)
+                drainQueuedWarm()
             }
         }
         return ok(JSONObject().put("warming", true))
+    }
+
+    /** Start the newest queued warm, if any, once the active
+     * warm has settled. The queued request re-enters warmLinks
+     * so every identity/single-flight check runs again. */
+    private fun drainQueuedWarm() {
+        val queued = synchronized(warmQueueLock) {
+            val q = queuedWarmParams
+            queuedWarmParams = null
+            q
+        } ?: return
+        if (warmLinksActive.get()) {
+            // Another warm won the race; keep only the newest.
+            synchronized(warmQueueLock) {
+                if (queuedWarmParams == null) queuedWarmParams = queued
+            }
+            return
+        }
+        warmLinks(queued)
+    }
+
+    /** Details exit / provider switch: cancel the queued and
+     * active warm and drop the slot, so background loadLinks
+     * never competes with the page the user moved to. Play
+     * never calls this (it joins/consumes the slot). */
+    private fun warmLinksCancel(): JSONObject {
+        synchronized(warmQueueLock) { queuedWarmParams = null }
+        linkPrefetchSlot?.deferred?.cancel()
+        linkPrefetchSlot = null
+        warmDeferred?.cancel()
+        warmDeferred = null
+        warmProviderName = ""
+        warmRepoId = ""
+        warmLinksJob?.cancel()
+        // warmLinksActive is cleared by the warm's own
+        // completion: clearing it here would let a new warm
+        // start beside a blocking plugin loadLinks that has
+        // not noticed its cancellation yet.
+        EngineLogger.log("bridge", "warmLinks cancelled on exit/switch")
+        return ok(JSONObject().put("cancelled", true))
     }
 
     // ---- E12–E16: player ----
@@ -11208,6 +11278,7 @@ class ZaynEngine(
                     .ifBlank { params.str("data", "") }
                 val dataHashMatches = wantData.isNotBlank() &&
                     params.str("providerName", "") == slot.providerName &&
+                    repoIdentityMatches(params.str("repoId", ""), slot.repoId) &&
                     sha256Hex16(wantData) == slot.key.substringAfterLast('|')
                 // Recovery bypass: never consume the warm
                 // mint (it predates the failure); the
@@ -11221,7 +11292,7 @@ class ZaynEngine(
                     // No data in hand (fresh-load play): same
                     // provider + page + episode identity only.
                     params.str("providerName", "") == slot.providerName &&
-                        params.str("repoId", "") == slot.repoId &&
+                        repoIdentityMatches(params.str("repoId", ""), slot.repoId) &&
                         params.str("url", "").isNotBlank() &&
                         params.str("url", "") == slot.url &&
                         params.str("ep", "") == slot.ep
@@ -11298,7 +11369,10 @@ class ZaynEngine(
                     // the warm to finish (bounded by the mirror
                     // leg), discard its links, then resolve once.
                     val sameProvider =
-                        params.str("providerName", "") == slot.providerName
+                        params.str("providerName", "") == slot.providerName &&
+                            repoIdentityMatches(
+                                params.str("repoId", ""), slot.repoId,
+                            )
                     EngineLogger.log(
                         "bridge",
                         "link prefetch mismatch provider=${slot.providerName} " +
@@ -11353,7 +11427,8 @@ class ZaynEngine(
             val orphan = warmDeferred
             if (orphan != null && !orphan.isCompleted &&
                 warmProviderName.isNotBlank() &&
-                warmProviderName == params.str("providerName", "")
+                warmProviderName == params.str("providerName", "") &&
+                repoIdentityMatches(params.str("repoId", ""), warmRepoId)
             ) {
                 val joinT0 = System.currentTimeMillis()
                 EngineLogger.log(
@@ -14515,6 +14590,9 @@ class ZaynEngine(
                 // they kept running 45 s+ after stop and competed
                 // with the next play (owner log overlaps).
                 linkPrefetchSlot?.deferred?.cancel(); linkPrefetchSlot = null
+                synchronized(warmQueueLock) { queuedWarmParams = null }
+                warmDeferred?.cancel(); warmDeferred = null
+                warmProviderName = ""; warmRepoId = ""
                 warmLinksJob?.cancel()
                 cancelRetry()
                 cancelBackgroundCollection("stop")
