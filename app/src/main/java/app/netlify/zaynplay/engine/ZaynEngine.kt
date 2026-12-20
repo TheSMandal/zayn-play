@@ -68,6 +68,7 @@ import android.os.SystemClock
 import app.netlify.zaynplay.ui.home.CncTitleResolver
 import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.PosterLoader
+import app.netlify.zaynplay.ui.home.SmartDns
 import app.netlify.zaynplay.ui.home.TitleEnricher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1143,6 +1144,14 @@ class ZaynEngine(
     // session, so an ExoPlayer error can advance to the next link without
     // a new bridge call. A new play() replaces the session; the session id
     // guards against a late error from an old session retrying.
+    /** One definitive child/manifest probe verdict. */
+    private data class MirrorProbeResult(
+        val valid: Boolean,
+        val status: Int,
+        val bodyClass: String,
+        val cached: Boolean = false,
+    )
+
     private data class ActivePlay(
         @Volatile var ranked: List<RankedLink>,
         @Volatile var index: Int,
@@ -1189,6 +1198,23 @@ class ZaynEngine(
         // only) one resolve -> honest error.
         @Volatile var mirrorRescueSpent: Boolean = false,
         @Volatile var mirrorApiBaseInvalidated: Boolean = false,
+        // Exact probe cache for this incident: same URL +
+        // same headers is probed ONCE across validate /
+        // malformed / ladder / winner cross-checks. Only
+        // definitive verdicts are cached (playlist, removed
+        // file, 404/410, non-playlist 200); transient HTTP
+        // and transport errors are never pinned.
+        val mirrorProbeCache:
+            MutableMap<String, MirrorProbeResult> =
+            ConcurrentHashMap(),
+        // Child path -> hosts that answered REMOVED_FILE.
+        // Three distinct hosts removed for one path = the
+        // file is gone on that mirror family; the ladder
+        // fast-fails to the base re-probe instead of probing
+        // every variant x transform.
+        val mirrorRemovedHosts:
+            MutableMap<String, MutableSet<String>> =
+            ConcurrentHashMap(),
         // (v2.2.7) Attempt cap frozen at session start: a fresh
         // list replacing `ranked` used to grow the cap with it,
         // so recovery could walk far past the original budget.
@@ -1577,6 +1603,8 @@ class ZaynEngine(
                 ap.malformedVariantSpent = false
                 ap.mirrorRescueSpent = false
                 ap.mirrorApiBaseInvalidated = false
+                ap.mirrorProbeCache.clear()
+                ap.mirrorRemovedHosts.clear()
                     ap.attemptCap = maxOf(ap.ranked.size, 4)
                     ap.sameSourceRetries = 0
                     ap.lastIncidentPosSec = -1
@@ -1648,6 +1676,8 @@ class ZaynEngine(
                 ap.malformedVariantSpent = false
                 ap.mirrorRescueSpent = false
                 ap.mirrorApiBaseInvalidated = false
+                ap.mirrorProbeCache.clear()
+                ap.mirrorRemovedHosts.clear()
                 ap.attemptCap = maxOf(ap.ranked.size, 4)
                 ap.sameSourceRetries = 0
                 ap.recoveryDeadlineAtMs =
@@ -2304,8 +2334,23 @@ class ZaynEngine(
             val bypassDiskCache: Boolean,
             val disableTokenReattach: Boolean,
         )
+        val malformedStartMs = System.currentTimeMillis()
+        val probeBudget = java.util.concurrent.atomic.AtomicInteger(24)
         val variants = mutableListOf<Variant>()
+        // CloudStream-exact identity first (provider headers
+        // only); hd=on is a recovery variant, not the default.
         variants.add(Variant("cache-bypass", baseHeaders, true, false))
+        if (ZaynHeaderManager.isMirrorSource(link.source) ||
+            ZaynMirrorRescue.isMirrorShapeUrl(link.url)
+        ) {
+            variants.add(
+                Variant(
+                    "hd-cookie",
+                    ZaynHeaderManager.withMirrorHdCookie(baseHeaders),
+                    true, false,
+                ),
+            )
+        }
         // WebView clearance cookies (plugin bypass / killer
         // solve) + WebView UA: cf_clearance is UA-bound, and
         // the player path never read CookieManager before.
@@ -2354,12 +2399,11 @@ class ZaynEngine(
             val isDash = effectiveLinkType(link) == ExtractorLinkType.DASH
             val valid = fetch.status == 200 && !fetch.tooLarge &&
                 if (isDash) fetch.body.contains("<MPD") else head.startsWith("#EXTM3U")
-            val bodyClass = when {
-                valid -> "manifest"
-                head.startsWith("<", ignoreCase = true) -> "html"
-                head.startsWith("{") || head.startsWith("[") -> "json"
-                head.isBlank() -> "empty"
-                else -> "text"
+            val bodyClass = if (valid) {
+                "manifest"
+            } else {
+                ZaynMirrorRescue.classifyBody(fetch.body, fetch.tooLarge)
+                    .name.lowercase()
             }
             val safeHead = redactUrlForLog(
                 head.take(80).replace(Regex("[A-Za-z0-9_\\-]{24,}"), "<redacted>"),
@@ -2368,6 +2412,16 @@ class ZaynEngine(
                 "player",
                 "malformed-variant ${variant.name} status=${fetch.status} contentType=${fetch.contentType} server=${fetch.server} protocol=${fetch.protocol} cacheHit=${fetch.cacheHit} body=$bodyClass valid=$valid head=$safeHead session=${ap.session}",
             )
+            if (bodyClass == "removed_file") {
+                // Removed file: no header variant revives it.
+                // Fast-fail to the fresh re-resolve instead of
+                // probing every remaining variant.
+                EngineLogger.log(
+                    "player",
+                    "malformed-variant removed-file fast fail session=${ap.session}",
+                )
+                break
+            }
             if (valid) {
                 // (v2.10.0) A valid master with dead/HTML
                 // children is NOT validated (Star Wars shape:
@@ -2378,11 +2432,22 @@ class ZaynEngine(
                 if (!isDash) {
                     val (childVariants, _) =
                         ZaynMirrorRescue.childUris(fetch.body, link.url)
+                    val droppedCookies =
+                        ZaynHeaderManager.clearCookiesForHosts(
+                            childVariants.map { hostOf(it) },
+                            capturedBeforeMs = malformedStartMs,
+                        )
+                    if (droppedCookies > 0) {
+                        EngineLogger.log(
+                            "player",
+                            "malformed-variant stale child cookies cleared count=$droppedCookies session=${ap.session}",
+                        )
+                    }
                     for (child in childVariants.take(8)) {
                         if (!probeRescueCandidate(
-                                link, child, variant.headers,
-                                "malformed-" + variant.name, ap.session,
-                            )
+                                ap, link, child, variant.headers,
+                                "malformed-" + variant.name, probeBudget,
+                            ).valid
                         ) {
                             childrenValid = false
                             break
@@ -2431,20 +2496,158 @@ class ZaynEngine(
     /** Shared CNC API-base host from the plugin's own prefs
      * (NetflixMirrorPrefs/newtv_api_base, the cache
      * isMirrorApiBaseCold reads). Host only, never logged whole. */
-    private fun mirrorApiBaseHost(): String? = try {
-        val prefs = activity.applicationContext
+    private fun mirrorApiBaseHost(): String? =
+        mirrorApiBaseValue()?.let {
+            try { java.net.URI(it).host?.lowercase() } catch (e: Exception) { null }
+        }
+
+    private fun mirrorApiBaseValue(): String? = try {
+        activity.applicationContext
             .getSharedPreferences("NetflixMirrorPrefs", Context.MODE_PRIVATE)
-        val base = prefs.getString("newtv_api_base", null)
-        if (base.isNullOrBlank()) null
-        else try { java.net.URI(base).host?.lowercase() } catch (e: Exception) { null }
+            .getString("newtv_api_base", null)
+            ?.takeIf { it.isNotBlank() }
     } catch (e: Exception) {
         null
     }
 
-    /** (v2.10.0) Invalidate the shared API-base cache ONCE so
-     * the next resolve re-probes for a base instead of
-     * deterministically re-minting the same dead mirror. */
-    private fun invalidateMirrorApiBase() {
+    /**
+     * Clear the plugin's in-process API-base static. Prefs
+     * removal alone cannot: the plugin caches the base in a
+     * process static (24 h prefs + static), so the next
+     * loadLinks re-minted the SAME dead base while the prefs
+     * read back null and the base-change gate passed
+     * vacuously — CloudStream, with its own working cached
+     * base, played the same title. Only fields whose String
+     * value is EXACTLY the old prefs base are cleared
+     * (reachable from the API instance, plus a bounded dex
+     * scan for mirror/netflix/hotstar classes), so no other
+     * plugin state is touched. Returns fields cleared.
+     */
+    private fun clearPluginApiBaseStatic(
+        api: MainAPI?,
+        oldBase: String?,
+    ): Int {
+        if (api == null || oldBase.isNullOrBlank()) return 0
+        var cleared = 0
+        fun clearField(field: java.lang.reflect.Field, target: Any?) {
+            try {
+                if (field.type != String::class.java) return
+                if (java.lang.reflect.Modifier.isFinal(field.modifiers)) return
+                field.isAccessible = true
+                if (field.get(target) == oldBase) {
+                    field.set(target, null)
+                    cleared++
+                }
+            } catch (e: Exception) {
+                // Best-effort: one inaccessible field never
+                // blocks the re-probe resolve.
+            }
+        }
+        fun scanClass(cls: Class<*>, target: Any?) {
+            var c: Class<*>? = cls
+            while (c != null && c != Any::class.java) {
+                for (f in c.declaredFields) {
+                    val isStatic = java.lang.reflect.Modifier
+                        .isStatic(f.modifiers)
+                    if (isStatic || target != null) {
+                        clearField(f, if (isStatic) null else target)
+                    }
+                }
+                c = c.superclass
+            }
+        }
+        // Reachable objects from the API instance (companion,
+        // helper objects), bounded depth + identity visited.
+        try {
+            val visited = java.util.Collections.newSetFromMap(
+                java.util.IdentityHashMap<Any, Boolean>(),
+            )
+            val queue = ArrayDeque<Pair<Any, Int>>()
+            queue.add(api to 0)
+            while (queue.isNotEmpty()) {
+                val (obj, depth) = queue.removeFirst()
+                if (!visited.add(obj)) continue
+                scanClass(obj.javaClass, obj)
+                if (depth >= 2) continue
+                var c: Class<*>? = obj.javaClass
+                while (c != null && c != Any::class.java) {
+                    for (f in c.declaredFields) {
+                        try {
+                            if (f.type.isPrimitive) continue
+                            f.isAccessible = true
+                            val v = f.get(
+                                if (java.lang.reflect.Modifier
+                                        .isStatic(f.modifiers)
+                                ) null else obj,
+                            ) ?: continue
+                            val name = v.javaClass.name
+                            if (name.startsWith("java.") ||
+                                name.startsWith("android.") ||
+                                name.startsWith("kotlin.") ||
+                                name.startsWith("com.lagradost.")
+                            ) continue
+                            queue.add(v to depth + 1)
+                        } catch (e: Exception) {
+                        }
+                    }
+                    c = c.superclass
+                }
+            }
+        } catch (e: Exception) {
+        }
+        // Bounded dex scan: the base static may live in a
+        // plugin object not reachable from the API instance.
+        try {
+            val loader = api.javaClass.classLoader
+            val pathListField = loader?.javaClass?.superclass
+                ?.getDeclaredField("pathList")
+            pathListField?.isAccessible = true
+            val pathList = pathListField?.get(loader)
+            val elementsField = pathList?.javaClass
+                ?.getDeclaredField("dexElements")
+            elementsField?.isAccessible = true
+            val elements = elementsField?.get(pathList) as? Array<*>
+            var scanned = 0
+            for (element in elements ?: emptyArray<Any>()) {
+                val dexFileField = element?.javaClass
+                    ?.getDeclaredField("dexFile") ?: continue
+                dexFileField.isAccessible = true
+                val dexFile = dexFileField.get(element)
+                    as? dalvik.system.DexFile ?: continue
+                val entries = dexFile.entries()
+                while (entries.hasMoreElements() && scanned < 4000) {
+                    val className = entries.nextElement()
+                    scanned++
+                    val lower = className.lowercase()
+                    if (!lower.contains("mirror") &&
+                        !lower.contains("netflix") &&
+                        !lower.contains("hotstar")
+                    ) continue
+                    try {
+                        val cls = Class.forName(className, false, loader)
+                        scanClass(cls, null)
+                    } catch (e: Throwable) {
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return cleared
+    }
+
+    /** Invalidate the shared API-base cache ONCE so the next
+     * resolve re-probes for a base instead of deterministically
+     * re-minting the same dead mirror: prefs AND the plugin
+     * static (see clearPluginApiBaseStatic), plus a
+     * system-DNS demotion for the dead base/master hosts so
+     * the re-probe resolves like CloudStream's plugin
+     * traffic, not through Automatic DoH. */
+    private fun invalidateMirrorApiBase(
+        ap: ActivePlay,
+        candidate: RankedLink,
+    ) {
+        val oldBase = mirrorApiBaseValue()
+        val oldBaseHost = mirrorApiBaseHost()
         try {
             activity.applicationContext
                 .getSharedPreferences("NetflixMirrorPrefs", Context.MODE_PRIVATE)
@@ -2452,22 +2655,73 @@ class ZaynEngine(
                 .remove("newtv_api_base")
                 .remove("newtv_api_base_timestamp")
                 .apply()
-            EngineLogger.log("player", "mirror api-base cache invalidated")
         } catch (e: Exception) {
-            EngineLogger.log("player", "mirror api-base invalidate failed ${e.javaClass.simpleName}")
+            EngineLogger.log("player", "mirror api-base prefs invalidate failed ${e.javaClass.simpleName}")
         }
+        val staticCleared = clearPluginApiBaseStatic(ap.api, oldBase)
+        listOfNotNull(oldBaseHost, hostOf(candidate.link.url)
+            .takeIf { it != "-" })
+            .forEach { SmartDns.demoteHostToSystem(it) }
+        EngineLogger.log(
+            "player",
+            "mirror api-base cache invalidated oldBaseHost=${oldBaseHost ?: "-"} staticCleared=$staticCleared dnsDemoted=system session=${ap.session}",
+        )
     }
 
-    /** One ladder probe: 200 + real #EXTM3U body (HTML is
-     * invalid, never fail-open). Logs host/status/label only —
-     * query always redacted by omission. */
+    /** Exact probe identity: URL + header fingerprint.
+     * Header VALUES are hashed, never logged. */
+    private fun mirrorProbeKey(
+        url: String,
+        headers: Map<String, String>,
+    ): String {
+        val headerFingerprint = headers.entries
+            .sortedBy { it.key.lowercase() }
+            .joinToString("&") { "${it.key.lowercase()}=${it.value}" }
+        return url + "|" + sha256Hex16(headerFingerprint) +
+            "|" + headerFingerprint.length
+    }
+
+    private fun mirrorPathKey(url: String): String =
+        try {
+            java.net.URI(url).path ?: url.substringBefore('?')
+        } catch (e: Exception) {
+            url.substringBefore('?')
+        }
+
+    /**
+     * One child/manifest probe: 200 + real #EXTM3U body, with
+     * body classification logged (playlist / removed_file /
+     * html / json / empty / text — never the body). Exact
+     * repeats (same URL + headers) are served from the
+     * incident cache across validate/malformed/ladder/
+     * cross-checks; [budget] caps NETWORK probes and covers
+     * cross-checks too (a cap hit is invalid, so an unchecked
+     * variant is excluded, never played). Transient HTTP /
+     * transport verdicts are not cached.
+     */
     private suspend fun probeRescueCandidate(
+        ap: ActivePlay,
         link: ExtractorLink,
         url: String,
         headers: Map<String, String>,
         label: String,
-        session: Int,
-    ): Boolean {
+        budget: java.util.concurrent.atomic.AtomicInteger,
+    ): MirrorProbeResult {
+        val key = mirrorProbeKey(url, headers)
+        ap.mirrorProbeCache[key]?.let { hit ->
+            EngineLogger.log(
+                "player",
+                "mirror-rescue candidate label=$label host=${hostOf(url)} status=${hit.status} body=${hit.bodyClass} valid=${hit.valid} cached=true session=${ap.session}",
+            )
+            return hit.copy(cached = true)
+        }
+        if (budget.getAndDecrement() <= 0) {
+            EngineLogger.log(
+                "player",
+                "mirror-rescue candidate label=$label host=${hostOf(url)} status=probe-cap body=probe_cap valid=false session=${ap.session}",
+            )
+            return MirrorProbeResult(false, -1, "probe_cap")
+        }
         val fetch = try {
             fetchManifestText(link, url, headers, timeoutMs = 5_000L)
         } catch (e: CancellationException) {
@@ -2475,18 +2729,36 @@ class ZaynEngine(
         } catch (e: Exception) {
             EngineLogger.log(
                 "player",
-                "mirror-rescue candidate label=$label host=${hostOf(url)} status=error ${e.javaClass.simpleName} session=$session",
+                "mirror-rescue candidate label=$label host=${hostOf(url)} status=error body=transport ${e.javaClass.simpleName} session=${ap.session}",
             )
-            return false
+            return MirrorProbeResult(false, -1, "transport")
         }
-        val head = fetch.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
-        val valid = fetch.status == 200 && !fetch.tooLarge &&
-            head.startsWith("#EXTM3U")
+        val bodyClass = ZaynMirrorRescue
+            .classifyBody(fetch.body, fetch.tooLarge)
+            .name.lowercase()
+        val valid = fetch.status == 200 &&
+            bodyClass == "playlist"
+        val result = MirrorProbeResult(valid, fetch.status, bodyClass)
+        val definitive = valid ||
+            bodyClass == "removed_file" ||
+            fetch.status == 404 || fetch.status == 410 ||
+            (fetch.status == 200 && bodyClass != "too_large")
+        if (definitive) ap.mirrorProbeCache[key] = result
+        if (bodyClass == "removed_file") {
+            val hosts = ap.mirrorRemovedHosts.getOrPut(
+                mirrorPathKey(url),
+            ) {
+                java.util.Collections.newSetFromMap(
+                    ConcurrentHashMap<String, Boolean>(),
+                )
+            }
+            hosts.add(hostOf(url))
+        }
         EngineLogger.log(
             "player",
-            "mirror-rescue candidate label=$label host=${hostOf(url)} status=${fetch.status} valid=$valid session=$session",
+            "mirror-rescue candidate label=$label host=${hostOf(url)} status=${fetch.status} body=$bodyClass valid=$valid cached=false session=${ap.session}",
         )
-        return valid
+        return result
     }
 
     /**
@@ -2515,9 +2787,15 @@ class ZaynEngine(
         val link = candidate.link
         if (!isMirrorRescueLink(ap, link)) return false
         ap.mirrorRescueSpent = true
-        val baseHeaders = ZaynHeaderManager.withMirrorHdCookie(
-            ZaynHeaderManager.headersFor(link),
-        )
+        val rescueStartMs = System.currentTimeMillis()
+        // One network-probe budget for the WHOLE rescue:
+        // ladder + winner cross-checks + renditions. Exact
+        // cache hits are free. The old cap counted ladder
+        // probes only, so cross-checks repeated unbounded.
+        val probeBudget = java.util.concurrent.atomic.AtomicInteger(48)
+        // Provider headers only (CloudStream-exact); hd=on
+        // is added per-transform in rescueHeaders.
+        val baseHeaders = ZaynHeaderManager.headersFor(link)
         val master = try {
             fetchManifestText(link, link.url, baseHeaders, timeoutMs = 6_000L)
         } catch (e: CancellationException) {
@@ -2529,13 +2807,31 @@ class ZaynEngine(
             )
             return false
         }
-        val masterHead = master.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        val masterClass = ZaynMirrorRescue
+            .classifyBody(master.body, master.tooLarge)
+            .name.lowercase()
         EngineLogger.log(
             "player",
-            "mirror-rescue master host=${hostOf(link.url)} status=${master.status} playlist=${masterHead.startsWith("#EXTM3U")} source=${link.source} session=${ap.session}",
+            "mirror-rescue master host=${hostOf(link.url)} status=${master.status} body=$masterClass playlist=${masterClass == "playlist"} source=${link.source} session=${ap.session}",
         )
-        if (master.status != 200 || !masterHead.startsWith("#EXTM3U")) return false
+        if (master.status != 200 || masterClass != "playlist") return false
         val (variants, renditions) = ZaynMirrorRescue.childUris(master.body, link.url)
+        // Stale child-host cookies from the failed play must
+        // not replay into rescue probes; cookies the fresh
+        // master just set are preserved (captured-after).
+        val droppedCookies = ZaynHeaderManager.clearCookiesForHosts(
+            (variants + renditions).map { hostOf(it) } +
+                hostOf(link.url),
+            capturedBeforeMs = rescueStartMs,
+        )
+        if (droppedCookies > 0) {
+            EngineLogger.log(
+                "player",
+                "mirror-rescue stale child cookies cleared count=$droppedCookies session=${ap.session}",
+            )
+        }
+        fun removedFastFail(pathUrl: String): Boolean =
+            (ap.mirrorRemovedHosts[mirrorPathKey(pathUrl)]?.size ?: 0) >= 3
 
         // Media playlist (no variants): ladder the master URL
         // itself and play the validated candidate directly.
@@ -2544,7 +2840,11 @@ class ZaynEngine(
                 if (activePlay !== ap) return false
                 if (System.currentTimeMillis() > ap.recoveryDeadlineAtMs) break
                 val headers = rescueHeaders(baseHeaders, cand.transform)
-                if (probeRescueCandidate(link, cand.url, headers, cand.transform.label, ap.session)) {
+                val probe = probeRescueCandidate(
+                    ap, link, cand.url, headers,
+                    cand.transform.label, probeBudget,
+                )
+                if (probe.valid) {
                     EngineLogger.log(
                         "player",
                         "mirror-rescue winner label=${cand.transform.label} host=${hostOf(cand.url)} media-playlist session=${ap.session}",
@@ -2567,6 +2867,13 @@ class ZaynEngine(
                     )
                     return true
                 }
+                if (removedFastFail(cand.url)) {
+                    EngineLogger.log(
+                        "player",
+                        "mirror-rescue removed-file fast fail hosts=${ap.mirrorRemovedHosts[mirrorPathKey(cand.url)]?.size} session=${ap.session}",
+                    )
+                    return false
+                }
             }
             return false
         }
@@ -2574,17 +2881,39 @@ class ZaynEngine(
         // Ladder per variant (first variants first; a transform
         // proven on any variant is then checked against every
         // other variant/rendition for the exclusion set).
-        var probes = 0
+        // Transform memo across variants: a transform whose
+        // host answered REMOVED_FILE for one variant is the
+        // same file on the same host for every variant —
+        // never re-probe it per variant. Two 404s likewise
+        // retire a transform. Exact repeats are cache hits.
+        val removedTransforms = mutableSetOf<String>()
+        val notFoundTransforms = mutableMapOf<String, Int>()
         for (variant in variants.take(4)) {
             for (cand in ZaynMirrorRescue.candidatesFor(variant, link.url)) {
                 if (activePlay !== ap) return false
                 if (System.currentTimeMillis() > ap.recoveryDeadlineAtMs) return false
-                if (++probes > 64) return false
+                if (cand.transform.label in removedTransforms) continue
+                if ((notFoundTransforms[cand.transform.label] ?: 0) >= 2) continue
                 val headers = rescueHeaders(baseHeaders, cand.transform)
-                if (!probeRescueCandidate(
-                        link, cand.url, headers, cand.transform.label, ap.session,
-                    )
-                ) {
+                val probe = probeRescueCandidate(
+                    ap, link, cand.url, headers,
+                    cand.transform.label, probeBudget,
+                )
+                if (!probe.valid) {
+                    if (probe.bodyClass == "removed_file") {
+                        removedTransforms.add(cand.transform.label)
+                        if (removedFastFail(variant)) {
+                            EngineLogger.log(
+                                "player",
+                                "mirror-rescue removed-file fast fail hosts=${ap.mirrorRemovedHosts[mirrorPathKey(variant)]?.size} session=${ap.session}",
+                            )
+                            return false
+                        }
+                    }
+                    if (probe.status == 404 || probe.status == 410) {
+                        val n = (notFoundTransforms[cand.transform.label] ?: 0) + 1
+                        notFoundTransforms[cand.transform.label] = n
+                    }
                     continue
                 }
                 // Winner transform: validate it across every
@@ -2597,9 +2926,9 @@ class ZaynEngine(
                     if (other == variant) continue
                     val otherUrl = ZaynMirrorRescue.apply(cand.transform, other, link.url)
                     if (probeRescueCandidate(
-                            link, otherUrl, headers,
-                            cand.transform.label + ":variant", ap.session,
-                        )
+                            ap, link, otherUrl, headers,
+                            cand.transform.label + ":variant", probeBudget,
+                        ).valid
                     ) {
                         alive++
                     } else {
@@ -2609,9 +2938,9 @@ class ZaynEngine(
                 for (rendition in renditions.take(8)) {
                     val rUrl = ZaynMirrorRescue.apply(cand.transform, rendition, link.url)
                     if (!probeRescueCandidate(
-                            link, rUrl, headers,
-                            cand.transform.label + ":rendition", ap.session,
-                        )
+                            ap, link, rUrl, headers,
+                            cand.transform.label + ":rendition", probeBudget,
+                        ).valid
                     ) {
                         exclude.add(rendition)
                     }
@@ -2644,10 +2973,16 @@ class ZaynEngine(
         base: Map<String, String>,
         transform: ZaynMirrorRescue.Transform,
     ): Map<String, String> {
-        val referer = transform.refererOverride ?: return base
-        val out = LinkedHashMap(base)
-        out.keys.removeAll { it.equals("referer", ignoreCase = true) }
-        out["referer"] = referer
+        var out: Map<String, String> = if (transform.addHdCookie) {
+            ZaynHeaderManager.withMirrorHdCookie(base)
+        } else {
+            base
+        }
+        val referer = transform.refererOverride ?: return out
+        val mutable = LinkedHashMap(out)
+        mutable.keys.removeAll { it.equals("referer", ignoreCase = true) }
+        mutable["referer"] = referer
+        out = mutable
         return out
     }
 
@@ -2676,7 +3011,7 @@ class ZaynEngine(
         ) {
             ap.mirrorApiBaseInvalidated = true
             val oldBaseHost = mirrorApiBaseHost()
-            invalidateMirrorApiBase()
+            invalidateMirrorApiBase(ap, candidate)
             EngineLogger.log(
                 "player",
                 "mirror-rescue failed — one base-change resolve oldBaseHost=${oldBaseHost ?: "-"} session=${ap.session}",
@@ -2710,8 +3045,14 @@ class ZaynEngine(
      * signed token is spent pre-play (CloudStream parity:
      * master fetched once, by the player).
      */
-    private suspend fun validateMirrorChildren(link: ExtractorLink): Boolean? {
+    private suspend fun validateMirrorChildren(
+        link: ExtractorLink,
+        ap: ActivePlay? = null,
+    ): Boolean? {
         if (effectiveLinkType(link) != ExtractorLinkType.M3U8) return null
+        val validateStartMs = System.currentTimeMillis()
+        // Provider headers only (CloudStream-exact identity);
+        // hd=on is a rescue variant, not the validation base.
         val headers = ZaynHeaderManager.headersFor(link)
         val master = try {
             fetchManifestText(link, link.url, headers, timeoutMs = 6_000L)
@@ -2721,37 +3062,75 @@ class ZaynEngine(
             return null
         }
         if (master.status == 404 || master.status == 410) return false
-        val masterHead = master.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
-        if (master.status != 200 || !masterHead.startsWith("#EXTM3U")) return null
+        val masterClass = ZaynMirrorRescue
+            .classifyBody(master.body, master.tooLarge)
+            .name.lowercase()
+        EngineLogger.log(
+            "player",
+            "mirror-child master host=${hostOf(link.url)} status=${master.status} body=$masterClass",
+        )
+        if (masterClass == "removed_file") return false
+        if (master.status != 200 || masterClass != "playlist") return null
         val (variants, _) = ZaynMirrorRescue.childUris(master.body, link.url)
         if (variants.isEmpty()) return null
+        ZaynHeaderManager.clearCookiesForHosts(
+            variants.map { hostOf(it) },
+            capturedBeforeMs = validateStartMs,
+        )
         var sawDead = false
         var sawInconclusive = false
+        var removedVariants = 0
+        // Exact probes share the incident cache with the
+        // ladder/cross-checks when a session is in hand, so
+        // validation never re-probes what rescue already did
+        // (and vice versa). Budget caps network probes at 8.
+        val probeBudget = java.util.concurrent.atomic.AtomicInteger(8)
         for (variant in variants.take(8)) {
-            val fetch = try {
-                fetchManifestText(link, variant, headers, timeoutMs = 6_000L)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                EngineLogger.log(
-                    "player",
-                    "mirror-child host=${hostOf(variant)} status=error ${e.javaClass.simpleName}",
+            val probe = if (ap != null) {
+                probeRescueCandidate(
+                    ap, link, variant, headers,
+                    "validate-child", probeBudget,
                 )
-                sawInconclusive = true
-                continue
+            } else {
+                val fetch = try {
+                    fetchManifestText(link, variant, headers, timeoutMs = 6_000L)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    EngineLogger.log(
+                        "player",
+                        "mirror-child host=${hostOf(variant)} status=error body=transport ${e.javaClass.simpleName}",
+                    )
+                    sawInconclusive = true
+                    continue
+                }
+                val cls = ZaynMirrorRescue
+                    .classifyBody(fetch.body, fetch.tooLarge)
+                    .name.lowercase()
+                MirrorProbeResult(
+                    fetch.status == 200 && cls == "playlist",
+                    fetch.status, cls,
+                )
             }
-            val head = fetch.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
-            val alive = fetch.status == 200 && head.startsWith("#EXTM3U")
             EngineLogger.log(
                 "player",
-                "mirror-child host=${hostOf(variant)} status=${fetch.status} alive=$alive",
+                "mirror-child host=${hostOf(variant)} status=${probe.status} body=${probe.bodyClass} alive=${probe.valid}",
             )
             when {
-                alive -> Unit
-                fetch.status == 404 || fetch.status == 410 -> sawDead = true
+                probe.valid -> Unit
+                probe.bodyClass == "removed_file" -> {
+                    sawDead = true
+                    removedVariants++
+                    // Two variants removed = this mint's file
+                    // is gone; checking the rest only repeats
+                    // the same verdict per variant.
+                    if (removedVariants >= 2) break
+                }
+                probe.status == 404 || probe.status == 410 ->
+                    sawDead = true
                 // HTML / non-playlist body: proven invalid,
                 // never fail-open (v2.10.0 malformed-child fix).
-                fetch.status == 200 -> sawDead = true
+                probe.status == 200 -> sawDead = true
                 else -> sawInconclusive = true
             }
         }
@@ -2822,7 +3201,15 @@ class ZaynEngine(
         // final for this incident (the old empty-second-resolve
         // restarted the whole plugin flow again).
         val resolved = withTimeoutOrNull(remainingMs) {
-            resolveLinks(ap.params, graceMs = 8_000L, bypassLinksCache = true).first
+            // Recovery never replays the warm slot: that mint
+            // predates the failure (aged/concurrent), while
+            // CloudStream mints fresh at play. The slot warm
+            // is joined-and-discarded inside resolveLinks so
+            // two loadLinks never race one provider.
+            resolveLinks(
+                ap.params, graceMs = 8_000L,
+                bypassLinksCache = true, bypassWarmSlot = true,
+            ).first
         }
         if (activePlay !== ap) return
         if (resolved == null || resolved.links.isEmpty()) {
@@ -2855,27 +3242,32 @@ class ZaynEngine(
             return
         }
         if (requireMirrorBaseChange) {
-            // (v2.10.0) The one extra resolve after ladder
-            // failure may only play if the shared API base
-            // ACTUALLY changed host; same base = same dead
-            // mirror re-minted, honest error immediately.
+            // The one extra resolve after ladder failure.
+            // Only a VERIFIED base-host change (old and new
+            // both known, different) earns a second ladder.
+            // Null on either side used to pass vacuously and
+            // replay the full ladder on the same mint (prefs
+            // cleared, plugin static still holding the dead
+            // base); same host is the same dead mirror. In
+            // both cases the fresh link may still play if its
+            // children validate alive below — but no second
+            // ladder, no fresh-token replay, no extra resolve.
             val newBaseHost = mirrorApiBaseHost()
+            val verifiedChange = mirrorBaseChangeFrom != null &&
+                newBaseHost != null &&
+                newBaseHost != mirrorBaseChangeFrom
             EngineLogger.log(
                 "player",
-                "mirror base-change check old=${mirrorBaseChangeFrom ?: "-"} new=${newBaseHost ?: "-"} session=${ap.session}",
+                "mirror base-change check old=${mirrorBaseChangeFrom ?: "-"} new=${newBaseHost ?: "-"} verifiedChange=$verifiedChange session=${ap.session}",
             )
-            if (newBaseHost != null && mirrorBaseChangeFrom != null &&
-                newBaseHost == mirrorBaseChangeFrom
-            ) {
-                failPlaySession(
-                    ap,
-                    "mirror api base unchanged after invalidation — same dead mirror, failing honestly session=${ap.session}",
+            if (verifiedChange) {
+                ap.mirrorRescueSpent = false
+            } else {
+                EngineLogger.log(
+                    "player",
+                    "mirror api base unchanged after invalidation or unverifiable — no second ladder, child validation decides session=${ap.session}",
                 )
-                return
             }
-            // Genuinely new base: its link earns one ladder if
-            // its children also prove dead.
-            ap.mirrorRescueSpent = false
         }
         var next = 0
         var candidate: RankedLink? = null
@@ -2907,7 +3299,7 @@ class ZaynEngine(
                 // discovered by the player. In RECOVERY the link
                 // already failed once: validate child variants
                 // before replaying a re-minted copy of it.
-                val childOk = validateMirrorChildren(c.link)
+                val childOk = validateMirrorChildren(c.link, ap)
                 if (childOk == false) {
                     EngineLogger.log("player", "retry mirror child variants dead session=${ap.session}")
                     // (v2.10.0) Dead children on a fresh mint:
@@ -2968,7 +3360,7 @@ class ZaynEngine(
                 // replayed (same-dead-mint loop kill).
                 !ap.mirrorRescueSpent
             ) {
-                if (validateMirrorChildren(fresh.value.link) == false) {
+                if (validateMirrorChildren(fresh.value.link, ap) == false) {
                     EngineLogger.log("player", "retry fresh-token mirror child variants dead session=${ap.session}")
                     if (mirrorChildRescue(ap, ranked, fresh.index, fresh.value)) {
                         return
@@ -3260,7 +3652,21 @@ class ZaynEngine(
                 ) }
                 "settingsGet" -> ok(JSONObject().put("settings", store.settingsSnapshot()))
                 "settingsSet" -> settingsSet(params)
-                "pluginUpdateCheck" -> withTimeout(300_000) { pluginUpdateCheck(params.optBoolean("manual", false)) }
+                "pluginUpdateCheck" -> withTimeout(300_000) {
+                    pluginUpdateCheck(
+                        params.optBoolean("manual", false),
+                        params.optBoolean("force", false),
+                    )
+                }
+                // Fire-and-forget schedule (login completion, app
+                // open): persisted pending + coalesced drain, so a
+                // force request survives busy/offline/idle.
+                "pluginUpdateSchedule" -> ok(
+                    schedulePluginUpdateCheck(
+                        params.optBoolean("manual", false),
+                        params.optBoolean("force", false),
+                    ),
+                )
                 // ---- Phase C: player (E12–E16) ----
                 // (audit P2 #50 / W7-13) Native work bounded to the JS
                 // 60 s wait: resolveLinks runs to 300 s when the
@@ -3839,7 +4245,13 @@ class ZaynEngine(
             // (v2.1.38 profile provider delete) Re-adding a repo this
             // profile deleted brings it back in this profile.
             clearRepoTombstone(existing.url)
-            stampRepoAddedAt(existing.url, System.currentTimeMillis())
+            // Explicit re-add is a fresh add decision for
+            // tombstone ordering.
+            store.recordRepoAddedAt(
+                RepositoryManager.canonicalRepoUrl(existing.url),
+                System.currentTimeMillis(),
+                overwrite = true,
+            )
             unhideRepo(repoId(existing.url))
             // (v2.9.0) A placeholder record that never got its
             // manifest filled heals on re-add instead of staying
@@ -3872,7 +4284,11 @@ class ZaynEngine(
             return err("unknown", "Could not save that repository")
         }
         clearRepoTombstone(url)
-        stampRepoAddedAt(url, System.currentTimeMillis())
+        store.recordRepoAddedAt(
+            RepositoryManager.canonicalRepoUrl(url),
+            System.currentTimeMillis(),
+            overwrite = true,
+        )
         EngineLogger.log("bridge", "repoAdd installed ${repo.name} host=${runCatching { java.net.URI(url).host }.getOrNull() ?: "?"} id=${repoId(url)}")
         // (v2.1.38 profile provider leak) New repo belongs to the
         // profile that added it: hide it in every other profile.
@@ -8717,6 +9133,7 @@ class ZaynEngine(
             return err("providers_locked", "Providers are locked for this account")
         }
         val value = params.opt("value")
+        val changed = !store.isSettingValueCurrent(key, value)
         return when (val code = store.setSetting(key, value)) {
             null -> {
                 // (v2.1.30 provider reorder) An explicit reorder
@@ -8725,10 +9142,12 @@ class ZaynEngine(
                 // account snapshot can tell a newer arrangement from
                 // a stale one on pull. backupImport writes via
                 // store.setSetting directly and never restamps.
-                if (key == "providerOrder") {
+                // Only a REAL reorder restamps: re-writing the same
+                // order bumped providerOrderAt and dirtied sync.
+                if (changed && key == "providerOrder") {
                     store.setSetting("providerOrderAt", System.currentTimeMillis())
                 }
-                if (key == "jsdelivrProxy" || key == "dns") {
+                if (changed && (key == "jsdelivrProxy" || key == "dns")) {
                     EngineApp.syncFlagsFromStore()
                     PosterLoader.setDnsMode(EngineApp.dnsMode)
                     // (v1.0.19 BUG 1) The DNS mode is baked into baseClient
@@ -8749,7 +9168,7 @@ class ZaynEngine(
                 // (v1.0.18 P17-20) A backupFreq/backupFolder change takes
                 // effect at once — the next auto-backup uses the new
                 // cadence/folder instead of waiting for a restart.
-                if (key == "backupFreq" || key == "backupFolder") {
+                if (changed && (key == "backupFreq" || key == "backupFolder")) {
                     ZaynBackupScheduler.schedule(activity, store)
                 }
                 // (plugin-auto round) Switching automatic plugin
@@ -8842,11 +9261,64 @@ class ZaynEngine(
             } finally {
                 repoAutoRefreshActive.set(false)
             }
+
+    private val pluginUpdateDrainActive = AtomicBoolean(false)
+
+    /** Schedule an automatic/manual plugin update check without
+     * blocking the caller. The request is persisted first
+     * (manual/force OR-merged), then drained coalesced through
+     * the staging auto sweep (plugAutoUpd / signed-in / idle /
+     * throttle gates in maybeAutoPluginUpdate): busy, offline
+     * (dead repos) and process death all keep the force flag
+     * until a check actually completes. */
+    fun schedulePluginUpdateCheck(manual: Boolean, force: Boolean): JSONObject {
+        store.setPluginUpdatePending(manual, force)
+        drainPluginUpdatePending(0L)
+        return JSONObject().put("queued", true)
+    }
+
+    private fun drainPluginUpdatePending(delayMs: Long) {
+        if (!pluginUpdateDrainActive.compareAndSet(false, true)) return
+        bridgeScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                if (delayMs > 0L) delay(delayMs)
+                val pending = store.pluginUpdatePending() ?: return@launch
+                val manual = pending.optBoolean("manual", false)
+                val force = pending.optBoolean("force", false)
+                try {
+                    if (manual) {
+                        pluginUpdateCheck(manual = true, forceFresh = force)
+                    } else {
+                        // Arm the periodic loop (retry after
+                        // offline/dead) and attempt now through
+                        // the same eligibility gates; the sweep
+                        // itself is single-flight.
+                        scheduleAutoPluginUpdate("pending", force = force)
+                        maybeAutoPluginUpdate("pending")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    EngineLogger.log(
+                        "bridge",
+                        "plugin update drain threw ${e.javaClass.simpleName}",
+                    )
+                }
+            } finally {
+                pluginUpdateDrainActive.set(false)
+            }
+        }
+    }
         }
     }
 
     fun scheduleAutoPluginUpdate(reason: String, force: Boolean = false) {
-        if (force) pluginAutoForce.set(true)
+        if (force) {
+            pluginAutoForce.set(true)
+            // Persisted too: a force request must survive
+            // process death before the loop reaches it.
+            store.setPluginUpdatePending(manual = false, force = true)
+        }
         synchronized(pluginUpdateLock) {
             if (pluginAutoLoopJob?.isActive == true) {
                 // Loop is sleeping until throttle expiry; a
@@ -8903,11 +9375,20 @@ class ZaynEngine(
     }
 
     private suspend fun maybeAutoPluginUpdate(reason: String) {
-        if (!store.getSettingBoolean("plugAutoUpd", true)) return
+        if (!store.getSettingBoolean("plugAutoUpd", true)) {
+            // Automatic updates off: an automatic pending request
+            // is obsolete; a manual one still stands.
+            val pending = store.pluginUpdatePending()
+            if (pending != null && !pending.optBoolean("manual", false)) {
+                store.clearPluginUpdatePending()
+            }
+            return
+        }
         if (!cloudSignedIn() || cloudBannedRecord() != null) return
         val state = store.pluginAutoState()
         val now = System.currentTimeMillis()
-        val forced = pluginAutoForce.getAndSet(false)
+        val forced = pluginAutoForce.getAndSet(false) ||
+            (store.pluginUpdatePending()?.optBoolean("force", false) ?: false)
         if (!forced) {
             if (now < state.optLong("nextRetryAt", 0L)) return
             if (now - state.optLong("lastSuccessAt", 0L) < PLUGIN_AUTO_THROTTLE_MS) return
@@ -8936,7 +9417,7 @@ class ZaynEngine(
             delay(5_000L)
         }
         EngineLogger.log("plugin-auto", "auto plugin update check ($reason)")
-        pluginUpdateCheck(manual = false)
+        pluginUpdateCheck(manual = false, forceFresh = forced)
     }
 
     /**
@@ -8944,15 +9425,31 @@ class ZaynEngine(
      * runs JOINS it (same result) instead of erroring "busy";
      * an auto trigger while a manual sweep runs joins too.
      */
-    private suspend fun pluginUpdateCheck(manual: Boolean): JSONObject {
+    // Coverage of the sweep currently in flight, so a stronger
+    // request joining it can be persisted instead of lost.
+    private var pluginUpdateActiveManual = false
+    private var pluginUpdateActiveForce = false
+
+    private suspend fun pluginUpdateCheck(
+        manual: Boolean,
+        forceFresh: Boolean = false,
+    ): JSONObject {
+        var joined = false
+        var sweepManual = manual
+        var sweepForce = forceFresh || manual
         val deferred = synchronized(pluginUpdateLock) {
             val existing = pluginUpdateDeferred
             if (existing != null && existing.isActive) {
+                joined = true
+                sweepManual = pluginUpdateActiveManual
+                sweepForce = pluginUpdateActiveForce
                 existing
             } else {
+                pluginUpdateActiveManual = manual
+                pluginUpdateActiveForce = sweepForce
                 val created = bridgeScope.async {
                     withTimeout(if (manual) 280_000L else 900_000L) {
-                        pluginUpdateCheckInner(manual)
+                        pluginUpdateCheckInner(manual, sweepForce)
                     }
                 }
                 pluginUpdateDeferred = created
@@ -8966,7 +9463,63 @@ class ZaynEngine(
                 created
             }
         }
-        return deferred.await()
+        if (joined && ((manual && !sweepManual) ||
+                (forceFresh && !sweepForce))
+        ) {
+            // Busy must not lose the request (a manual/force check
+            // tapped while an automatic one ran was dropped).
+            store.setPluginUpdatePending(manual, forceFresh)
+        }
+        val result = try {
+            deferred.await()
+        } catch (e: TimeoutCancellationException) {
+            // Timed out is not completed: keep manual/force
+            // pending for the retry drain.
+            store.setPluginUpdatePending(manual, forceFresh)
+            drainPluginUpdatePending(120_000L)
+            throw e
+        }
+        // Pending bookkeeping against what this sweep covered.
+        val data = result.optJSONObject("data")
+        val dead = data?.optJSONArray("dead")?.length() ?: 0
+        val skipped = data?.optBoolean("skippedAutoCheck", false) ?: false
+        val skippedAuth = data?.optBoolean("skippedAuth", false) ?: false
+        when {
+            dead > 0 -> {
+                // Offline / unreachable repos: the check did
+                // NOT complete — keep manual/force pending and
+                // retry, instead of losing the force flag.
+                store.setPluginUpdatePending(sweepManual, sweepForce)
+                drainPluginUpdatePending(120_000L)
+            }
+            skipped -> {
+                val pending = store.pluginUpdatePending()
+                if (pending != null &&
+                    !pending.optBoolean("manual", false)
+                ) {
+                    store.clearPluginUpdatePending()
+                }
+            }
+            skippedAuth -> {
+                // Signed out / banned: pending stands until a
+                // signed-in sweep can actually run.
+            }
+            else -> {
+                // Completed. Clear pending only when this run
+                // covered its flags; a stronger request that
+                // arrived mid-run stays and drains next.
+                val pending = store.pluginUpdatePending()
+                if (pending == null ||
+                    ((sweepManual || !pending.optBoolean("manual", false)) &&
+                        (sweepForce || !pending.optBoolean("force", false)))
+                ) {
+                    store.clearPluginUpdatePending()
+                } else {
+                    drainPluginUpdatePending(1_000L)
+                }
+            }
+        }
+        return result
     }
 
     private data class PluginUpdateCandidate(
@@ -8978,7 +9531,10 @@ class ZaynEngine(
         val manifestIndex: Int,
     )
 
-    private suspend fun pluginUpdateCheckInner(manual: Boolean): JSONObject {
+    private suspend fun pluginUpdateCheckInner(
+        manual: Boolean,
+        forceFresh: Boolean,
+    ): JSONObject {
         val updated = JSONArray()
         val dead = JSONArray()
         val failed = JSONArray()
@@ -9893,6 +10449,10 @@ class ZaynEngine(
         // (v1.0.23 D) Timeout while the mirror probe was still cold:
         // a distinct cause from a generic timeout (see resolveLinks).
         val coldProbeTimeout: Boolean = false,
+        // Minted by the details warm slot vs a fresh play
+        // resolve (CloudStream parity diagnostic: a warm
+        // mint is aged/concurrent, a CS mint is fresh).
+        val fromWarmSlot: Boolean = false,
     )
 
     // (v0.2.11) C-6/C-7: resolveLinks now returns its failure REASON
@@ -10363,11 +10923,12 @@ class ZaynEngine(
         bypassLinksCache: Boolean = false,
         fastPlay: Boolean = false,
         onSnapshot: ((List<ExtractorLink>) -> Unit)? = null,
+        bypassWarmSlot: Boolean = false,
     ): Pair<ResolvedLinks?, String?> =
         CloudflareKiller.withLinkResolve(
             pluginOwnBypass = isMirrorParams(params),
         ) {
-            resolveLinksInner(params, repoId, graceMs, background, bypassLinksCache, fastPlay, onSnapshot)
+            resolveLinksInner(params, repoId, graceMs, background, bypassLinksCache, fastPlay, onSnapshot, bypassWarmSlot)
         }
 
     private suspend fun resolveLinksInner(
@@ -10378,6 +10939,7 @@ class ZaynEngine(
         bypassLinksCache: Boolean = false,
         fastPlay: Boolean = false,
         onSnapshot: ((List<ExtractorLink>) -> Unit)? = null,
+        bypassWarmSlot: Boolean = false,
     ): Pair<ResolvedLinks?, String?> {
         // (v2.1.74) Consume the details link-prefetch slot when it
         // matches this resolve; a mismatched/expired slot is
@@ -10403,7 +10965,13 @@ class ZaynEngine(
                 val dataHashMatches = wantData.isNotBlank() &&
                     params.str("providerName", "") == slot.providerName &&
                     sha256Hex16(wantData) == slot.key.substringAfterLast('|')
-                val matches = if (wantKey != null) {
+                // Recovery bypass: never consume the warm
+                // mint (it predates the failure); the
+                // mismatch path below joins-and-discards a
+                // same-provider warm so loadLinks never races.
+                val matches = if (bypassWarmSlot) {
+                    false
+                } else if (wantKey != null) {
                     wantKey == slot.key || dataHashMatches
                 } else {
                     // No data in hand (fresh-load play): same
@@ -10467,7 +11035,7 @@ class ZaynEngine(
                         ))
                     if (pre != null && pre.links.isNotEmpty() && !preStale) {
                         EngineLogger.log("bridge", "link prefetch consumed provider=${slot.providerName} links=${pre.links.size} partial=${pre.partial} ageMs=$preAgeMs")
-                        return prefetched
+                        return pre.copy(fromWarmSlot = true) to prefetched?.second
                     }
                     if (preStale) {
                         EngineLogger.log("bridge", "link prefetch stale (partial/signed ageMs=$preAgeMs) — resolving fresh provider=${slot.providerName}")
@@ -10492,7 +11060,7 @@ class ZaynEngine(
                         "link prefetch mismatch provider=${slot.providerName} " +
                             "sameProvider=$sameProvider fresh=$fresh " +
                             "dataHashMatch=$dataHashMatches " +
-                            "slotEp=${slot.ep} wantEp=${params.str("ep", "")} — " +
+                            "slotEp=${slot.ep} wantEp=${params.str("ep", "")} bypassWarmSlot=$bypassWarmSlot — " +
                             if (sameProvider) "joining warm before foreground resolve"
                             else "cancelling warm",
                     )
@@ -10612,6 +11180,13 @@ class ZaynEngine(
         // remaining budget via legMs().
         val settingSecEarly = parseSeconds(store.getSettingString("timeout", "30s"))
         val mirror = isMirror(api, providerName)
+        // CloudStream parity for mirror: no fast-play early
+        // start while loadLinks keeps minting in background
+        // (concurrent plugin traffic can rotate the session
+        // the playing link was minted under; CloudStream
+        // collects, then plays). Mirror collection rules in
+        // loadLinksEarly still bound the wait.
+        val effectiveFastPlay = fastPlay && !mirror
         // (v2.1.98) Mirror foreground budget must cover the whole
         // job in ONE leg. Owner log v2.1.97: api base was cached
         // (<24 h) so coldProbe was false and the play got the
@@ -10766,7 +11341,7 @@ class ZaynEngine(
                 // (v0.2.9) Fix C: loadLinks now returns its cause.
                 if (!skipDirectLoadLinks) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, effectiveFastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                     val linksResult = early.result
                     if (linksResult.ok) {
                         loadLinksOk = true
@@ -10819,7 +11394,7 @@ class ZaynEngine(
                 withTimeout(legMs()) {
                     if (!skipDirectLoadLinks) {
                         loadLinksAttempts++
-                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
+                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, effectiveFastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                         val retryResult = early.result
                         if (retryResult.ok) {
                             loadLinksOk = true
@@ -10851,7 +11426,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, effectiveFastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                     val rawResult = early.result
                     if (rawResult.ok && foundLinks.isNotEmpty()) {
                         loadLinksOk = true
@@ -10972,7 +11547,7 @@ class ZaynEngine(
                     try {
                         withTimeout(legMs()) {
                             loadLinksAttempts++
-                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = retrySubs, onSnapshot = onSnapshot) { l -> retryLinks += l }
+                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs, mirror, effectiveFastPlay, providerName, linksCacheKey, liveSubs = retrySubs, onSnapshot = onSnapshot) { l -> retryLinks += l }
                             val retryResult = early.result
                             if (retryResult.ok && retryLinks.isNotEmpty()) {
                                 synchronized(foundLinks) {
@@ -11023,7 +11598,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, effectiveFastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                     val rawResult = early.result
                     if (rawResult.ok) {
                         loadLinksOk = true
@@ -11058,7 +11633,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs, mirror, effectiveFastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                     val pageResult = early.result
                     if (pageResult.ok && foundLinks.isNotEmpty()) {
                         loadLinksOk = true
@@ -12232,6 +12807,15 @@ class ZaynEngine(
         // (or contains <MPD). The head pre-filter below still rejects a
         // body that is actually HTML, so this cannot let an error page
         // through. Both the content-type and the body head are logged.
+        val bodyClass = ZaynMirrorRescue
+            .classifyBody(fetch.body, fetch.tooLarge)
+            .name.lowercase()
+        if (bodyClass == "removed_file") {
+            return ManifestValidation(
+                false, typeName, false, 0,
+                "file removed body=removed_file status=${fetch.status}",
+            )
+        }
         val bodyLooksManifest = if (effective == ExtractorLinkType.DASH) fetch.body.contains("<MPD") else head.startsWith("#EXTM3U")
         if ((fetch.contentType.startsWith("text/html") && !bodyLooksManifest) ||
             head.startsWith("<html", ignoreCase = true) ||
@@ -12519,7 +13103,16 @@ class ZaynEngine(
                     val childBodyIsManifest = fetch.body
                         .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
                         .startsWith("#EXTM3U")
+                    val childBodyClass = ZaynMirrorRescue
+                        .classifyBody(fetch.body, fetch.tooLarge)
+                        .name.lowercase()
+                    EngineLogger.log(
+                        "player",
+                        "child host=${hostOf(childUrl)} status=${fetch.status} body=$childBodyClass source=${link.source}",
+                    )
                     val basicFailure = when {
+                        childBodyClass == "removed_file" ->
+                            "child ${redactUrlForLog(childUrl)} file removed body=removed_file status=${fetch.status}"
                         fetch.status != 200 ->
                             "child ${redactUrlForLog(childUrl)} HTTP ${fetch.status} contentType=${fetch.contentType}"
                         fetch.contentType.startsWith("text/html") &&
@@ -13187,6 +13780,27 @@ class ZaynEngine(
                 pickedIdx = playRanked.indexOfFirst { !isUnsupportedDrm(it.link) }
                 if (pickedIdx >= 0) {
                     EngineLogger.log("player", "mirror probe skipped — top ranked link idx=$pickedIdx source=${playRanked[pickedIdx].link.source}")
+                    // CloudStream-parity diagnostic: everything
+                    // that could make Zayn's mint differ from
+                    // CloudStream's on the same phone, in one
+                    // line — plugin class, cached base host,
+                    // master host, warm-slot mint or fresh,
+                    // header keys + cookie NAMES (never
+                    // values), referer host, DNS mode.
+                    val pickedLink = playRanked[pickedIdx].link
+                    val pickedHeaders =
+                        ZaynHeaderManager.headersFor(pickedLink)
+                    val cookieNames = pickedHeaders.entries
+                        .firstOrNull {
+                            it.key.equals("cookie", ignoreCase = true)
+                        }?.value?.split(';')
+                        ?.map { it.substringBefore('=').trim() }
+                        ?.filter { it.isNotEmpty() }
+                        ?.joinToString(",") ?: "-"
+                    EngineLogger.log(
+                        "player",
+                        "mirror-parity provider=${params.str("providerName", "")} apiClass=${resolved.api.javaClass.simpleName} baseHost=${mirrorApiBaseHost() ?: "-"} masterHost=${hostOf(pickedLink.url)} fromWarmSlot=${resolved.fromWarmSlot} partial=${resolved.partial} links=${playRanked.size} headerKeys=${pickedHeaders.keys.sorted().joinToString(",")} cookieNames=$cookieNames refererHost=${hostOf(pickedLink.referer)} dnsMode=${EngineApp.dnsMode}",
+                    )
                 }
             }
             val probeDeadline = System.currentTimeMillis() + 20_000
@@ -14134,27 +14748,37 @@ class ZaynEngine(
     // (v1.0.18 P16-04) Format 0.3.0 adds provHealthDetail; tokens are
     // still never exported. The JSON is built by ZaynBackup so the
     // manual save and the scheduled worker write the identical file.
-    /** (v2.7.3) Same account: keep local data. Different account
-     * (or legacy local data with no owner): wipe local account data
-     * first, so restore merges only the new account's snapshot and
-     * a 404 upload can never send the previous account's photo /
-     * providers / library into the new account. */
+    /** Same account: keep local data. Proven different account:
+     * wipe local account data first, so restore merges only the
+     * new account's snapshot and a 404 upload can never send the
+     * previous account's photo / providers / library into the new
+     * account. A MISSING owner marker never wipes by itself (that
+     * destroyed the same account's repos on logout/login when the
+     * marker write had been lost); it adopts, unless stored
+     * cloudEmail evidence proves a different account. */
     private suspend fun accountIsolate(id: String, email: String, adoptIfUnknown: Boolean = false): JSONObject {
         val owner = store.dataOwner()
         val ownerId = owner?.str("id", "") ?: ""
         val ownerEmail = owner?.str("email", "") ?: ""
+        val loginEmail = email.lowercase()
+        // "unknown@local" (signed-out file restore) is no marker.
+        val markerKnown = owner != null &&
+            ((ownerId.isNotBlank() && ownerId != "unknown") ||
+                (ownerEmail.isNotBlank() && ownerEmail != "unknown@local"))
         // (F7) A conflicting half is NOT same: id match must not
         // override a different email (or vice versa). A blank
         // half matches by the other half and merge-fills.
         fun ownerMatches(stored: String, plain: String): Boolean =
             stored.isNotBlank() && plain.isNotBlank() &&
                 (stored == plain || stored == "sha256:" + ZaynBackup.ownerHash(plain))
-        val idOk = id.isBlank() || ownerId.isBlank() || ownerMatches(ownerId, id)
-        val emailOk = email.isBlank() || ownerEmail.isBlank() ||
-            ownerMatches(ownerEmail, email.lowercase())
+        val idOk = id.isBlank() || ownerId.isBlank() ||
+            ownerId == "unknown" || ownerMatches(ownerId, id)
+        val emailOk = loginEmail.isBlank() || ownerEmail.isBlank() ||
+            ownerEmail == "unknown@local" ||
+            ownerMatches(ownerEmail, loginEmail)
         val anyMatch = ownerMatches(ownerId, id) ||
-            ownerMatches(ownerEmail, email.lowercase())
-        val same = owner != null && idOk && emailOk && anyMatch
+            ownerMatches(ownerEmail, loginEmail)
+        val same = markerKnown && idOk && emailOk && anyMatch
         if (same) {
             store.setDataOwner(id, email)
             return JSONObject().put("wiped", false)
@@ -14165,6 +14789,32 @@ class ZaynEngine(
         if (owner == null && adoptIfUnknown) {
             store.setDataOwner(id, email, replace = true)
             return JSONObject().put("wiped", false)
+        }
+        // Proven different account: a comparable marker field
+        // disagrees. Only this wipes — strict isolation for data
+        // whose owner is known.
+        val provenDifferent = markerKnown &&
+            ((id.isNotBlank() && ownerId.isNotBlank() &&
+                ownerId != "unknown" && !ownerMatches(ownerId, id)) ||
+                (loginEmail.isNotBlank() && ownerEmail.isNotBlank() &&
+                    ownerEmail != "unknown@local" &&
+                    !ownerMatches(ownerEmail, loginEmail)))
+        if (!provenDifferent) {
+            // Missing/unknown marker (legacy install, sign-out
+            // before the central marker, marker write lost): a
+            // missing marker is NOT proof of a different account,
+            // and wiping here destroyed the same account's repos
+            // on logout/login. Secondary evidence: a stored
+            // cloudEmail from the previous session that disagrees
+            // IS proof of a different account and still wipes.
+            val storedEmail = store.getSettingString("cloudEmail", "")
+                .lowercase()
+            if (storedEmail.isBlank() || loginEmail.isBlank() ||
+                storedEmail == loginEmail
+            ) {
+                store.setDataOwner(id, email)
+                return JSONObject().put("wiped", false)
+            }
         }
         val hadData = store.hasLocalAccountData() ||
             RepositoryManager.getRepositories().isNotEmpty()
@@ -14256,7 +14906,15 @@ class ZaynEngine(
      * skipped + counted — it never fails the whole import. Accepts
      * 0.3.0 and 0.2.0, plus the legacy 0.1.7 shape.
      */
-    private suspend fun backupImport(jsonText: String, source: String = "file"): JSONObject {
+    private suspend fun backupImport(jsonText: String, source: String = "file"): JSONObject =
+        // Applying already-synced state must not mark the snapshot
+        // dirty: that made every restore schedule a push-back of
+        // the state it had just pulled, forever.
+        store.suppressSyncDirtySuspend {
+            backupImportInner(jsonText, source)
+        }
+
+    private suspend fun backupImportInner(jsonText: String, source: String = "file"): JSONObject {
         val json = try {
             JSONObject(jsonText)
         } catch (e: Exception) {
@@ -14371,7 +15029,11 @@ class ZaynEngine(
             EngineLogger.log("backup", "backupImport skipping ${invalidKeys.length()} invalid setting(s): ${(0 until invalidKeys.length()).joinToString(", ") { invalidKeys.str(it) }}")
         }
         // (v2.2.8 sync) Merge incoming repo tombstones (max
-        // deletedAt wins) before the repo union below.
+        // deletedAt wins) before the repo union below. The local
+        // pre-merge map is kept: a local deletion NEWER than the
+        // snapshot's own tombstone must still win over a legacy
+        // untimestamped snapshot listing the repo.
+        val localTombstonesBefore = repoTombstones()
         val incomingTombstones = json.optJSONObject("repoTombstones")
         if (incomingTombstones != null) {
             val local = repoTombstones()
@@ -14421,12 +15083,33 @@ class ZaynEngine(
                 // session and its next push resurrected it and
                 // cleared the tombstone. A re-add after the
                 // deletion carries addedAt > tombAt and wins,
-                // clearing the tombstone. Legacy rows with no
-                // addedAt always lose to a tombstone.
+                // clearing the tombstone. Legacy rows lose
+                // except the narrow legacy-presence case below.
+                val canonicalUrl = RepositoryManager.canonicalRepoUrl(url)
                 val tombAt = repoTombstoneAt(url)
                 val incomingAddedAt = r.optLong("addedAt", 0L)
+                val addedAt = incomingAddedAt
                 val effectiveAddedAt = maxOf(incomingAddedAt, repoAddedAt(url))
-                if (tombAt > 0L && effectiveAddedAt <= tombAt) {
+                // Legacy snapshots carry addedAt=0 and savedAt=0:
+                // repo presence in the SAME snapshot as its
+                // tombstone wins (that snapshot proves the repo
+                // existed after that deletion), unless a newer
+                // LOCAL tombstone proves a later deletion here.
+                // savedAt alone never wins: a deletion push saves
+                // AFTER its tombstone (v2.9.7 resurrection).
+                val incomingTombAt =
+                    incomingTombstones?.optLong(canonicalUrl, 0L) ?: 0L
+                val localTombAt =
+                    localTombstonesBefore.optLong(canonicalUrl, 0L)
+                val legacyPresenceWins = addedAt <= 0L &&
+                    snapshotSavedAt <= 0L &&
+                    incomingTombAt > 0L &&
+                    localTombAt <= incomingTombAt
+                val repoWins = (addedAt > tombAt) ||
+                    effectiveAddedAt > tombAt ||
+                    hasDecisionNewerThan(repoId(url), tombAt) ||
+                    legacyPresenceWins
+                if (tombAt > 0L && !repoWins) {
                     // Tombstone wins: skip the union re-add, and
                     // remove a stale local copy too (unless a
                     // provider decision newer than the tombstone
@@ -14480,7 +15163,7 @@ class ZaynEngine(
                         continue
                     }
                 }
-                if (tombAt > 0L && effectiveAddedAt > tombAt) {
+                if (tombAt > 0L && repoWins) {
                     clearRepoTombstone(url)
                 }
                 // Import re-add: remember the snapshot's addedAt
@@ -14497,6 +15180,13 @@ class ZaynEngine(
                     RepositoryManager.canonicalRepoUrl(url),
                     r.str("displayUrl", "").ifBlank { url },
                 )
+                if (legacyPresenceWins && tombAt > 0L) {
+                    // Minimal ordering stamp: wins over THIS
+                    // tombstone, loses to any later deletion.
+                    // Never import time (that would outrank a
+                    // deletion made elsewhere before the import).
+                    store.recordRepoAddedAt(canonicalUrl, tombAt + 1L)
+                }
                 if (RepositoryManager.getRepositories().any {
                         RepositoryManager.canonicalRepoUrl(it.url) ==
                             RepositoryManager.canonicalRepoUrl(url)
@@ -15139,6 +15829,11 @@ class ZaynEngine(
                 }
                 if (blocked) continue
             }
+            // Identical row: no Room rewrite (every pull used to
+            // re-upsert every library/progress row it carried).
+            if (oldEntry != null &&
+                store.canonicalJson(oldEntry) == store.canonicalJson(newEntry)
+            ) continue
             if (oldEntry == null || newAt >= oldAt) {
                 store.putMapEntry(key, canonicalKey, newEntry)
                 merged++
@@ -15181,6 +15876,9 @@ class ZaynEngine(
                     ?.optLong("updatedAtMs", 0L) ?: 0L
                 if (localAt > snapshotSavedAt) continue
             }
+            if (store.canonicalJson(merged.opt(k)) ==
+                store.canonicalJson(incoming.opt(k))
+            ) continue
             merged.put(k, incoming.opt(k))
             count++
         }
