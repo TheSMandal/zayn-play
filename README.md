@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.10.0-00C2A8.svg" alt="Version 2.10.0" />
+  <img src="https://img.shields.io/badge/version-2.10.1-00C2A8.svg" alt="Version 2.10.1" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,19 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.10.1
+
+- Provider ON/OFF state now matches exactly everywhere:
+  every profile shows the same providers, the same
+  switches and the same counts, with no duplicate or
+  phantom provider rows.
+- Turning providers ON or OFF for another profile now
+  seeds that profile correctly, and changes made while
+  offline apply in full when the app comes back online.
+- Deleted repositories and removed providers stay
+  deleted across sync, profiles and restores.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.10.0
 
 - Mirror providers (Netflix, Prime Video, Hotstar,
@@ -129,18 +142,4 @@ official website, and check the hash matches the release notes.
 - Providers Refresh now always reads the fresh
   repository list, so providers removed from a
   repository disappear immediately.
-- Stability and bug fixes throughout.
-
-## What's new in v2.9.8
-
-- Account sync now resolves conflicts automatically:
-  if another device updated your account first, the
-  app merges the latest state and retries instead of
-  failing with a sync error.
-- Providers removed from a repository stay removed:
-  stale account data can no longer bring them back,
-  select them again, or keep retrying them.
-- Deleted repositories stay deleted across sync and
-  profiles, and the cleaned state is saved back to
-  your account automatically.
 - Stability and bug fixes throughout.
