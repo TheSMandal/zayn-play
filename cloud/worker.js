@@ -1981,7 +1981,8 @@ async function detailRepoIdsByUrlAsync(repos) {
 // before the canonical fix, deleted-repo leftovers) are
 // dropped when the known repo set is available.
 function detailProvidersMerged(map, atMap, repoNames = {}, hiddenRepos = null,
-    pluginRowsByRid = null, providerApiNames = null, knownRids = null) {
+    pluginRowsByRid = null, providerApiNames = null, knownRids = null,
+    declaredApiNames = null) {
   const provOn = detailObj(map);
   const at = detailObj(atMap);
   const apiNamesMap = detailObj(providerApiNames);
@@ -2018,7 +2019,21 @@ function detailProvidersMerged(map, atMap, repoNames = {}, hiddenRepos = null,
       const apis = detailArr(apiNamesMap[`${rid}|${internal}`])
         .filter((v) => typeof v === "string" && v.trim())
         .map((v) => v.trim().slice(0, 200));
-      const names = [...new Set([name, ...apis])];
+      // (repo-declared suppression) Declared metadata from the
+      // manifest row, falling back to the snapshot's declared
+      // map. Suppressed inners are CLAIMED by the plugin row
+      // (never a separate Admin row / count) and their ON still
+      // means the plugin was ON, matching the app migration.
+      const declared = detailObj(
+        detailObj(declaredApiNames)[`${rid}|${internal}`]);
+      const cleanList = (v) => detailArr(v)
+        .filter((x) => typeof x === "string" && x.trim())
+        .map((x) => x.trim().slice(0, 200));
+      const allowed = cleanList(p.apiNames).length
+        ? cleanList(p.apiNames) : cleanList(declared.allowed);
+      const hidden = cleanList(p.hiddenApiNames).length
+        ? cleanList(p.hiddenApiNames) : cleanList(declared.hidden);
+      const names = [...new Set([name, ...apis, ...allowed, ...hidden])];
       const entry = entryFor(name, rid);
       for (const n of names) {
         const key = `${rid}|${n}`;
@@ -2047,9 +2062,10 @@ function detailProvidersMerged(map, atMap, repoNames = {}, hiddenRepos = null,
   return [...byName.values()];
 }
 function detailProvidersOn(map, atMap, repoNames = {}, hiddenRepos = null,
-    pluginRowsByRid = null, providerApiNames = null, knownRids = null) {
+    pluginRowsByRid = null, providerApiNames = null, knownRids = null,
+    declaredApiNames = null) {
   const all = detailProvidersMerged(map, atMap, repoNames, hiddenRepos,
-    pluginRowsByRid, providerApiNames, knownRids);
+    pluginRowsByRid, providerApiNames, knownRids, declaredApiNames);
   const on = all.filter((p) => p.on === 1);
   on.sort((a, b) => a.name.localeCompare(b.name));
   return { on: on.slice(0, 300), off_count: all.length - on.length };
@@ -2057,9 +2073,10 @@ function detailProvidersOn(map, atMap, repoNames = {}, hiddenRepos = null,
 // All providers (ON and OFF, one row per plugin, deduped by
 // name) so the admin control tab can toggle any of them.
 function detailProvidersAll(map, atMap, repoNames = {}, hiddenRepos = null,
-    pluginRowsByRid = null, providerApiNames = null, knownRids = null) {
+    pluginRowsByRid = null, providerApiNames = null, knownRids = null,
+    declaredApiNames = null) {
   const all = detailProvidersMerged(map, atMap, repoNames, hiddenRepos,
-    pluginRowsByRid, providerApiNames, knownRids);
+    pluginRowsByRid, providerApiNames, knownRids, declaredApiNames);
   all.sort((a, b) => a.name.localeCompare(b.name));
   return all.slice(0, 500);
 }
@@ -2434,10 +2451,20 @@ export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
       if (seen.has(id)) continue;
       seen.add(id);
       const internalName = detailStr(detailObj(entry).internalName, 200).trim();
+      // (repo-declared suppression) apiNames = whitelist of
+      // MainAPI names that may show; hiddenApiNames = denylist.
+      // Live: 9kMovies ["9kMovies Info"], StreamPlay
+      // ["StreamPlay"], StreamHub One ["StreamHub One"].
+      const nameList = (v) => detailArr(v)
+        .filter((x) => typeof x === "string" && x.trim() &&
+          !/[\u0000-\u001f\u007f|]/.test(x))
+        .map((x) => x.trim().slice(0, 200)).slice(0, 50);
       into.push({
         name,
         internalName: /[\u0000-\u001f\u007f|]/.test(internalName)
           ? "" : internalName,
+        apiNames: nameList(detailObj(entry).apiNames),
+        hiddenApiNames: nameList(detailObj(entry).hiddenApiNames),
       });
     }
   };
@@ -2709,24 +2736,121 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
     detailArr(apiNamesMap[`${rid}|${internal}`])
       .filter((v) => typeof v === "string" && v.trim())
       .map((v) => v.trim().slice(0, 200));
-  // Every provOn name one plugin row stands for: display name
-  // plus its remembered MainAPI names. A name that is itself
-  // one API of a plugin expands to just itself (exact toggle).
-  const expansionFor = (rid, name) => {
-    const plugins = detailArr(pluginRows[rid]);
-    for (const plugin of plugins) {
+  // (repo-declared suppression) Declared metadata per plugin:
+  // manifest row apiNames/hiddenApiNames first, snapshot
+  // declaredApiNames as fallback. Kept inners are the only
+  // names a desired-state command may flip; suppressed inners
+  // are pruned from the view (rows/order/saved) and claimed by
+  // the plugin row in detail, so Admin count stays one per
+  // plugin. Fail-open mirrors the app: a whitelist matching
+  // none of the remembered names is ignored.
+  const declaredMap = detailObj(root.declaredApiNames);
+  const cleanNames = (v) => detailArr(v)
+    .filter((x) => typeof x === "string" && x.trim())
+    .map((x) => x.trim().slice(0, 200));
+  const declaredFor = (rid, pl) => {
+    const internal = detailStr(pl.internalName, 200).trim();
+    const declared = detailObj(declaredMap[`${rid}|${internal}`]);
+    const allowed = cleanNames(pl.apiNames).length
+      ? cleanNames(pl.apiNames) : cleanNames(declared.allowed);
+    const hidden = cleanNames(pl.hiddenApiNames).length
+      ? cleanNames(pl.hiddenApiNames) : cleanNames(declared.hidden);
+    return { allowed, hidden };
+  };
+  const keptApisFor = (rid, pl) => {
+    const internal = detailStr(pl.internalName, 200).trim();
+    const remembered = apiNamesFor(rid, internal);
+    const { allowed, hidden } = declaredFor(rid, pl);
+    let kept = remembered;
+    if (allowed.length &&
+        (!remembered.length || remembered.some((n) => allowed.includes(n)))) {
+      kept = allowed;
+    }
+    if (hidden.length) kept = kept.filter((n) => !hidden.includes(n));
+    return kept.length ? kept : remembered;
+  };
+  const suppressedFor = (rid, pl) => {
+    const internal = detailStr(pl.internalName, 200).trim();
+    const kept = keptApisFor(rid, pl);
+    const { hidden } = declaredFor(rid, pl);
+    return [...new Set([
+      ...apiNamesFor(rid, internal).filter((n) => !kept.includes(n)),
+      ...hidden.filter((n) => !kept.includes(n)),
+    ])];
+  };
+  const pluginForName = (rid, name) => {
+    for (const plugin of detailArr(pluginRows[rid])) {
       const pl = detailObj(plugin);
       const pname = detailStr(pl.name, 200).trim();
       const internal = detailStr(pl.internalName, 200).trim();
-      if (name === pname || (internal && name === internal)) {
-        return [...new Set([pname, ...apiNamesFor(rid, internal)])];
+      if (name === pname || (internal && name === internal) ||
+          apiNamesFor(rid, internal).includes(name) ||
+          suppressedFor(rid, pl).includes(name)) {
+        return pl;
       }
+    }
+    return null;
+  };
+  // Every provOn name one plugin row stands for: display name
+  // plus its KEPT MainAPI names. A suppressed inner name
+  // expands to its plugin's kept inners, never to itself.
+  const expansionFor = (rid, name) => {
+    const pl = pluginForName(rid, name);
+    if (pl) {
+      const pname = detailStr(pl.name, 200).trim();
+      return [...new Set([pname, ...keptApisFor(rid, pl)])];
     }
     if (apiNamesMap[`${rid}|${name}`]) {
       return [...new Set([name, ...apiNamesFor(rid, name)])];
     }
     return [name];
   };
+  // Prune suppressed keys from every holder view: provOn /
+  // provOnAt rows deleted, order slot removed, saved selection
+  // moved to the plugin's first kept inner.
+  const pruneSuppressed = (holder) => {
+    const [provOn, provOnAt] = provMaps(holder);
+    const settings = settingsOf(holder);
+    for (const rid of Object.keys(pluginRows)) {
+      for (const plugin of detailArr(pluginRows[rid])) {
+        const pl = detailObj(plugin);
+        const suppressed = suppressedFor(rid, pl);
+        if (!suppressed.length) continue;
+        const kept = keptApisFor(rid, pl);
+        for (const n of suppressed) {
+          const key = `${rid}|${n}`;
+          // ON transfers to kept inners (plugin was ON), then
+          // the suppressed key leaves the view entirely.
+          if (provOn[key] === true) {
+            for (const k of kept) {
+              if (provOn[`${rid}|${k}`] !== true) {
+                provOn[`${rid}|${k}`] = true;
+                provOnAt[`${rid}|${k}`] = Math.max(
+                  detailNum(provOnAt[`${rid}|${k}`]),
+                  detailNum(provOnAt[key]));
+              }
+            }
+          }
+          delete provOn[key];
+          delete provOnAt[key];
+          if (Array.isArray(settings.providerOrder)) {
+            settings.providerOrder = settings.providerOrder
+              .filter((k) => k !== key);
+          }
+          if (settings.savedProvider === key) {
+            settings.savedProvider = kept.length
+              ? `${rid}|${kept[0]}` : "";
+          }
+          if (Array.isArray(settings.providerConfigKeys)) {
+            settings.providerConfigKeys =
+              settings.providerConfigKeys.filter((k) => k !== key);
+          }
+        }
+      }
+    }
+  };
+  pruneSuppressed(root);
+  for (const b of bundles) pruneSuppressed(b.bundle);
   const ridForUrl = (url) => {
     if (!url) return "";
     const matched = detailArr(root.repos).map((r) => detailObj(r))
@@ -2769,12 +2893,18 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
   const flipRepoPlugins = (holder, rid, on, atMs) => {
     const [provOn, provOnAt] = provMaps(holder);
     for (const plugin of detailArr(pluginRows[rid])) {
-      const pname = detailStr(detailObj(plugin).name, 200).trim();
+      const pl = detailObj(plugin);
+      const pname = detailStr(pl.name, 200).trim();
       if (!pname) continue;
       for (const n of expansionFor(rid, pname)) {
         const key = `${rid}|${n}`;
         provOn[key] = on;
         stampAt(provOnAt, key, atMs);
+      }
+      // Suppressed inners never flip ON with All ON.
+      for (const n of suppressedFor(rid, pl)) {
+        delete provOn[`${rid}|${n}`];
+        delete provOnAt[`${rid}|${n}`];
       }
     }
   };
@@ -3309,7 +3439,8 @@ async function handleAdminUserDetail(request, env) {
   const knownRids = new Set(Object.values(repoIdsByUrl).filter(Boolean));
   const providers = detailProvidersOn(
     snap.provOn, snap.provOnAt, repoNames, detailHiddenRepos(snap),
-    pluginRowsByRid, snap.providerApiNames, knownRids);
+    pluginRowsByRid, snap.providerApiNames, knownRids,
+    snap.declaredApiNames);
   const profilesDoc = detailObj(snap.profiles);
   const activeId = detailStr(profilesDoc.activeId, 100);
   const defaultId = detailStr(profilesDoc.defaultId, 100);
@@ -3321,7 +3452,7 @@ async function handleAdminUserDetail(request, env) {
     const prov = detailProvidersOn(
       bundle.provOn, bundle.provOnAt, repoNames,
       detailHiddenRepos(bundle), pluginRowsByRid,
-      snap.providerApiNames, knownRids);
+      snap.providerApiNames, knownRids, snap.declaredApiNames);
     return {
       id: detailStr(prof.id, 100),
       name: detailStr(prof.name, 120),
@@ -3337,7 +3468,7 @@ async function handleAdminUserDetail(request, env) {
       providers_all: detailProvidersAll(
         bundle.provOn, bundle.provOnAt, repoNames,
         detailHiddenRepos(bundle), pluginRowsByRid,
-        snap.providerApiNames, knownRids),
+        snap.providerApiNames, knownRids, snap.declaredApiNames),
       hidden_repos: [...detailHiddenRepos(bundle)].slice(0, 100),
       settings: detailSettings(bundle.settings),
       search_history: detailSearchHistory(bundle.settings),
@@ -3398,7 +3529,7 @@ async function handleAdminUserDetail(request, env) {
     providers_on: providers.on,
     providers_all: detailProvidersAll(
       snap.provOn, snap.provOnAt, repoNames, detailHiddenRepos(snap),
-      pluginRowsByRid, snap.providerApiNames, knownRids),
+      pluginRowsByRid, snap.providerApiNames, knownRids, snap.declaredApiNames),
     hidden_repos: [...detailHiddenRepos(snap)].slice(0, 100),
     providers_off_count: providers.off_count,
     library: detailLibrary(snap.library),
