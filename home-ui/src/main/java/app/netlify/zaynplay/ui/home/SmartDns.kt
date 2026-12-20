@@ -314,6 +314,25 @@ object SmartDns : Dns {
         answerCache.clear()
     }
 
+    /** CloudStream-parity demotion for one exact host: a
+     * mirror base/master host whose child proved dead under
+     * Automatic (Google DoH first) is re-probed through the
+     * SYSTEM resolver — the resolver CloudStream's plugin
+     * traffic uses by default — before the next loadLinks.
+     * Failure-driven only (never a blanket pin: imgcdn
+     * posters/titles keep Automatic until a play actually
+     * fails), and the normal failure demotion can move the
+     * host back if system then fails. */
+    fun demoteHostToSystem(host: String) {
+        val h = host.lowercase()
+        if (h.isBlank() || isPinnedSystem(h)) return
+        if (incumbents[h] != "system") {
+            incumbents[h] = "system"
+            answerCache.remove(h)
+            persist()
+        }
+    }
+
     /** Bounded background probe of one challenger for [host]. */
     private fun probeChallenger(host: String, incumbent: String) {
         probeExecutor.execute {
