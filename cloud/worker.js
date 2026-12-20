@@ -4003,7 +4003,7 @@ export default {
       const method = request.method.toUpperCase();
 
       if (method === "GET" && path === "/") {
-        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.9.9" });
+        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.10.0" });
       }
       // (v2.9.0) Public update-manifest mirror (no auth).
       if (method === "GET" && path === "/app/update.json") {
