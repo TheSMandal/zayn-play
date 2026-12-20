@@ -388,6 +388,21 @@ class ZaynEngine(
      * remembered providerApiNames — CNC Verse -> 7 inners); a
      * single API name stays exact. */
     private fun expansionNamesFor(rid: String, name: String): List<String> {
+        // (repo-declared suppression) An Admin command naming a
+        // suppressed inner applies to the plugin's kept inners
+        // instead — never resurrects the suppressed name.
+        if (store.isSuppressedApi(rid, name)) {
+            val internal = store.suppressedInternalFor(rid, name)
+            val allowed = internal?.let {
+                store.allowedApiNames(rid, it)
+            } ?: emptyList()
+            if (allowed.isNotEmpty()) return allowed
+            val remembered = internal?.let {
+                store.providerApiNames(rid, it)
+            } ?: emptyList()
+            if (remembered.isNotEmpty()) return remembered
+            return emptyList()
+        }
         val repo = findRepo(rid)
         val rows = repo?.let { snapshotRowsFor(it) } ?: emptyList()
         val exactApi = rows.any {
@@ -396,6 +411,7 @@ class ZaynEngine(
                 it.str("pluginName", "") != name
         }
         if (exactApi) return listOf(name)
+            .filter { !store.isSuppressedApi(rid, it) }
         val apiRowNames = rows
             .filter {
                 it.str("pluginName", "") == name &&
@@ -405,6 +421,7 @@ class ZaynEngine(
             .map { it.str("name", "") }
             .distinct()
         if (apiRowNames.isNotEmpty()) return apiRowNames
+            .filter { !store.isSuppressedApi(rid, it) }
         val internal = rows.firstOrNull {
             it.str("pluginName", "") == name ||
                 it.str("internalName", "") == name
@@ -412,10 +429,12 @@ class ZaynEngine(
         if (internal != null) {
             val remembered = store.providerApiNames(rid, internal)
             if (remembered.isNotEmpty()) return remembered.distinct()
+                .filter { !store.isSuppressedApi(rid, it) }
         }
         val byInternal = store.providerApiNames(rid, name)
         if (byInternal.isNotEmpty()) return byInternal.distinct()
-        return listOf(name)
+            .filter { !store.isSuppressedApi(rid, it) }
+        return listOf(name).filter { !store.isSuppressedApi(rid, it) }
     }
 
     /** (v2.10.1 tombstone skip) Names of [names] that may still
@@ -494,6 +513,9 @@ class ZaynEngine(
         if (scopeRid.isNotBlank()) {
             keys.retainAll { it.startsWith("$scopeRid|") }
         }
+        // (repo-declared suppression) All-ON/OFF seeding never
+        // includes a suppressed inner, even from old bundle keys.
+        keys.retainAll { !store.isSuppressedProviderKey(it) }
         return keys
     }
 
@@ -1418,33 +1440,16 @@ class ZaynEngine(
     @Volatile private var warmDeferred:
         kotlinx.coroutines.Deferred<Pair<ResolvedLinks?, String?>>? = null
     @Volatile private var warmProviderName: String = ""
-    @Volatile private var warmRepoId: String = ""
-    // Newest queued warm while one is active: switching title
-    // used to drop the new title's warm entirely ("already
-    // warming — skipping"), so its Play paid the cold probe.
-    // Only the newest queued request survives; it starts when
-    // the active warm settles, unless cancelled on exit.
-    @Volatile private var queuedWarmParams: JSONObject? = null
-    private val warmQueueLock = Any()
-
-    /** Repo identity match: both present must be equal; a
-     * blank side is the legacy caller that cannot prove repo
-     * identity and keeps the old name+data matching. */
-    private fun repoIdentityMatches(a: String, b: String): Boolean =
-        a.isBlank() || b.isBlank() || a == b
 
     private fun linkPrefetchKey(params: JSONObject): String? {
         val data = params.str("episodeData", "").ifBlank { params.str("data", "") }
         if (data.isBlank()) return null
-        // Repo identity rides the key when present: the same
-        // provider name + same data string from two repos are
-        // two different play targets, and the old repo-less key
-        // let one repo's warm slot be consumed by the other.
-        // Blank repoId stays blank in the key (legacy caller);
-        // matching treats blank as unproven, never as equal
-        // proof (see repoIdentityMatches).
-        return "${params.str("repoId", "")}|" +
-            "${params.str("providerName", "")}|" +
+        // (v2.3.0) No repoId in the key: the warm caller sends
+        // the item's repoId while Play re-derives it from the
+        // provider list — a blank-vs-present difference made the
+        // slot miss and forced the second loadLinks. Provider +
+        // episode + data hash is the real identity.
+        return "${params.str("providerName", "")}|" +
             "${params.str("ep", "")}|${sha256Hex16(data)}"
     }
     private var lastPlayRequestId: String? = null
@@ -2562,20 +2567,15 @@ class ZaynEngine(
         }
         fun scanClass(cls: Class<*>, target: Any?) {
             var c: Class<*>? = cls
-            while (true) {
-                // Immutable snapshot: smart-casting the mutable
-                // `c` inside the loop is a compile error (it is
-                // reassigned below), so bind it once per pass.
-                val cur: Class<*> = c ?: break
-                if (cur == Any::class.java) break
-                for (f in cur.declaredFields) {
+            while (c != null && c != Any::class.java) {
+                for (f in c.declaredFields) {
                     val isStatic = java.lang.reflect.Modifier
                         .isStatic(f.modifiers)
                     if (isStatic || target != null) {
                         clearField(f, if (isStatic) null else target)
                     }
                 }
-                c = cur.superclass
+                c = c.superclass
             }
         }
         // Reachable objects from the API instance (companion,
@@ -2592,10 +2592,8 @@ class ZaynEngine(
                 scanClass(obj.javaClass, obj)
                 if (depth >= 2) continue
                 var c: Class<*>? = obj.javaClass
-                while (true) {
-                    val cur: Class<*> = c ?: break
-                    if (cur == Any::class.java) break
-                    for (f in cur.declaredFields) {
+                while (c != null && c != Any::class.java) {
+                    for (f in c.declaredFields) {
                         try {
                             if (f.type.isPrimitive) continue
                             f.isAccessible = true
@@ -2614,7 +2612,7 @@ class ZaynEngine(
                         } catch (e: Exception) {
                         }
                     }
-                    c = cur.superclass
+                    c = c.superclass
                 }
             }
         } catch (e: Exception) {
@@ -3704,7 +3702,6 @@ class ZaynEngine(
                 // (v1.0.23 D) Background mirror-probe warming (see
                 // warmLinks): fire-and-forget, replies at once.
                 "warmLinks" -> warmLinks(params)
-                "warmLinksCancel" -> warmLinksCancel()
                 "play" -> play(params, requestId)
                 "playerControl" -> playerControl(params, requestId)
                 "playerTracks" -> ok(playerTracks())
@@ -5681,6 +5678,12 @@ class ZaynEngine(
         purgeNames.removeAll {
             normaliseName(stripProviderSuffix(it)) in manifestNorms
         }
+        // (repo-declared suppression) A suppressed inner is not a
+        // removed provider: its plugin is still in the manifest
+        // and suppression migration already purged its state
+        // without a tombstone, so lifting the repo metadata
+        // brings it back. Never tombstone it here.
+        purgeNames.removeAll { store.isSuppressedApi(rid, it) }
         // (5) Tombstoned order/saved entries of OTHER repos: the
         // selected/order state must not keep pointing at a
         // provider another repo's manifest already removed.
@@ -5849,6 +5852,8 @@ class ZaynEngine(
             // this read path must not resurrect it meanwhile.
             .filter { !store.isProviderTombstoned(it.key, it.updatedAt) }
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
+            // (repo-declared suppression) Suppressed inners never tab.
+            .filter { !store.isSuppressedApi(it.first, it.second) }
             // (v2.7.5 Providers lock) Locked: Home tabs only for
             // configured providers.
             .filter { store.adminProviderVisible(it.first, it.second) }
@@ -6144,13 +6149,21 @@ class ZaynEngine(
         if (raw.isNullOrBlank()) emptyList()
         else {
             val cached = snapshotCache[rid]
-            if (cached != null && cached.first == raw) cached.second
+            val rows = if (cached != null && cached.first == raw) cached.second
             else {
                 val arr = JSONArray(raw)
-                val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                val parsed = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
                 if (snapshotCache.size > 32) snapshotCache.clear()
-                snapshotCache[rid] = raw to rows
-                rows
+                snapshotCache[rid] = raw to parsed
+                parsed
+            }
+            // (repo-declared suppression) A snapshot written before
+            // the declaration still carries the suppressed inner's
+            // row; it must not tab / count / resolve from here.
+            // Filtered at read time (cache keeps the raw rows, so
+            // lifting the metadata restores them).
+            rows.filter {
+                !store.isSuppressedApi(rid, it.str("name", ""))
             }
         }
     } catch (e: Exception) {
@@ -6438,6 +6451,135 @@ class ZaynEngine(
         return !providerExpectedApis(repo, p.name, p.internalName, p)
     }
 
+    // ---- (repo-declared inner suppression) ----
+    // Manifest metadata apiNames (whitelist) / hiddenApiNames
+    // (denylist) on a SitePlugin suppresses broken inners
+    // everywhere without deleting the plugin: live repo declares
+    // 9kMovies apiNames=["9kMovies Info"] (Org inner gone),
+    // StreamPlay apiNames=["StreamPlay"] (StreamPlay-Anime
+    // gone), StreamHub One apiNames=["StreamHub One"]
+    // (Cwunchyroll gone). EngineStore owns the persisted
+    // declaration + learned suppressed set; this half learns it
+    // from every manifest read and purges old state.
+
+    /** Declaration signatures already recorded this process, so
+     * apisForPlugin (called per row) does not rewrite prefs. */
+    private val declaredSeen = ConcurrentHashMap.newKeySet<String>()
+
+    private fun learnDeclaredApiNames(repo: RepositoryData, p: SitePlugin) {
+        val rid = repoId(repo.url)
+        val allowed = p.apiNames.orEmpty()
+        val hidden = p.hiddenApiNames.orEmpty()
+        val signature = "$rid|${p.internalName}|" +
+            allowed.joinToString(",") + "|" + hidden.joinToString(",")
+        if (!declaredSeen.add(signature)) return
+        store.setDeclaredApiNames(rid, p.internalName, allowed, hidden)
+    }
+
+    /**
+     * Purge suppressed inners' old state exactly once per trace:
+     * ON transfers to the kept inners (the plugin was ON), the
+     * order slot and saved selection move to the first kept
+     * inner (position preserved), then rows / bundles / admin
+     * config / pin purge through purgeProviderKeysEverywhere
+     * (no tombstone: the plugin stays, and lifting the repo
+     * metadata brings the inner back). No trace = no work, so
+     * the frequent providerEntries re-reads stay cheap.
+     */
+    private fun migrateSuppressedInners(
+        repo: RepositoryData,
+        p: SitePlugin,
+        suppressed: List<String>,
+        kept: List<String>,
+    ) {
+        if (suppressed.isEmpty()) return
+        val rid = repoId(repo.url)
+        val doomedKeys = suppressed.map { "$rid|$it" }.toSet()
+        val order = store.getSettingStringList("providerOrder", emptyList())
+        val saved = store.getSettingString("savedProvider", "")
+        val configKeys = store.getSettingStringList(
+            "providerConfigKeys", emptyList(),
+        )
+        val hasTrace = suppressed.any {
+            store.providerRowSnapshot(rid, it) != null
+        } || order.any { it in doomedKeys } || saved in doomedKeys ||
+            configKeys.any { it in doomedKeys }
+        if (!hasTrace) return
+        // ON transfer first: a suppressed inner ON means the
+        // plugin was ON, so its kept inners stay ON at the same
+        // decision time (sync merge keeps the user's decision).
+        for (name in suppressed) {
+            val row = store.providerRowSnapshot(rid, name) ?: continue
+            if (!row.on) continue
+            for (keptName in kept) {
+                if (!store.isProviderOn(rid, keptName)) {
+                    store.setProviderOnAt(rid, keptName, true, row.updatedAt)
+                    store.setProviderAutoOff(rid, keptName, false)
+                }
+            }
+        }
+        // Order slot: suppressed key becomes the first kept key
+        // in place; duplicates collapse to the earliest slot.
+        if (order.any { it in doomedKeys }) {
+            val replacement = kept.firstOrNull()?.let { "$rid|$it" }
+            val next = mutableListOf<String>()
+            for (key in order) {
+                val mapped = if (key in doomedKeys) replacement else key
+                if (mapped != null && mapped !in next) next += mapped
+            }
+            if (next != order) {
+                store.setSetting("providerOrder", JSONArray(next))
+                store.setSetting(
+                    "providerOrderAt", System.currentTimeMillis(),
+                )
+            }
+        }
+        // Selected: a suppressed selection moves to the kept
+        // inner of the same plugin, never to an arbitrary tab.
+        if (saved in doomedKeys) {
+            store.setSetting(
+                "savedProvider",
+                kept.firstOrNull()?.let { "$rid|$it" } ?: "",
+            )
+        }
+        cancelPurgedProviderLoads(rid, suppressed.toSet(), emptySet())
+        purgeProviderKeysEverywhere(
+            doomedKeys, tombstone = false, notify = true,
+        )
+        EngineLogger.log(
+            "repo",
+            "declared suppression ${p.internalName}: " +
+                "hidden=${suppressed.joinToString(",")} " +
+                "kept=${kept.joinToString(",")}",
+        )
+    }
+
+    /**
+     * Learn + enforce one plugin's declaration against every
+     * name currently known for it (loaded APIs, snapshot rows,
+     * remembered names captured before the declaration landed).
+     * Returns the kept names; suppressed state is migrated.
+     */
+    private fun enforceDeclaredApiNames(
+        repo: RepositoryData,
+        p: SitePlugin,
+        knownNames: List<String>,
+    ): List<String> {
+        val rid = repoId(repo.url)
+        learnDeclaredApiNames(repo, p)
+        if (!store.hasDeclaredApiNames(rid, p.internalName)) {
+            return knownNames.distinct()
+        }
+        val kept = store.filterDeclaredApiNames(
+            rid, p.internalName, knownNames,
+        )
+        val suppressed = (knownNames.distinct() - kept.toSet()) +
+            store.hiddenApiNames(rid, p.internalName)
+                .filter { it !in kept }
+        migrateSuppressedInners(repo, p, suppressed.distinct(), kept)
+        return kept
+    }
+
     private fun providerEntries(repo: RepositoryData, wrappers: List<PluginWrapper>): JSONArray {
         val arr = JSONArray()
         // (v1.0.5 F) Samim decided 2026-11-27 ("সব দেখাও"): the repo list
@@ -6446,8 +6588,26 @@ class ZaynEngine(
         // plugins (all 25 Tamil ones included) and the hidden rows could
         // not even be turned ON. His strict-language rule for CONTENT
         // (Home tabs / search) is untouched — only this LIST shows all.
+        // (repo-declared suppression) Snapshot rows once, before
+        // any declaration in this pass lands.
+        val snapshotRowsBefore = snapshotRowsFor(repo)
         for (w in wrappers) {
             val p = w.plugin
+            // (repo-declared suppression) Capture known inner
+            // names BEFORE the declaration lands (remembered /
+            // snapshot names are filtered once it does), then
+            // learn + enforce + purge old suppressed state.
+            // apisForPlugin below returns kept APIs only, so
+            // rows, counts, expansion and ON mirroring all see
+            // exactly the declared inners.
+            val rid0 = repoId(repo.url)
+            val knownBefore = snapshotRowsBefore
+                .filter { it.str("internalName", "") == p.internalName }
+                .map { it.str("name", "") }
+                .filter { it.isNotBlank() } +
+                store.providerApiNames(rid0, p.internalName)
+            val rawApiNames = apisForPluginRaw(repo, p).map { it.name }
+            enforceDeclaredApiNames(repo, p, knownBefore + rawApiNames)
             val apis = apisForPlugin(repo, p)
             // (repo-fix-2 OFF-2 closure) Remember the plugin's MainAPI
             // names while they are known (loaded): a later OFF on the
@@ -6622,10 +6782,26 @@ class ZaynEngine(
             .put("noApi", noApi)
     }
 
-    /** Loaded MainAPIs registered by one SitePlugin (via its stored .cs3). */
-    private fun apisForPlugin(repo: RepositoryData, p: SitePlugin): List<MainAPI> {
+    /** Loaded MainAPIs registered by one SitePlugin (via its stored .cs3),
+     * before repo-declared suppression. */
+    private fun apisForPluginRaw(repo: RepositoryData, p: SitePlugin): List<MainAPI> {
         val data = storedPluginData(repo, p.internalName) ?: return emptyList()
         return APIHolder.allProviders.filter { it.sourcePlugin == data.filePath }
+    }
+
+    /** Loaded MainAPIs of one plugin, repo-declared suppression
+     * applied: a suppressed inner is invisible to rows, counts,
+     * expansion, health and update reconciliation alike. The
+     * declaration is learned here too, so any SitePlugin sighting
+     * (toggle, update sweep, ensure-load) enforces it. */
+    private fun apisForPlugin(repo: RepositoryData, p: SitePlugin): List<MainAPI> {
+        val raw = apisForPluginRaw(repo, p)
+        if (raw.isEmpty()) {
+            learnDeclaredApiNames(repo, p)
+            return raw
+        }
+        val kept = enforceDeclaredApiNames(repo, p, raw.map { it.name })
+        return raw.filter { it.name in kept }
     }
 
     /**
@@ -6705,6 +6881,21 @@ class ZaynEngine(
         // share one spelling. Unknown ids pass through unchanged, so
         // the callee's repo_not_found path still runs.
         val canonicalId = canonicalRepoId(repoId)
+        // (repo-declared suppression) A stale row/tab naming a
+        // suppressed inner toggles the plugin's kept inners
+        // instead — the suppressed name itself never writes.
+        if (store.isSuppressedApi(canonicalId, providerName)) {
+            val kept = expansionNamesFor(canonicalId, providerName)
+            var result: JSONObject? = null
+            for (keptName in kept) {
+                result = providerSetOn(
+                    canonicalId, keptName, on, foreground,
+                )
+            }
+            return result ?: err(
+                "provider_not_found", "Provider not found",
+            )
+        }
         val key = canonicalProviderKey(canonicalId, providerName)
         // (v2.6.5) A toggle is the user's explicit retry: drop any
         // ensure-load negative cache for this provider at once.
@@ -6937,6 +7128,11 @@ class ZaynEngine(
      * is unknown locally (caller falls back to findWrapper).
      */
     private fun localPluginData(repo: RepositoryData, providerName: String): Pair<PluginData, List<MainAPI>>? {
+        // (repo-declared suppression) A suppressed inner resolves
+        // to nothing; its plugin's kept inners resolve normally.
+        if (store.isSuppressedApi(repoId(repo.url), providerName)) {
+            return null
+        }
         val folder = PluginManager.getPluginSanitizedFileName(repo.url)
         // (F15) Exact path segment, not substring: folder "abc"
         // must not match ".../xabc/...".
@@ -6955,7 +7151,12 @@ class ZaynEngine(
         val exact = mutableListOf<Pair<PluginData, List<MainAPI>>>()
         val fuzzy = mutableListOf<Pair<PluginData, List<MainAPI>>>()
         for (data in candidates) {
-            val apis = APIHolder.allProviders.filter { it.sourcePlugin == data.filePath }
+            // (repo-declared suppression) Kept APIs only, so
+            // expansion / unload sibling checks / plugin-name
+            // fallback never see the suppressed inner.
+            val apis = APIHolder.allProviders
+                .filter { it.sourcePlugin == data.filePath }
+                .filter { !store.isSuppressedApi(rid, it.name) }
             val names = listOf(data.internalName) + apis.map { it.name } +
                 store.providerApiNames(rid, data.internalName) +
                 listOfNotNull(snapshotInternal?.takeIf { it == data.internalName }?.let { providerName })
@@ -7441,9 +7642,14 @@ class ZaynEngine(
 
     private fun expandLoadedApisCore(
         repoId: String, providerName: String, internalName: String,
-        apis: List<MainAPI>, pluginName: String? = null,
+        apisIn: List<MainAPI>, pluginName: String? = null,
     ) {
         if (findRepo(repoId) == null) return
+        // (repo-declared suppression) Expansion writes kept
+        // inners only.
+        val apis = apisIn.filter {
+            !store.isSuppressedApi(repoId, it.name)
+        }
         // (v2.1.29 E-11) API-level ON load: drop a stale plugin OFF row.
         if (pluginName != null && providerName in apis.map { it.name } &&
             store.providerRowSnapshot(repoId, pluginName)?.on == false &&
@@ -8038,6 +8244,7 @@ class ZaynEngine(
      * apisForRepo uses (E:4184). A plugin with no MainAPI cannot produce
      * a play-path provider name, so no plugin-name fallback is needed. */
     private fun repoIdForProviderName(name: String): String? {
+        if (store.isSuppressedApiName(name)) return null
         for (api in APIHolder.allProviders) {
             if (api.name != name) continue
             val pluginPath = api.sourcePlugin ?: continue
@@ -8736,6 +8943,11 @@ class ZaynEngine(
             ) {
                 return err("provider_not_found", "Provider not found")
             }
+            if (repoId == null &&
+                store.isSuppressedApiName(providerName)
+            ) {
+                return err("provider_not_found", "Provider not found")
+            }
             val api = resolveApiWithLoad(repoId, providerName)
                 ?: return err("provider_not_found", "Provider not found")
             val res = try {
@@ -9286,8 +9498,6 @@ class ZaynEngine(
             } finally {
                 repoAutoRefreshActive.set(false)
             }
-        }
-    }
 
     private val pluginUpdateDrainActive = AtomicBoolean(false)
 
@@ -9334,6 +9544,8 @@ class ZaynEngine(
             } finally {
                 pluginUpdateDrainActive.set(false)
             }
+        }
+    }
         }
     }
 
@@ -10253,13 +10465,8 @@ class ZaynEngine(
                 return ok(JSONObject().put("warming", true))
             }
             if (!warmLinksActive.compareAndSet(false, true)) {
-                // Queue the NEWEST request instead of dropping
-                // it: it starts when the active warm settles.
-                synchronized(warmQueueLock) {
-                    queuedWarmParams = JSONObject(params.toString())
-                }
-                EngineLogger.log("bridge", "warmLinks queued newest provider=$providerName")
-                return ok(JSONObject().put("warming", true).put("queued", true))
+                EngineLogger.log("bridge", "warmLinks already warming provider=$providerName — skipping duplicate")
+                return ok(JSONObject().put("warming", false))
             }
             existing?.deferred?.cancel()
             val paramsCopy = JSONObject(params.toString())
@@ -10292,13 +10499,10 @@ class ZaynEngine(
                 if (warmDeferred === deferred) {
                     warmDeferred = null
                     warmProviderName = ""
-                    warmRepoId = ""
                 }
-                drainQueuedWarm()
             }
             warmDeferred = deferred
             warmProviderName = providerName
-            warmRepoId = params.str("repoId", "")
             linkPrefetchSlot = LinkPrefetchSlot(
                 key = prefetchKey,
                 providerName = providerName,
@@ -10317,11 +10521,8 @@ class ZaynEngine(
             return ok(JSONObject().put("warming", false))
         }
         if (!warmLinksActive.compareAndSet(false, true)) {
-            synchronized(warmQueueLock) {
-                queuedWarmParams = JSONObject(params.toString())
-            }
-            EngineLogger.log("bridge", "warmLinks queued newest provider=$providerName")
-            return ok(JSONObject().put("warming", true).put("queued", true))
+            EngineLogger.log("bridge", "warmLinks already warming provider=$providerName — skipping duplicate")
+            return ok(JSONObject().put("warming", false))
         }
         EngineLogger.log("bridge", "warmLinks started provider=$providerName")
         warmLinksJob = bridgeScope.launch {
@@ -10372,50 +10573,9 @@ class ZaynEngine(
                 EngineLogger.log("bridge", "warmLinks threw provider=$providerName ${t.javaClass.simpleName}: ${redactUrlForLog(t.message)}")
             } finally {
                 warmLinksActive.set(false)
-                drainQueuedWarm()
             }
         }
         return ok(JSONObject().put("warming", true))
-    }
-
-    /** Start the newest queued warm, if any, once the active
-     * warm has settled. The queued request re-enters warmLinks
-     * so every identity/single-flight check runs again. */
-    private fun drainQueuedWarm() {
-        val queued = synchronized(warmQueueLock) {
-            val q = queuedWarmParams
-            queuedWarmParams = null
-            q
-        } ?: return
-        if (warmLinksActive.get()) {
-            // Another warm won the race; keep only the newest.
-            synchronized(warmQueueLock) {
-                if (queuedWarmParams == null) queuedWarmParams = queued
-            }
-            return
-        }
-        warmLinks(queued)
-    }
-
-    /** Details exit / provider switch: cancel the queued and
-     * active warm and drop the slot, so background loadLinks
-     * never competes with the page the user moved to. Play
-     * never calls this (it joins/consumes the slot). */
-    private fun warmLinksCancel(): JSONObject {
-        synchronized(warmQueueLock) { queuedWarmParams = null }
-        linkPrefetchSlot?.deferred?.cancel()
-        linkPrefetchSlot = null
-        warmDeferred?.cancel()
-        warmDeferred = null
-        warmProviderName = ""
-        warmRepoId = ""
-        warmLinksJob?.cancel()
-        // warmLinksActive is cleared by the warm's own
-        // completion: clearing it here would let a new warm
-        // start beside a blocking plugin loadLinks that has
-        // not noticed its cancellation yet.
-        EngineLogger.log("bridge", "warmLinks cancelled on exit/switch")
-        return ok(JSONObject().put("cancelled", true))
     }
 
     // ---- E12–E16: player ----
@@ -11041,7 +11201,6 @@ class ZaynEngine(
                     .ifBlank { params.str("data", "") }
                 val dataHashMatches = wantData.isNotBlank() &&
                     params.str("providerName", "") == slot.providerName &&
-                    repoIdentityMatches(params.str("repoId", ""), slot.repoId) &&
                     sha256Hex16(wantData) == slot.key.substringAfterLast('|')
                 // Recovery bypass: never consume the warm
                 // mint (it predates the failure); the
@@ -11055,7 +11214,7 @@ class ZaynEngine(
                     // No data in hand (fresh-load play): same
                     // provider + page + episode identity only.
                     params.str("providerName", "") == slot.providerName &&
-                        repoIdentityMatches(params.str("repoId", ""), slot.repoId) &&
+                        params.str("repoId", "") == slot.repoId &&
                         params.str("url", "").isNotBlank() &&
                         params.str("url", "") == slot.url &&
                         params.str("ep", "") == slot.ep
@@ -11132,10 +11291,7 @@ class ZaynEngine(
                     // the warm to finish (bounded by the mirror
                     // leg), discard its links, then resolve once.
                     val sameProvider =
-                        params.str("providerName", "") == slot.providerName &&
-                            repoIdentityMatches(
-                                params.str("repoId", ""), slot.repoId,
-                            )
+                        params.str("providerName", "") == slot.providerName
                     EngineLogger.log(
                         "bridge",
                         "link prefetch mismatch provider=${slot.providerName} " +
@@ -11190,8 +11346,7 @@ class ZaynEngine(
             val orphan = warmDeferred
             if (orphan != null && !orphan.isCompleted &&
                 warmProviderName.isNotBlank() &&
-                warmProviderName == params.str("providerName", "") &&
-                repoIdentityMatches(params.str("repoId", ""), warmRepoId)
+                warmProviderName == params.str("providerName", "")
             ) {
                 val joinT0 = System.currentTimeMillis()
                 EngineLogger.log(
@@ -11742,7 +11897,10 @@ class ZaynEngine(
         // episodeDataOf), then its loadLinks. Bounded like every leg.
         if (!mirror && foundLinks.isEmpty() && !timedOut && pageUrl.isNotBlank()) {
             val stem = duplicateProviderStem(providerName)
-            val pool = if (repoIdEff != null) apisForRepo(repoIdEff) else APIHolder.allProviders
+            val pool = if (repoIdEff != null) apisForRepo(repoIdEff)
+                else APIHolder.allProviders.filter {
+                    !store.isSuppressedApiName(it.name)
+                }
             val sibling = pool.firstOrNull {
                 it.name != api.name && duplicateProviderStem(it.name) == stem
             }
@@ -14350,9 +14508,6 @@ class ZaynEngine(
                 // they kept running 45 s+ after stop and competed
                 // with the next play (owner log overlaps).
                 linkPrefetchSlot?.deferred?.cancel(); linkPrefetchSlot = null
-                synchronized(warmQueueLock) { queuedWarmParams = null }
-                warmDeferred?.cancel(); warmDeferred = null
-                warmProviderName = ""; warmRepoId = ""
                 warmLinksJob?.cancel()
                 cancelRetry()
                 cancelBackgroundCollection("stop")
@@ -15519,6 +15674,11 @@ class ZaynEngine(
         // user decision — an imported autoOff=true must never hide a
         // provider that is ON after the decision merge (both Home
         // paths skip autoOff rows, so a stale snapshot blanked Home).
+        // (repo-declared suppression) Declared metadata lands
+        // BEFORE decision/apiNames merges, so a snapshot carrying
+        // a suppressed inner cannot resurrect it on a fresh
+        // device; its ON transfers to the kept inners instead.
+        store.mergeDeclaredApiNames(json.optJSONObject("declaredApiNames"))
         val appliedDecisions = if (skipProfileData) {
             emptyList()
         } else {
@@ -16947,7 +17107,15 @@ class ZaynEngine(
         // Repo-scoped pool when the repo is known; global pool otherwise.
         // A known repo with nothing loaded resolves to nothing — falling
         // back to another repo's same-named provider would be wrong.
-        val pool: List<MainAPI> = if (repoId != null) apisForRepo(repoId) else APIHolder.allProviders
+        // (repo-declared suppression) Suppressed inners never
+        // resolve, repo-scoped or global.
+        val pool: List<MainAPI> = if (repoId != null) apisForRepo(repoId)
+            else APIHolder.allProviders.filter {
+                !store.isSuppressedApiName(it.name)
+            }
+        if (repoId != null && store.isSuppressedApi(repoId, providerName)) {
+            return null
+        }
         // (a) exact MainAPI.name.
         pool.firstOrNull { it.name == providerName }?.let { return it }
         if (!internalName.isNullOrBlank()) {
@@ -16969,7 +17137,9 @@ class ZaynEngine(
         if (byName.size == 1) return byName[0]
         if (byName.size > 1) return null
         // Legacy fallback: upstream's own name map (global only).
-        if (repoId == null) return APIHolder.getApiFromNameNull(providerName)
+        if (repoId == null && !store.isSuppressedApiName(providerName)) {
+            return APIHolder.getApiFromNameNull(providerName)
+        }
         return null
     }
 
@@ -17301,7 +17471,9 @@ class ZaynEngine(
     private fun apisForRepo(repoId: String): List<MainAPI> {
         val repo = findRepo(repoId) ?: return emptyList()
         val folder = PluginManager.getPluginSanitizedFileName(repo.url)
-        return APIHolder.allProviders.filter { it.sourcePlugin?.contains("/$folder/") == true }
+        return APIHolder.allProviders
+            .filter { it.sourcePlugin?.contains("/$folder/") == true }
+            .filter { !store.isSuppressedApi(repoId, it.name) }
     }
 
     /** The MainAPI registered by the stored .cs3 for an internalName. */
