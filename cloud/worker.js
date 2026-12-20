@@ -119,6 +119,13 @@ export async function sha256Hex(text) {
     .join("");
 }
 
+// ETag comparison core: weak prefix / quoting differences from
+// any intermediary must not turn every If-Match into a 412.
+export function normalizeEtagValue(value) {
+  return String(value || "").trim().replace(/^W\//, "").trim()
+    .replace(/^"/, "").replace(/"$/, "");
+}
+
 export async function hmacHex(keyText, dataText) {
   const key = await crypto.subtle.importKey(
     "raw",
@@ -1120,7 +1127,10 @@ async function handleSyncGet(request, env) {
   }
   const etag = '"' + (await sha256Hex(row.snapshot)) + '"';
   const ifNoneMatch = request.headers.get("If-None-Match") || "";
-  if (ifNoneMatch === etag || ifNoneMatch === "*") {
+  const ifNoneMatchHit = ifNoneMatch.split(",").some((part) =>
+    part.trim() === "*" ||
+    normalizeEtagValue(part) === normalizeEtagValue(etag));
+  if (ifNoneMatchHit) {
     return new Response(null, {
       status: 304,
       headers: { ETag: etag, "Cache-Control": "no-store" },
@@ -1189,7 +1199,8 @@ async function handleSyncPost(request, env) {
     : null;
   const ifMatch = request.headers.get("If-Match") || "";
   const ifNoneMatch = request.headers.get("If-None-Match") || "";
-  if (ifMatch && ifMatch !== currentEtag) {
+  if (ifMatch &&
+      normalizeEtagValue(ifMatch) !== normalizeEtagValue(currentEtag)) {
     return new Response(
       JSON.stringify({
         error: "sync_conflict",
@@ -1250,12 +1261,50 @@ async function handleSyncPost(request, env) {
     }
   }
   const now = nowSeconds();
-  await env.DB.prepare(
-    `INSERT INTO backups (user_id, snapshot, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET snapshot = excluded.snapshot, updated_at = excluded.updated_at`,
-  )
-    .bind(session.userId, snapshot, now)
-    .run();
+  // Atomic compare-and-swap: the read-check above is not enough.
+  // Two concurrent POSTs could both read the same snapshot, both
+  // pass If-Match, and the unconditional upsert let the second
+  // silently overwrite the first (lost update, tombstones
+  // included). The write itself now carries the precondition:
+  // existing row must still hold the exact snapshot we checked,
+  // a first upload must still be absent. Zero changed rows =
+  // another writer landed in between -> 412, client pull-merges
+  // and retries instead of clobbering.
+  let writeResult;
+  if (existing) {
+    writeResult = await env.DB.prepare(
+      "UPDATE backups SET snapshot = ?, updated_at = ? " +
+      "WHERE user_id = ? AND snapshot = ?",
+    ).bind(snapshot, now, session.userId, existing.snapshot).run();
+  } else {
+    writeResult = await env.DB.prepare(
+      "INSERT OR IGNORE INTO backups (user_id, snapshot, updated_at) " +
+      "VALUES (?, ?, ?)",
+    ).bind(session.userId, snapshot, now).run();
+  }
+  const writeChanges = writeResult && writeResult.meta
+    ? Number(writeResult.meta.changes) || 0 : 0;
+  if (writeChanges === 0) {
+    const current = await env.DB.prepare(
+      "SELECT snapshot FROM backups WHERE user_id = ?",
+    ).bind(session.userId).first();
+    const racedEtag = current
+      ? '"' + (await sha256Hex(current.snapshot)) + '"' : null;
+    return new Response(
+      JSON.stringify({
+        error: "sync_conflict",
+        message: "The account snapshot changed on another device. Pull first, then push.",
+        etag: racedEtag,
+      }),
+      {
+        status: 412,
+        headers: {
+          "Content-Type": "application/json",
+          ...(racedEtag ? { ETag: racedEtag } : {}),
+        },
+      },
+    );
+  }
   const etag = '"' + (await sha256Hex(snapshot)) + '"';
   return new Response(
     JSON.stringify({ ok: true, updated_at: now, etag }),
@@ -3954,7 +4003,7 @@ export default {
       const method = request.method.toUpperCase();
 
       if (method === "GET" && path === "/") {
-        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.9.8" });
+        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.9.9" });
       }
       // (v2.9.0) Public update-manifest mirror (no auth).
       if (method === "GET" && path === "/app/update.json") {
