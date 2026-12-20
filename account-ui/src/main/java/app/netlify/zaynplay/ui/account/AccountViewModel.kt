@@ -315,7 +315,9 @@ class AccountViewModel(
                 // ran and the push overwrote newer account state.
                 cloudPushExecuting.set(true)
                 try {
-                    while (true) {
+                    var loopCount = 0
+                    while (loopCount < 5) {
+                        loopCount++
                         val pushStartedAt = System.currentTimeMillis()
                         val pushed = cloudBackupNow(force = true, quiet = true)
                         // Failed push: dirty flag stands for the
@@ -1620,6 +1622,28 @@ class AccountViewModel(
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync failed")) }
                 return false
             }
+            // Fast no-op: pull proved unchanged and nothing is
+            // dirty/healed, so exporting+POSTing would only mint
+            // a new savedAt/ETag and manufacture conflicts for
+            // other devices. Manual Sync succeeds instantly.
+            if (pulled && lastPullUnchanged && conflictAttempt == 0) {
+                loadSettingsAwait()
+                val dirtyNow = settingString("cloudSyncDirtyAt", "")
+                    .toLongOrNull() ?: 0L
+                if (dirtyNow == 0L) {
+                    val now = java.text.SimpleDateFormat(
+                        "yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US,
+                    ).apply {
+                        timeZone = java.util.TimeZone.getTimeZone("UTC")
+                    }.format(java.util.Date())
+                    _uiState.update {
+                        it.copy(backup = it.backup.copy(
+                            syncedAt = now, lastSyncError = null,
+                        ))
+                    }
+                    return true
+                }
+            }
         }
         return try {
             val exportStartedAt = System.currentTimeMillis()
@@ -1666,6 +1690,9 @@ class AccountViewModel(
                 lastSyncHash = java.security.MessageDigest.getInstance("SHA-256")
                     .digest(json.toByteArray(Charsets.UTF_8))
                     .joinToString("") { "%02x".format(it) }
+                if (lastSyncEtag.isBlank()) {
+                    lastSyncEtag = "\"" + lastSyncHash + "\""
+                }
                 val now = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
                     .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
                     .format(java.util.Date())
@@ -1703,6 +1730,25 @@ class AccountViewModel(
                 // similar cadences; later retries cap at ~1 s.
                 // Manual Sync must finish quickly, never sit in
                 // long backoff sleeps — and never loops forever.
+                // Fast path: 412 ETag equals snapshot already
+                // merged locally -> re-push immediately, no
+                // pull/import.
+                val conflictEtag = data.optJSONObject("json")
+                    ?.str("etag", "")?.takeIf { it.isNotBlank() }
+                    ?: data.str("etag", "")
+                if (conflictEtag.isNotBlank() &&
+                    lastSyncHash.isNotBlank() &&
+                    normalizeSyncEtag(conflictEtag) ==
+                        "\"" + lastSyncHash + "\""
+                ) {
+                    lastSyncEtag = normalizeSyncEtag(conflictEtag)
+                    return cloudBackupNowLocked(
+                        force = force, quiet = quiet,
+                        pullFirst = false,
+                        conflictAttempt = conflictAttempt + 1,
+                        conflictRetryLimit = conflictRetryLimit,
+                    )
+                }
                 val backoffMs = when {
                     conflictAttempt < 5 -> 0L
                     conflictAttempt < 8 -> 200L
@@ -1879,7 +1925,10 @@ class AccountViewModel(
      * zpCloudRestore, HTML:6188-6243): GET /sync; 404 -> upload the
      * local snapshot; cloud restore strips `downloads` and strips the
      * photo when the local source is 'manual' (HTML:6208-6216). */
-    private suspend fun restoreOrUpload(): Boolean {
+    private suspend fun restoreOrUpload(): Boolean =
+        cloudBackupMutex.withLock { restoreOrUploadLocked() }
+
+    private suspend fun restoreOrUploadLocked(): Boolean {
         restoreInFlight = true
         try {
             val params = JSONObject()
@@ -1894,6 +1943,7 @@ class AccountViewModel(
                 return false
             }
             if (status == 404) {
+                lastPullUnchanged = false
                 syncKnownAbsent = true
                 lastSyncEtag = ""
                 lastSyncHash = ""
@@ -1906,7 +1956,7 @@ class AccountViewModel(
                 // the error lands in lastSyncError and Sync-now stays
                 // available to retry it.
                 restoreFailedInSession = false
-                return cloudBackupNow(force = true, quiet = true, allowDuringRestore = true)
+                return cloudBackupNowLocked(force = true, quiet = true, allowDuringRestore = true)
             }
             if (status != 200) {
                 if (status == 401) sessionExpired()
@@ -1929,12 +1979,12 @@ class AccountViewModel(
             val snapshot = json.optJSONObject("snapshot") ?: json
             // (v2.9.0 F1) Remember this snapshot's identity so
             // the push-back below carries its If-Match ETag.
-            val restoreEtag = data.str("etag", "")
-            if (restoreEtag.isNotBlank()) lastSyncEtag = normalizeSyncEtag(restoreEtag)
             syncKnownAbsent = false
             lastSyncHash = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(data.str("text", "").toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
+            // Derive ETag from hash: header may be stripped.
+            lastSyncEtag = "\"" + lastSyncHash + "\"" 
             val stripped = JSONObject(snapshot.toString())
             stripped.remove("downloads")
             // (whole-app audit W8-W4) The manual-photo guard reads
@@ -2006,6 +2056,8 @@ class AccountViewModel(
     /** (v2.9.0 F1) True when the server proved no snapshot
      * exists (404): the first push asserts If-None-Match: *. */
     @Volatile private var syncKnownAbsent: Boolean = false
+    /** Last pull proved server snapshot unchanged (304/hash). */
+    @Volatile private var lastPullUnchanged: Boolean = false
     /** Account the ETag/hash above belong to; a switch resets. */
     @Volatile private var syncIdentityEmail: String = ""
 
@@ -2085,6 +2137,7 @@ class AccountViewModel(
             val data = callRaw("cloudHttp", params)
             val status = data.optInt("status", 0)
             if (status == 304) {
+                lastPullUnchanged = true
                 // (v2.9.7) Unchanged snapshot + waiting local
                 // change: the push must still happen (an offline
                 // repo delete sat dirty forever behind 304s).
@@ -2108,7 +2161,9 @@ class AccountViewModel(
                 .joinToString("") { "%02x".format(it) }
             val etag = data.str("etag", "")
             if (hash == lastSyncHash) {
-                if (etag.isNotBlank()) lastSyncEtag = normalizeSyncEtag(etag)
+                // Derive ETag from hash: header may be stripped.
+                lastSyncEtag = "\"" + hash + "\""
+                lastPullUnchanged = true
                 if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
                 clearStaleSyncError()
                 return true
@@ -2130,7 +2185,8 @@ class AccountViewModel(
                 // Proven-empty account snapshot: remember its
                 // identity so a following push is preconditioned.
                 lastSyncHash = hash
-                if (etag.isNotBlank()) lastSyncEtag = normalizeSyncEtag(etag)
+                lastSyncEtag = "\"" + hash + "\""
+                lastPullUnchanged = false
                 syncKnownAbsent = false
                 clearStaleSyncError()
                 return true
@@ -2141,7 +2197,8 @@ class AccountViewModel(
             )
             if (imported.optInt("reposFailed", 0) > 0) return false
             lastSyncHash = hash
-            if (etag.isNotBlank()) lastSyncEtag = normalizeSyncEtag(etag)
+            lastSyncEtag = "\"" + hash + "\""
+            lastPullUnchanged = false
             syncKnownAbsent = false
             clearRestoreFailed()
             loadSettings()
