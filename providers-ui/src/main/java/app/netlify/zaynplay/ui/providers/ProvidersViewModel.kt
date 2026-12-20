@@ -166,6 +166,12 @@ class ProvidersViewModel(
     private var repoCardsJob: Job? = null
     private var addRepoJob: Job? = null
     private var editRepoJob: Job? = null
+    // (v2.9.7 delete-stays-deleted) Monotonic guards: a delete
+    // bumps both, so a pending add/edit/card-refresh that was
+    // already past cancellation (engine call in flight) can
+    // never paint the deleted repo back.
+    private val repoCardsSeq = AtomicLong(0)
+    private val repoOpSeq = AtomicLong(0)
 
     /** (v2.1.29 account provider state) Fired after a successful
      * provider toggle so MainActivity can schedule the debounced
@@ -842,9 +848,16 @@ class ProvidersViewModel(
             .filter { it.on && !it.autoOff }.map { it.name }
         val beforeIds = st.repos.map { it.id }.toSet()
         _uiState.update { it.copy(editRepoBusy = true) }
+        val opSeq = repoOpSeq.get()
         editRepoJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 callData("repoAdd", JSONObject().put("input", input))
+                // (v2.9.7) A delete landed mid-edit: do not carry
+                // providers over or remove anything further.
+                if (opSeq != repoOpSeq.get()) {
+                    _uiState.update { it.copy(editRepoBusy = false) }
+                    return@launch
+                }
                 val after = parseRepos(callData("repos", JSONObject()))
                 val added = after.firstOrNull { it.id !in beforeIds }
                 if (added != null) {
@@ -887,18 +900,25 @@ class ProvidersViewModel(
      * never raises the catalog spinner. */
     private fun refreshRepoCards() {
         repoCardsJob?.cancel()
+        // (v2.9.7) Sequence guard: only the latest card refresh
+        // may paint, and a delete bumps the sequence so a refresh
+        // started before the delete cannot resurrect the card.
+        val seq = repoCardsSeq.incrementAndGet()
         repoCardsJob = viewModelScope.launch(Dispatchers.IO) {
             repeat(6) {
                 delay(1_500L)
+                if (seq != repoCardsSeq.get()) return@launch
                 try {
                     val repos = parseRepos(callData("repos", JSONObject()))
-                    if (repos.isNotEmpty()) {
-                        _uiState.update { state ->
-                            // Keep counts the rows already prove; the
-                            // card count pill reads rows, this only
-                            // refreshes name/icon/description.
-                            state.copy(repos = repos)
-                        }
+                    if (seq != repoCardsSeq.get()) return@launch
+                    // (v2.9.7) Empty is a real answer (last repo
+                    // deleted): the old isNotEmpty guard kept the
+                    // deleted card painted.
+                    _uiState.update { state ->
+                        // Keep counts the rows already prove; the
+                        // card count pill reads rows, this only
+                        // refreshes name/icon/description.
+                        state.copy(repos = repos)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -924,9 +944,18 @@ class ProvidersViewModel(
         _uiState.update {
             it.copy(addRepoBusy = true, addRepoPendingInput = input)
         }
+        val opSeq = repoOpSeq.get()
         addRepoJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val data = callData("repoAdd", JSONObject().put("input", input))
+                // (v2.9.7) A delete landed while this add was in
+                // flight: never paint the card back.
+                if (opSeq != repoOpSeq.get()) {
+                    _uiState.update {
+                        it.copy(addRepoBusy = false, addRepoPendingInput = null)
+                    }
+                    return@launch
+                }
                 // (v2.3.2 repo instant add) The engine reply already
                 // carries the stored repo — paint its card NOW and
                 // load only THIS repo's providers in the background.
@@ -1004,7 +1033,27 @@ class ProvidersViewModel(
         }
         if (!deletingRepos.add(repoId)) return
         deleteArmJob?.cancel()
-        _uiState.update { it.copy(confirmDeleteRepoId = null) }
+        // (v2.9.7 delete-stays-deleted) Cancel every pending
+        // job that could resurrect this repo — a queued add of
+        // the same link, an edit carrying providers over, the
+        // card-refresh loop, and this repo's provider load —
+        // and bump the sequence guards for any engine call
+        // already past cancellation.
+        repoOpSeq.incrementAndGet()
+        repoCardsSeq.incrementAndGet()
+        addRepoJob?.cancel()
+        editRepoJob?.cancel()
+        repoCardsJob?.cancel()
+        synchronized(repoLoadJobs) { repoLoadJobs.remove(repoId)?.cancel() }
+        _uiState.update {
+            it.copy(
+                confirmDeleteRepoId = null,
+                addRepoBusy = false,
+                addRepoPendingInput = null,
+                editRepoBusy = false,
+                loadingRepoIds = it.loadingRepoIds - repoId,
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 callData("repoRemove", JSONObject().put("repoId", repoId))
