@@ -948,6 +948,9 @@ class MainActivity : AppCompatActivity() {
         // (v2.1.74) Home hero + first-rail details prefetch.
         hvm.onFeedSettled = { items -> browseViewModel?.prefetchDetails(items) }
         bvm.onNavigate = ::onComposeBrowseNavigate
+        // Search-history Settings writes sync like any other
+        // Settings change (coalesced account push).
+        bvm.onSettingsChanged = { accountViewModel?.scheduleCloudBackup() }
         bvm.updateEngine(zaynEngine)
         bvm.formFactor = form
         bvm.healedBridge = healedTitlesBridge
@@ -1071,6 +1074,9 @@ class MainActivity : AppCompatActivity() {
         // (v2.1.29 account provider state) Every successful toggle
         // schedules the debounced account snapshot push.
         pvm.onProviderToggled = { accountViewModel?.scheduleCloudBackup() }
+        // Providers-screen Settings writes (plugAutoUpd, order)
+        // sync too — they used to wait for an unrelated trigger.
+        pvm.onSettingsChanged = { accountViewModel?.scheduleCloudBackup() }
         pvm.onProviderLoadFinished = {
             runOnUiThread { homeViewModel?.onReturnedToHome() }
         }
@@ -3222,6 +3228,23 @@ class MainActivity : AppCompatActivity() {
                 // inside pullSync so local changes never revert.
                 if (tick % 4 == 0) {
                     engineScope.launch { accountViewModel?.pullSync() }
+                }
+                // Any Settings write (player, search history,
+                // reset, ...) marks the snapshot dirty in the
+                // store synchronously; this watcher turns a dirty
+                // flag into the coalesced push even when the
+                // writing screen has no sync callback of its own.
+                // scheduleCloudBackup debounces + backs off, so a
+                // dirty flag while offline does not spin.
+                if (::engineStore.isInitialized &&
+                    ::zaynEngine.isInitialized &&
+                    engineStore.cloudSyncDirtyAt() > 0L &&
+                    zaynEngine.cloudSignedIn()
+                ) {
+                    // markDirty=false: the watcher only turns the
+                    // existing flag into a push; re-stamping it
+                    // would keep it newer than every export.
+                    accountViewModel?.scheduleCloudBackup(markDirty = false)
                 }
                 delay(15_000L)
             }
