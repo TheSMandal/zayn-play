@@ -1033,6 +1033,13 @@ class ZaynEngine(
         // (v2.2.9 Hotstar log) Validated malformed-manifest
         // variant recovery spent once per incident.
         @Volatile var malformedVariantSpent: Boolean = false,
+        // (v2.10.0 CNC child rescue) Child-rescue ladder spent
+        // once per incident; the shared API-base invalidation
+        // extra resolve spent once. Together they kill the
+        // same-dead-mirror replay loop: ladder -> (base change
+        // only) one resolve -> honest error.
+        @Volatile var mirrorRescueSpent: Boolean = false,
+        @Volatile var mirrorApiBaseInvalidated: Boolean = false,
         // (v2.2.7) Attempt cap frozen at session start: a fresh
         // list replacing `ranked` used to grow the cap with it,
         // so recovery could walk far past the original budget.
@@ -1418,7 +1425,9 @@ class ZaynEngine(
                     ap.decodeReresolved = false
                     ap.rateReresolved = false
                     ap.freshReresolveSpent = false
-                    ap.malformedVariantSpent = false
+                ap.malformedVariantSpent = false
+                ap.mirrorRescueSpent = false
+                ap.mirrorApiBaseInvalidated = false
                     ap.attemptCap = maxOf(ap.ranked.size, 4)
                     ap.sameSourceRetries = 0
                     ap.lastIncidentPosSec = -1
@@ -1487,7 +1496,9 @@ class ZaynEngine(
                 ap.decodeReresolved = false
                 ap.rateReresolved = false
                 ap.freshReresolveSpent = false
-                    ap.malformedVariantSpent = false
+                ap.malformedVariantSpent = false
+                ap.mirrorRescueSpent = false
+                ap.mirrorApiBaseInvalidated = false
                 ap.attemptCap = maxOf(ap.ranked.size, 4)
                 ap.sameSourceRetries = 0
                 ap.recoveryDeadlineAtMs =
@@ -1700,9 +1711,23 @@ class ZaynEngine(
                 // else one fresh re-resolve (v2.1.13 — a new list may carry
                 // different URLs). The per-server
                 // attempt budget still caps it all.
+                val malformedCandidate = ap.ranked.getOrNull(ap.index)
                 if (ap.index + 1 < ap.ranked.size) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
                     launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
+                } else if (malformedCandidate != null &&
+                    isMirrorRescueLink(ap, malformedCandidate.link)
+                ) {
+                    // (v2.10.0) Malformed child on a mirror link
+                    // (all CNC inners, shape-triggered): child
+                    // rescue ladder first — alternate hosts +
+                    // hd=on + forceOkHttp validated replay —
+                    // then base-change-only resolve or honest
+                    // error. No same-mirror replay.
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=mirror-child-rescue attempts=${ap.attempts} session=${ap.session}")
+                    launchRetryOrFail(ap, stallIntent) {
+                        mirrorRescueOrFail(ap, ap.ranked, ap.index, malformedCandidate)
+                    }
                 } else if (!ap.malformedVariantSpent) {
                     // (v2.2.9 Hotstar log) MALFORMED on the ONLY
                     // link: a fresh re-resolve returned the same
@@ -1813,7 +1838,21 @@ class ZaynEngine(
                 // it as-is. Re-resolve fresh ONCE (a new URL, a new token),
                 // then fall through to the next ranked link of the fresh
                 // list (v2.1.13) instead of failing while links remain.
-                if (!ap.sourceReresolved) {
+                val sourceCandidate = ap.ranked.getOrNull(ap.index)
+                if (sourceCandidate != null &&
+                    isMirrorRescueLink(ap, sourceCandidate.link)
+                ) {
+                    // (v2.10.0) All-children-dead mirror (master
+                    // 200, every child 404, nf/pv/hs alike):
+                    // re-resolving re-mints the same dead mirror
+                    // deterministically, so ladder alternate
+                    // hosts FIRST, then one base-change-only
+                    // resolve, else honest error immediately.
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=mirror-child-rescue attempts=${ap.attempts} session=${ap.session}")
+                    launchRetryOrFail(ap, stallIntent) {
+                        mirrorRescueOrFail(ap, ap.ranked, ap.index, sourceCandidate)
+                    }
+                } else if (!ap.sourceReresolved) {
                     ap.sourceReresolved = true
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
                     launchRetryOrFail(ap, stallIntent) { reresolveAndRetry(ap) }
@@ -1988,6 +2027,10 @@ class ZaynEngine(
         headerOverrides: Map<String, String>? = null,
         bypassDiskCache: Boolean = false,
         disableTokenReattach: Boolean = false,
+        forceOkHttp: Boolean = false,
+        manifestRewrite: ZaynMirrorRescue.Transform? = null,
+        rewriteExcludeUris: Set<String> = emptySet(),
+        playUrlOverride: String? = null,
     ) {
         // (v2.1.54) Final identity recheck: probing/resolving above
         // can take minutes, during which the user may exit or start
@@ -2034,7 +2077,7 @@ class ZaynEngine(
         ap.retryStartedMedia = true
         playActive(
             ZaynPlayer.PlayLink(
-                url = link.url,
+                url = playUrlOverride ?: link.url,
                 source = link.source,
                 qualityLabel = qualityLabel(link.quality),
                 audio = candidate.audio,
@@ -2043,6 +2086,9 @@ class ZaynEngine(
                 type = effectiveLinkType(link),
                 bypassDiskCache = bypassDiskCache,
                 disableTokenReattach = disableTokenReattach,
+                forceOkHttp = forceOkHttp,
+                manifestRewrite = manifestRewrite,
+                rewriteExcludeUris = rewriteExcludeUris,
                 maxHeightCap = qualityValue(store.getSettingString("res", "1080p")),
                 drm = drmInfoOf(link),
                 videoInterceptor = try {
@@ -2174,11 +2220,42 @@ class ZaynEngine(
                 "malformed-variant ${variant.name} status=${fetch.status} contentType=${fetch.contentType} server=${fetch.server} protocol=${fetch.protocol} cacheHit=${fetch.cacheHit} body=$bodyClass valid=$valid head=$safeHead session=${ap.session}",
             )
             if (valid) {
+                // (v2.10.0) A valid master with dead/HTML
+                // children is NOT validated (Star Wars shape:
+                // Cronet child malformed, OkHttp probe valid).
+                // Every variant child must answer 200 #EXTM3U
+                // under this variant's headers before replay.
+                var childrenValid = true
+                if (!isDash) {
+                    val (childVariants, _) =
+                        ZaynMirrorRescue.childUris(fetch.body, link.url)
+                    for (child in childVariants.take(8)) {
+                        if (!probeRescueCandidate(
+                                link, child, variant.headers,
+                                "malformed-" + variant.name, ap.session,
+                            )
+                        ) {
+                            childrenValid = false
+                            break
+                        }
+                    }
+                }
+                if (!childrenValid) {
+                    EngineLogger.log(
+                        "player",
+                        "malformed-variant ${variant.name} children invalid — not replaying session=${ap.session}",
+                    )
+                    continue
+                }
+                // (v2.10.0) Replay probe-identical: OkHttp +
+                // disk-cache bypass, never the Cronet singleton
+                // that produced the malformed child.
                 playRetryLink(
                     ap, ap.ranked, ap.index, candidate,
                     headerOverrides = variant.headers,
-                    bypassDiskCache = variant.bypassDiskCache,
+                    bypassDiskCache = true,
                     disableTokenReattach = variant.disableTokenReattach,
+                    forceOkHttp = true,
                 )
                 return
             }
@@ -2188,15 +2265,301 @@ class ZaynEngine(
         reresolveAndRetry(ap)
     }
 
+    /** (v2.10.0) Rescue trigger: mirror provider (class or
+     * any CNC inner name — Netflix, Prime Video, Hotstar,
+     * Disney, Marvel, Star Wars, Pixar share one loadLinks and
+     * one dead-child shape) OR the link URL itself carries the
+     * mirror CDN shape. Never a single inner's name. */
+    private fun isMirrorRescueLink(ap: ActivePlay, link: ExtractorLink): Boolean =
+        effectiveLinkType(link) == ExtractorLinkType.M3U8 &&
+            (isMirror(ap.api, ap.params.str("providerName", "")) ||
+                ZaynHeaderManager.isMirrorSource(link.source) ||
+                ZaynMirrorRescue.isMirrorShapeUrl(link.url))
+
+    private fun hostOf(url: String?): String =
+        try { java.net.URI(url ?: "").host?.lowercase() ?: "-" } catch (e: Exception) { "-" }
+
+    /** Shared CNC API-base host from the plugin's own prefs
+     * (NetflixMirrorPrefs/newtv_api_base, the cache
+     * isMirrorApiBaseCold reads). Host only, never logged whole. */
+    private fun mirrorApiBaseHost(): String? = try {
+        val prefs = activity.applicationContext
+            .getSharedPreferences("NetflixMirrorPrefs", Context.MODE_PRIVATE)
+        val base = prefs.getString("newtv_api_base", null)
+        if (base.isNullOrBlank()) null
+        else try { java.net.URI(base).host?.lowercase() } catch (e: Exception) { null }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** (v2.10.0) Invalidate the shared API-base cache ONCE so
+     * the next resolve re-probes for a base instead of
+     * deterministically re-minting the same dead mirror. */
+    private fun invalidateMirrorApiBase() {
+        try {
+            activity.applicationContext
+                .getSharedPreferences("NetflixMirrorPrefs", Context.MODE_PRIVATE)
+                .edit()
+                .remove("newtv_api_base")
+                .remove("newtv_api_base_timestamp")
+                .apply()
+            EngineLogger.log("player", "mirror api-base cache invalidated")
+        } catch (e: Exception) {
+            EngineLogger.log("player", "mirror api-base invalidate failed ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** One ladder probe: 200 + real #EXTM3U body (HTML is
+     * invalid, never fail-open). Logs host/status/label only —
+     * query always redacted by omission. */
+    private suspend fun probeRescueCandidate(
+        link: ExtractorLink,
+        url: String,
+        headers: Map<String, String>,
+        label: String,
+        session: Int,
+    ): Boolean {
+        val fetch = try {
+            fetchManifestText(link, url, headers, timeoutMs = 5_000L)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log(
+                "player",
+                "mirror-rescue candidate label=$label host=${hostOf(url)} status=error ${e.javaClass.simpleName} session=$session",
+            )
+            return false
+        }
+        val head = fetch.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        val valid = fetch.status == 200 && !fetch.tooLarge &&
+            head.startsWith("#EXTM3U")
+        EngineLogger.log(
+            "player",
+            "mirror-rescue candidate label=$label host=${hostOf(url)} status=${fetch.status} valid=$valid session=$session",
+        )
+        return valid
+    }
+
+    /**
+     * (v2.10.0 CNC child rescue) The escape route the old
+     * recovery never had. Master fetched ONCE (probe client,
+     * player headers incl. hd=on), variants parsed, and per
+     * variant the alternate-host candidate ladder
+     * (ZaynMirrorRescue: original, embedded-host strip,
+     * known-server map, nm-cdn<->freecdn swap, makhi1/makhi4
+     * relay, combos, master-token re-attach, net52.cc referer)
+     * is probed 200+#EXTM3U with same path+query+referer.
+     * Nothing unvalidated plays. The winner plays forceOkHttp
+     * (probe-identical transport) + bypassDiskCache, with the
+     * manifest-rewriting DataSource applying the winning
+     * transform to every variant/rendition/segment URI and
+     * excluding variants proven dead under it — ABR preserved.
+     * Returns true when a validated winner started playing.
+     */
+    private suspend fun mirrorChildRescue(
+        ap: ActivePlay,
+        ranked: List<RankedLink>,
+        index: Int,
+        candidate: RankedLink,
+    ): Boolean {
+        if (activePlay !== ap) return false
+        val link = candidate.link
+        if (!isMirrorRescueLink(ap, link)) return false
+        ap.mirrorRescueSpent = true
+        val baseHeaders = ZaynHeaderManager.withMirrorHdCookie(
+            ZaynHeaderManager.headersFor(link),
+        )
+        val master = try {
+            fetchManifestText(link, link.url, baseHeaders, timeoutMs = 6_000L)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log(
+                "player",
+                "mirror-rescue master fetch failed ${e.javaClass.simpleName} host=${hostOf(link.url)} session=${ap.session}",
+            )
+            return false
+        }
+        val masterHead = master.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        EngineLogger.log(
+            "player",
+            "mirror-rescue master host=${hostOf(link.url)} status=${master.status} playlist=${masterHead.startsWith("#EXTM3U")} source=${link.source} session=${ap.session}",
+        )
+        if (master.status != 200 || !masterHead.startsWith("#EXTM3U")) return false
+        val (variants, renditions) = ZaynMirrorRescue.childUris(master.body, link.url)
+
+        // Media playlist (no variants): ladder the master URL
+        // itself and play the validated candidate directly.
+        if (variants.isEmpty()) {
+            for (cand in ZaynMirrorRescue.candidatesFor(link.url, link.url)) {
+                if (activePlay !== ap) return false
+                if (System.currentTimeMillis() > ap.recoveryDeadlineAtMs) break
+                val headers = rescueHeaders(baseHeaders, cand.transform)
+                if (probeRescueCandidate(link, cand.url, headers, cand.transform.label, ap.session)) {
+                    EngineLogger.log(
+                        "player",
+                        "mirror-rescue winner label=${cand.transform.label} host=${hostOf(cand.url)} media-playlist session=${ap.session}",
+                    )
+                    // Play the validated candidate URL
+                    // directly (quality label from the ranked
+                    // link); the rewrite transform still maps
+                    // absolute segment URIs in its body.
+                    playRetryLink(
+                        ap, ranked, index, candidate,
+                        headerOverrides = headers,
+                        bypassDiskCache = true,
+                        forceOkHttp = true,
+                        manifestRewrite = if (cand.transform.isIdentity) {
+                            null
+                        } else {
+                            cand.transform
+                        },
+                        playUrlOverride = cand.url,
+                    )
+                    return true
+                }
+            }
+            return false
+        }
+
+        // Ladder per variant (first variants first; a transform
+        // proven on any variant is then checked against every
+        // other variant/rendition for the exclusion set).
+        var probes = 0
+        for (variant in variants.take(4)) {
+            for (cand in ZaynMirrorRescue.candidatesFor(variant, link.url)) {
+                if (activePlay !== ap) return false
+                if (System.currentTimeMillis() > ap.recoveryDeadlineAtMs) return false
+                if (++probes > 64) return false
+                val headers = rescueHeaders(baseHeaders, cand.transform)
+                if (!probeRescueCandidate(
+                        link, cand.url, headers, cand.transform.label, ap.session,
+                    )
+                ) {
+                    continue
+                }
+                // Winner transform: validate it across every
+                // other variant + rendition; dead ones are
+                // excluded from the rewritten master so ABR
+                // can never pick them.
+                val exclude = mutableSetOf<String>()
+                var alive = 1
+                for (other in variants) {
+                    if (other == variant) continue
+                    val otherUrl = ZaynMirrorRescue.apply(cand.transform, other, link.url)
+                    if (probeRescueCandidate(
+                            link, otherUrl, headers,
+                            cand.transform.label + ":variant", ap.session,
+                        )
+                    ) {
+                        alive++
+                    } else {
+                        exclude.add(other)
+                    }
+                }
+                for (rendition in renditions.take(8)) {
+                    val rUrl = ZaynMirrorRescue.apply(cand.transform, rendition, link.url)
+                    if (!probeRescueCandidate(
+                            link, rUrl, headers,
+                            cand.transform.label + ":rendition", ap.session,
+                        )
+                    ) {
+                        exclude.add(rendition)
+                    }
+                }
+                if (alive == 0) continue
+                EngineLogger.log(
+                    "player",
+                    "mirror-rescue winner label=${cand.transform.label} host=${hostOf(cand.url)} aliveVariants=$alive/${variants.size} excluded=${exclude.size} session=${ap.session}",
+                )
+                playRetryLink(
+                    ap, ranked, index, candidate,
+                    headerOverrides = headers,
+                    bypassDiskCache = true,
+                    forceOkHttp = true,
+                    manifestRewrite = if (cand.transform.isIdentity && exclude.isEmpty()) {
+                        null
+                    } else {
+                        cand.transform
+                    },
+                    rewriteExcludeUris = exclude,
+                )
+                return true
+            }
+        }
+        EngineLogger.log("player", "mirror-rescue ladder exhausted — no validated candidate session=${ap.session}")
+        return false
+    }
+
+    private fun rescueHeaders(
+        base: Map<String, String>,
+        transform: ZaynMirrorRescue.Transform,
+    ): Map<String, String> {
+        val referer = transform.refererOverride ?: return base
+        val out = LinkedHashMap(base)
+        out.keys.removeAll { it.equals("referer", ignoreCase = true) }
+        out["referer"] = referer
+        return out
+    }
+
+    /**
+     * (v2.10.0) Ladder, then kill the loop: if no candidate
+     * validated, ONE extra resolve only after invalidating the
+     * shared API-base cache once, and that resolve may only
+     * play if the base host actually changed (checked in
+     * reresolveAndRetry). Otherwise honest Playback error
+     * immediately — no second same-mirror replay, ever.
+     */
+    private suspend fun mirrorRescueOrFail(
+        ap: ActivePlay,
+        ranked: List<RankedLink>,
+        index: Int,
+        candidate: RankedLink,
+    ) {
+        if (!ap.mirrorRescueSpent &&
+            mirrorChildRescue(ap, ranked, index, candidate)
+        ) {
+            return
+        }
+        if (activePlay !== ap) return
+        if (!ap.mirrorApiBaseInvalidated &&
+            ap.attempts < maxPlayAttemptsFor(ap)
+        ) {
+            ap.mirrorApiBaseInvalidated = true
+            val oldBaseHost = mirrorApiBaseHost()
+            invalidateMirrorApiBase()
+            EngineLogger.log(
+                "player",
+                "mirror-rescue failed — one base-change resolve oldBaseHost=${oldBaseHost ?: "-"} session=${ap.session}",
+            )
+            reresolveAndRetry(
+                ap,
+                allowExtraSourceResolve = true,
+                requireMirrorBaseChange = true,
+                mirrorBaseChangeFrom = oldBaseHost,
+            )
+            return
+        }
+        failPlaySession(
+            ap,
+            "mirror-rescue ladder failed and base-change resolve spent — failing honestly session=${ap.session}",
+        )
+    }
+
     /**
      * Recovery-only child-variant validation for a signed
-     * mirror HLS link: fetch the master, then its variant
-     * playlists. true = a variant really answers 200 playlist;
-     * false = every checked variant is 404/410 (proven dead —
-     * the owner-log shape); null = no verdict (transport /
-     * master not a playlist / no variants) — fail open, the
-     * player + recovery remain the backstop. Never called on
-     * first play, so no signed token is spent pre-play.
+     * mirror HLS link: fetch the master, then EVERY variant
+     * playlist (up to 8). (v2.10.0) The old any-variant-alive
+     * rule passed a master whose ABR could still pick a dead
+     * variant, and an HTML 200 child failed open. Now: true =
+     * every checked variant answers 200 #EXTM3U; false = any
+     * variant proven dead (404/410, HTML, non-playlist 200 —
+     * the caller runs the rescue ladder, which excludes dead
+     * variants via rewrite); null = no verdict (transport /
+     * master not a playlist / no variants). Every child host/
+     * status is logged. Never called on first play, so no
+     * signed token is spent pre-play (CloudStream parity:
+     * master fetched once, by the player).
      */
     private suspend fun validateMirrorChildren(link: ExtractorLink): Boolean? {
         if (effectiveLinkType(link) != ExtractorLinkType.M3U8) return null
@@ -2209,36 +2572,45 @@ class ZaynEngine(
             return null
         }
         if (master.status == 404 || master.status == 410) return false
-        if (master.status != 200 || !master.body.contains("#EXTM3U")) return null
-        val variants = master.body.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.startsWith("#") }
-            .take(8)
-            .map { child ->
-                try {
-                    java.net.URI(link.url).resolve(child).toString()
-                } catch (e: Exception) {
-                    child
-                }
-            }
-            .toList()
+        val masterHead = master.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (master.status != 200 || !masterHead.startsWith("#EXTM3U")) return null
+        val (variants, _) = ZaynMirrorRescue.childUris(master.body, link.url)
         if (variants.isEmpty()) return null
-        var sawNotFound = false
-        for (variant in variants) {
+        var sawDead = false
+        var sawInconclusive = false
+        for (variant in variants.take(8)) {
             val fetch = try {
                 fetchManifestText(link, variant, headers, timeoutMs = 6_000L)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                return null
+                EngineLogger.log(
+                    "player",
+                    "mirror-child host=${hostOf(variant)} status=error ${e.javaClass.simpleName}",
+                )
+                sawInconclusive = true
+                continue
             }
+            val head = fetch.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            val alive = fetch.status == 200 && head.startsWith("#EXTM3U")
+            EngineLogger.log(
+                "player",
+                "mirror-child host=${hostOf(variant)} status=${fetch.status} alive=$alive",
+            )
             when {
-                fetch.status == 200 && fetch.body.contains("#EXTM3U") -> return true
-                fetch.status == 404 || fetch.status == 410 -> sawNotFound = true
-                else -> return null
+                alive -> Unit
+                fetch.status == 404 || fetch.status == 410 -> sawDead = true
+                // HTML / non-playlist body: proven invalid,
+                // never fail-open (v2.10.0 malformed-child fix).
+                fetch.status == 200 -> sawDead = true
+                else -> sawInconclusive = true
             }
         }
-        return if (sawNotFound) false else null
+        return when {
+            sawDead -> false
+            sawInconclusive -> null
+            else -> true
+        }
     }
 
     /**
@@ -2250,7 +2622,12 @@ class ZaynEngine(
      * re-resolve yields nothing playable, the withheld playerError event
      * is finally fired.
      */
-    private suspend fun reresolveAndRetry(ap: ActivePlay, allowExtraSourceResolve: Boolean = false) {
+    private suspend fun reresolveAndRetry(
+        ap: ActivePlay,
+        allowExtraSourceResolve: Boolean = false,
+        requireMirrorBaseChange: Boolean = false,
+        mirrorBaseChangeFrom: String? = null,
+    ) {
         // A newer play() replaces the session — a late error must not
         // restart an old title.
         if (activePlay !== ap) return
@@ -2304,7 +2681,8 @@ class ZaynEngine(
             // any other provider): a transient empty fresh
             // resolve earns the same bounded second resolve as
             // a dead-child mint, never an unbounded loop.
-            if (ap.sourceReresolveCount < 2 &&
+            if (!requireMirrorBaseChange && !ap.mirrorRescueSpent &&
+                ap.sourceReresolveCount < 2 &&
                 ap.attempts < maxPlayAttemptsFor(ap)
             ) {
                 EngineLogger.log("player", "retry re-resolve empty — extra fresh resolve session=${ap.session}")
@@ -2316,7 +2694,8 @@ class ZaynEngine(
         }
         val ranked = rankLinks(resolved.links, ap.params.str("providerName", ""), isMirror(ap.api, ap.params.str("providerName", "")))
         if (ranked.isEmpty()) {
-            if (ap.sourceReresolveCount < 2 &&
+            if (!requireMirrorBaseChange && !ap.mirrorRescueSpent &&
+                ap.sourceReresolveCount < 2 &&
                 ap.attempts < maxPlayAttemptsFor(ap)
             ) {
                 EngineLogger.log("player", "retry re-resolve unplayable — extra fresh resolve session=${ap.session}")
@@ -2325,6 +2704,29 @@ class ZaynEngine(
             }
             failPlaySession(ap, "retry re-resolve found no playable links — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
             return
+        }
+        if (requireMirrorBaseChange) {
+            // (v2.10.0) The one extra resolve after ladder
+            // failure may only play if the shared API base
+            // ACTUALLY changed host; same base = same dead
+            // mirror re-minted, honest error immediately.
+            val newBaseHost = mirrorApiBaseHost()
+            EngineLogger.log(
+                "player",
+                "mirror base-change check old=${mirrorBaseChangeFrom ?: "-"} new=${newBaseHost ?: "-"} session=${ap.session}",
+            )
+            if (newBaseHost != null && mirrorBaseChangeFrom != null &&
+                newBaseHost == mirrorBaseChangeFrom
+            ) {
+                failPlaySession(
+                    ap,
+                    "mirror api base unchanged after invalidation — same dead mirror, failing honestly session=${ap.session}",
+                )
+                return
+            }
+            // Genuinely new base: its link earns one ladder if
+            // its children also prove dead.
+            ap.mirrorRescueSpent = false
         }
         var next = 0
         var candidate: RankedLink? = null
@@ -2349,7 +2751,7 @@ class ZaynEngine(
             }
             // (v2.2.7) Mirror: no manifest probe — play the top
             // untried ranked link directly (CloudStream parity).
-            if (mirrorRecovery) {
+            if (mirrorRecovery || isMirrorRescueLink(ap, c.link)) {
                 // Signed mirror manifests are never probed on
                 // first play (token-burn rule), so a master-200 /
                 // child-404 dead mirror (owner log) was only
@@ -2358,7 +2760,16 @@ class ZaynEngine(
                 // before replaying a re-minted copy of it.
                 val childOk = validateMirrorChildren(c.link)
                 if (childOk == false) {
-                    EngineLogger.log("player", "retry mirror child variants dead — skipping candidate session=${ap.session}")
+                    EngineLogger.log("player", "retry mirror child variants dead session=${ap.session}")
+                    // (v2.10.0) Dead children on a fresh mint:
+                    // ladder alternate hosts before skipping —
+                    // skipping alone re-resolves the same dead
+                    // mirror. Once per incident.
+                    if (!ap.mirrorRescueSpent &&
+                        mirrorChildRescue(ap, ranked, next, c)
+                    ) {
+                        return
+                    }
                     ap.triedUrls.add(triedIdentity(c.link))
                     next++
                     continue
@@ -2402,10 +2813,20 @@ class ZaynEngine(
             val fresh = ranked.withIndex().firstOrNull { (_, c) ->
                 !isUnsupportedDrm(c.link) && c.link.url != failedUrl
             }
-            if (fresh != null && ap.attempts < maxPlayAttemptsFor(ap)) {
+            if (fresh != null && ap.attempts < maxPlayAttemptsFor(ap) &&
+                // (v2.10.0) After the ladder failed, a fresh
+                // token on the same dead mirror is never
+                // replayed (same-dead-mint loop kill).
+                !ap.mirrorRescueSpent
+            ) {
                 if (validateMirrorChildren(fresh.value.link) == false) {
                     EngineLogger.log("player", "retry fresh-token mirror child variants dead session=${ap.session}")
-                    if (ap.sourceReresolveCount < 2) {
+                    if (mirrorChildRescue(ap, ranked, fresh.index, fresh.value)) {
+                        return
+                    }
+                    if (!requireMirrorBaseChange &&
+                        ap.sourceReresolveCount < 2
+                    ) {
                         reresolveAndRetry(ap, allowExtraSourceResolve = true)
                         return
                     }
@@ -2421,7 +2842,8 @@ class ZaynEngine(
             // candidate was proven dead (child 404/410), was
             // the identical failed URL, or failed probing.
             // Provider-agnostic: no Netflix/CNC name condition.
-            if (ap.sourceReresolveCount < 2 &&
+            if (!requireMirrorBaseChange && !ap.mirrorRescueSpent &&
+                ap.sourceReresolveCount < 2 &&
                 ap.attempts < maxPlayAttemptsFor(ap)
             ) {
                 EngineLogger.log("player", "retry candidates dead — extra fresh resolve session=${ap.session}")
@@ -12194,7 +12616,7 @@ class ZaynEngine(
         }
         val heights = try {
             val fetch = fetchManifestText(
-                link, link.url, link.getAllHeaders(), timeoutMs = 4_000L,
+                link, link.url, ZaynHeaderManager.headersFor(link), timeoutMs = 4_000L,
             )
             if (fetch.status !in 200..299) emptyList()
             else Regex("RESOLUTION=\\d+x(\\d+)")
