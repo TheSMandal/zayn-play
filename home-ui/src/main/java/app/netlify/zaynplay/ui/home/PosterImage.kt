@@ -143,6 +143,33 @@ object PosterLoader {
     // (v2.1.43) 8 MB: full-HD hero/backdrop posters over 5 MB
     // were skipped entirely (grey placeholder forever).
     private const val MAX_POSTER_BYTES = 8L * 1024L * 1024L
+    // OOM safeguards (bounded/conservative; same 8 MB
+    // poster bound the network path already enforces):
+    // a data: URL is rejected by LENGTH before any decode
+    // copy is made (base64 of 8 MB is ~11.2M chars), an
+    // SVG wrapper / its embedded base64 is capped before
+    // the String/regex/Base64 copies, source dimensions
+    // are sanity-bounded before BitmapFactory sees them
+    // (decompression-bomb headers), and the decoded
+    // bitmap's real size is verified against the cap.
+    private const val MAX_DATA_URL_CHARS = 11_200_000
+    private const val MAX_SVG_CHARS = 8 * 1024 * 1024
+    private const val MAX_EMBEDDED_BASE64_CHARS = 11_200_000
+    private const val MAX_SOURCE_DIMENSION_PX = 32_768
+    private const val MAX_SOURCE_PIXELS = 64_000_000L
+    // Avatar data URLs are produced locally at <=20 KB;
+    // 1M chars is generous headroom, still bounded.
+    private const val MAX_AVATAR_DATA_URL_CHARS = 1_000_000
+    // Total fetched-but-not-yet-decoded bytes across all
+    // fetch lanes (12 card + 16 icon permits x 8 MB was
+    // up to ~224 MB of byte arrays awaiting decode).
+    // Reserved in 1 MB units before the body is read,
+    // released after decode; holders always make progress
+    // (decode permits are independent), waiters are
+    // bounded and then take the placeholder/retry path.
+    private const val MAX_INFLIGHT_BYTES_MB = 64
+    private val inflightBytesSemaphore =
+        java.util.concurrent.Semaphore(MAX_INFLIGHT_BYTES_MB)
     // (v2.1.42 perf) 1920: the player opening overlay asks for a
     // 1920px backdrop, but the old 1200 cap silently downscaled it.
     private const val MAX_DIMENSION_PX = 1920
@@ -494,13 +521,21 @@ object PosterLoader {
         } else {
             // Bootstrap client with hard 3 s timeouts so one dead
             // DoH endpoint cannot stall every poster lookup for
-            // OkHttp's ~10 s defaults.
-            val bootstrap = OkHttpClient.Builder()
-                .connectTimeout(3, TimeUnit.SECONDS)
-                .readTimeout(3, TimeUnit.SECONDS)
-                .writeTimeout(3, TimeUnit.SECONDS)
-                .callTimeout(3, TimeUnit.SECONDS)
-                .build()
+            // OkHttp's ~10 s defaults. Created atomically once
+            // per manual mode and retained in a bounded map
+            // (7 modes): repeated DNS-mode toggling used to
+            // mint a fresh bootstrap client every time, and
+            // its pooled DoH connections were never evicted on
+            // a network change. Manual choice stays exact —
+            // same endpoint/bootstrap hosts per mode.
+            val bootstrap = manualBootstrapClients.computeIfAbsent(mode) {
+                OkHttpClient.Builder()
+                    .connectTimeout(3, TimeUnit.SECONDS)
+                    .readTimeout(3, TimeUnit.SECONDS)
+                    .writeTimeout(3, TimeUnit.SECONDS)
+                    .callTimeout(3, TimeUnit.SECONDS)
+                    .build()
+            }
             DnsOverHttps.Builder()
                 .client(bootstrap)
                 .url(provider.first.toHttpUrl())
@@ -525,8 +560,18 @@ object PosterLoader {
         return PosterCachedDns(effective).also { posterDns = it }
     }
 
+    // Bounded retention: one bootstrap client per manual
+    // DoH mode (see dnsForMode), evicted with the poster
+    // pool on a network change so a pooled DoH connection
+    // from the old network cannot fail slow on the new one.
+    private val manualBootstrapClients =
+        ConcurrentHashMap<Int, OkHttpClient>()
+
     private val poolEvictListener: () -> Unit = {
         try { client?.connectionPool?.evictAll() } catch (t: Throwable) { }
+        manualBootstrapClients.values.forEach { bootstrap ->
+            try { bootstrap.connectionPool.evictAll() } catch (t: Throwable) { }
+        }
     }
 
     private fun clientFor(context: Context): OkHttpClient {
@@ -625,7 +670,37 @@ object PosterLoader {
      * poster paints on the FIRST frame (scroll-back, tab return)
      * instead of flashing the grey placeholder through an async
      * round-trip every time the card re-enters composition. */
-    private fun cacheKey(url: String, maxPx: Int): String = "$url@$maxPx"
+    // A data: poster's URL IS the image payload (up to
+    // ~11M chars): using it verbatim as the memory-cache /
+    // index / flight key retained the whole payload for as
+    // long as the bitmap lived. Large data URLs key by
+    // SHA-256 digest instead; the digest mapping itself is
+    // weak-keyed and size-capped so it retains nothing.
+    private val dataKeyCache = java.util.WeakHashMap<String, String>()
+
+    private fun cacheBase(url: String): String {
+        if (!url.startsWith("data:") || url.length <= 4096) return url
+        synchronized(dataKeyCache) {
+            dataKeyCache[url]?.let { return it }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var at = 0
+            while (at < url.length) {
+                val end = minOf(at + 65_536, url.length)
+                digest.update(
+                    url.substring(at, end).toByteArray(Charsets.UTF_8),
+                )
+                at = end
+            }
+            val base = "data:sha256:" + digest.digest()
+                .joinToString("") { "%02x".format(it) }
+            if (dataKeyCache.size > 256) dataKeyCache.clear()
+            dataKeyCache[url] = base
+            return base
+        }
+    }
+
+    private fun cacheKey(url: String, maxPx: Int): String =
+        "${cacheBase(url)}@$maxPx"
 
     fun peek(
         url: String,
@@ -633,14 +708,15 @@ object PosterLoader {
         headers: Map<String, String> = emptyMap(),
     ): ImageBitmap? {
         val u = normalizeUrl(url, refererBase(headers)) ?: return null
+        val base = cacheBase(u)
         return synchronized(memCache) {
             // (v2.2.3) Reuse a larger cached decode for a smaller
             // request (hero 1200 -> card 512, card -> icon): the
             // size-keyed cache used to re-fetch/re-decode the
             // same URL at every size. Smallest sufficient wins;
             // a smaller decode is never upscaled for a bigger ask.
-            memCache[cacheKey(u, maxPx)]?.image
-                ?: memIndex[u]?.higherEntry(maxPx)?.value
+            memCache["$base@$maxPx"]?.image
+                ?: memIndex[base]?.higherEntry(maxPx)?.value
                     ?.let { memCache[it]?.image }
         }
     }
@@ -1212,7 +1288,16 @@ object PosterLoader {
             // cannot fetch them, so they always failed (plus a
             // pointless retry) before. No network, no permit.
             if (url.startsWith("data:")) {
-                return withContext(Dispatchers.Default) {
+                // Length cap BEFORE any substring/decode copy,
+                // and the whole decode runs under the decode
+                // lane: this path used to bypass every permit
+                // with an unbounded payload, so a rail of
+                // data: posters decoded in parallel at
+                // whatever size the provider sent.
+                if (url.length > MAX_DATA_URL_CHARS) return null
+                return (if (priority) priorityDecodeSemaphore
+                else decodeSemaphore).withPermit {
+                    withContext(Dispatchers.Default) {
                     val comma = url.indexOf(',')
                     if (comma < 0) return@withContext null
                     val meta = url.substring(5, comma).lowercase()
@@ -1239,9 +1324,13 @@ object PosterLoader {
                         java.net.URLDecoder.decode(payload, "UTF-8")
                             .toByteArray(Charsets.ISO_8859_1)
                     }
+                    if (bytes.size > MAX_POSTER_BYTES) {
+                        return@withContext null
+                    }
                     val image = decodeDownsampled(bytes, maxPx) ?: return@withContext null
                     memPut(cacheKey(url, maxPx), image)
                     image
+                    }
                 }
             }
             val sizedUrl = cdnSizedUrl(url, maxPx)
@@ -1356,11 +1445,20 @@ object PosterLoader {
      * the SVG is pure vector (no raster poster exists — the
      * placeholder stays, nothing is invented). */
     private fun embeddedRasterBytes(svgText: String): ByteArray? {
+        // Caps before the regex/Base64 copies, and the
+        // embedded image must be a raster: data:image/
+        // svg+xml;base64 used to match too, so nested SVG
+        // wrappers recursed (each level re-copying and
+        // re-decoding) with no depth bound.
+        if (svgText.length > MAX_SVG_CHARS) return null
         val match = Regex(
-            """(?:href|xlink:href)\s*=\s*["']data:image/[^"']*?;base64,([A-Za-z0-9+/=\s]+)["']""",
+            """(?:href|xlink:href)\s*=\s*["']data:image/(?!svg)[^"']*?;base64,([A-Za-z0-9+/=\s]+)["']""",
         ).find(svgText) ?: return null
+        val encoded = match.groupValues[1]
+        if (encoded.length > MAX_EMBEDDED_BASE64_CHARS) return null
         return try {
-            Base64.decode(match.groupValues[1], Base64.DEFAULT)
+            Base64.decode(encoded, Base64.DEFAULT)
+                .takeIf { it.size <= MAX_POSTER_BYTES }
         } catch (e: Exception) {
             null
         }
@@ -1399,35 +1497,49 @@ object PosterLoader {
                 }
             }
             httpCode = fetched.httpCode
-            val bytes = fetched.bytes ?: return FetchOutcome(null, httpCode)
-            // Nobody waits for this poster any more: skip the
-            // decode CPU. Cacheable bytes are already in the
-            // disk cache, so a scroll-back re-decodes locally.
-            if (flight.cancelled) return FetchOutcome(null, httpCode)
-            val image = (if (priority) priorityDecodeSemaphore else decodeSemaphore)
-                .withPermit {
-                    if (flight.cancelled) null
-                    else withContext(Dispatchers.Default) {
-                        decodeDownsampled(bytes, maxPx)
+            // The in-flight bytes reservation (taken in
+            // fetchBytesOnce before the body was read) is
+            // released on EVERY exit from here — success,
+            // cancel, undecodable-retry and failure alike.
+            try {
+                val bytes = fetched.bytes
+                    ?: return FetchOutcome(null, httpCode)
+                // Nobody waits for this poster any more: skip
+                // the decode CPU. Cacheable bytes are already
+                // in the disk cache, so a scroll-back
+                // re-decodes locally.
+                if (flight.cancelled) return FetchOutcome(null, httpCode)
+                val image = (if (priority) priorityDecodeSemaphore
+                else decodeSemaphore)
+                    .withPermit {
+                        if (flight.cancelled) null
+                        else withContext(Dispatchers.Default) {
+                            decodeDownsampled(bytes, maxPx)
+                        }
                     }
+                if (image != null) {
+                    memPut(cacheKey(memUrl, maxPx), image)
+                    return FetchOutcome(image, httpCode)
                 }
-            if (image != null) {
-                memPut(cacheKey(memUrl, maxPx), image)
-                return FetchOutcome(image, httpCode)
+                if (flight.cancelled) return FetchOutcome(null, httpCode)
+                // Undecodable bytes must not stay cached. The
+                // response is already closed here, so OkHttp
+                // can remove the entry (it will not remove
+                // one whose cache editor is still open).
+                // Retry from network once only when the bad
+                // bytes came from cache — fresh undecodable
+                // bytes would just repeat.
+                evictDiskEntry(fetchUrl)
+                if (fetched.fromCache && !forceNetwork) {
+                    forceNetwork = true
+                    continue
+                }
+                return FetchOutcome(null, httpCode)
+            } finally {
+                if (fetched.reservedMb > 0) {
+                    inflightBytesSemaphore.release(fetched.reservedMb)
+                }
             }
-            if (flight.cancelled) return FetchOutcome(null, httpCode)
-            // Undecodable bytes must not stay cached. The
-            // response is already closed here, so OkHttp can
-            // remove the entry (it will not remove one whose
-            // cache editor is still open). Retry from network
-            // once only when the bad bytes came from cache —
-            // fresh undecodable bytes would just repeat.
-            evictDiskEntry(fetchUrl)
-            if (fetched.fromCache && !forceNetwork) {
-                forceNetwork = true
-                continue
-            }
-            return FetchOutcome(null, httpCode)
         }
     }
 
@@ -1435,6 +1547,9 @@ object PosterLoader {
         val bytes: ByteArray?,
         val fromCache: Boolean,
         val httpCode: Int,
+        // In-flight bytes budget held by [bytes] (1 MB
+        // units); the caller releases it after decode.
+        val reservedMb: Int = 0,
     )
 
     /** Blocking network fetch of the raw bytes (call on IO,
@@ -1512,22 +1627,68 @@ object PosterLoader {
                 // and the lane frees for visible posters.
                 return@use FetchedBytes(null, fromCache, resp.code)
             }
-            var overflow = false
-            val bytes = body.byteStream().use { stream ->
-                val buf = ByteArrayOutputStreamCapped(MAX_POSTER_BYTES, declared)
-                val tmp = ByteArray(32768)
-                while (true) {
-                    val n = stream.read(tmp)
-                    if (n < 0) break
-                    if (!buf.writeCapped(tmp, 0, n)) {
-                        overflow = true
-                        break
-                    }
-                }
-                buf.toByteArray()
+            // Reserve the in-flight bytes budget BEFORE
+            // reading the body (declared size, or the full
+            // 8 MB cap when undeclared), so fetched arrays
+            // awaiting decode are globally bounded instead
+            // of 28 lanes x 8 MB. Bounded wait, cancellation
+            // aware; on timeout this poster takes the
+            // placeholder/retry path rather than piling
+            // bytes into a saturated heap. Holders always
+            // progress: decode permits are independent of
+            // this budget, and body reads are call-capped.
+            val reserveMb = if (declared > 0) {
+                ((declared + 1024L * 1024L - 1) /
+                    (1024L * 1024L)).toInt().coerceAtLeast(1)
+            } else {
+                (MAX_POSTER_BYTES / (1024L * 1024L)).toInt()
             }
-            if (overflow) FetchedBytes(null, fromCache, resp.code)
-            else FetchedBytes(bytes, fromCache, resp.code)
+            val reserveDeadlineMs =
+                System.currentTimeMillis() + 15_000L
+            var reserved = false
+            while (!reserved) {
+                if (flight.cancelled ||
+                    System.currentTimeMillis() > reserveDeadlineMs
+                ) {
+                    return@use FetchedBytes(null, fromCache, resp.code)
+                }
+                reserved = try {
+                    inflightBytesSemaphore.tryAcquire(
+                        reserveMb, 250L, TimeUnit.MILLISECONDS,
+                    )
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return@use FetchedBytes(null, fromCache, resp.code)
+                }
+            }
+            try {
+                var overflow = false
+                val bytes = body.byteStream().use { stream ->
+                    val buf = ByteArrayOutputStreamCapped(
+                        MAX_POSTER_BYTES, declared,
+                    )
+                    val tmp = ByteArray(32768)
+                    while (true) {
+                        val n = stream.read(tmp)
+                        if (n < 0) break
+                        if (!buf.writeCapped(tmp, 0, n)) {
+                            overflow = true
+                            break
+                        }
+                    }
+                    buf.toByteArray()
+                }
+                if (overflow) {
+                    inflightBytesSemaphore.release(reserveMb)
+                    FetchedBytes(null, fromCache, resp.code)
+                } else {
+                    // Caller releases after decode.
+                    FetchedBytes(bytes, fromCache, resp.code, reserveMb)
+                }
+            } catch (t: Throwable) {
+                inflightBytesSemaphore.release(reserveMb)
+                throw t
+            }
         }
     }
 
@@ -1602,9 +1763,17 @@ object PosterLoader {
      * allocation bytes either way. If a decoder ignored the
      * density scale the bitmap would simply be under 2x cap —
      * still correct, just larger in the LRU. */
-    private fun decodeDownsampled(bytes: ByteArray, maxPx: Int): ImageBitmap? {
+    private fun decodeDownsampled(
+        bytes: ByteArray,
+        maxPx: Int,
+        depth: Int = 0,
+    ): ImageBitmap? {
+        if (bytes.size > MAX_POSTER_BYTES) return null
         // (poster audit) SVG wrapper: decode its embedded real
         // raster poster; pure vector returns null (placeholder).
+        // Depth-bounded and size-capped before the full
+        // String copy: nested wrappers cannot recurse or
+        // re-copy without limit.
         if (bytes.size > 4) {
             val head = String(
                 bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8,
@@ -1612,10 +1781,11 @@ object PosterLoader {
             if (head.startsWith("<") &&
                 (head.contains("<svg") || head.startsWith("<?xml"))
             ) {
+                if (depth >= 1 || bytes.size > MAX_SVG_CHARS) return null
                 val embedded = embeddedRasterBytes(
                     String(bytes, Charsets.UTF_8),
                 ) ?: return null
-                return decodeDownsampled(embedded, maxPx)
+                return decodeDownsampled(embedded, maxPx, depth + 1)
             }
         }
         val cap = maxPx.coerceIn(64, MAX_DIMENSION_PX)
@@ -1624,6 +1794,14 @@ object PosterLoader {
         val w = bounds.outWidth
         val h = bounds.outHeight
         if (w <= 0 || h <= 0) return null
+        // Decompression-bomb header: a tiny file claiming
+        // enormous dimensions must not reach the decoder.
+        // Legit posters/backdrops are far inside these
+        // bounds (3840x2160 = 8.3 MP of the 64 MP allowed).
+        if (w > MAX_SOURCE_DIMENSION_PX ||
+            h > MAX_SOURCE_DIMENSION_PX ||
+            w.toLong() * h.toLong() > MAX_SOURCE_PIXELS
+        ) return null
         val longEdge = maxOf(w, h)
         var sample = 1
         while (longEdge / sample > cap) sample *= 2
@@ -1639,7 +1817,34 @@ object PosterLoader {
                 inScaled = true
             }
         }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        var bitmap = BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size, opts,
+        ) ?: return null
+        // Verify the real output: if a decoder ignored the
+        // density scale, the exact-size path could hand
+        // back up to ~2x cap per edge (~4x the intended
+        // allocation, retained in the memory cache).
+        // Recycle and retry once with plain sampling
+        // (long edge <= cap by construction); still
+        // oversize means placeholder, never a giant bitmap.
+        val maxLongEdge = cap + cap / 4
+        val maxPixels = maxLongEdge.toLong() * maxLongEdge.toLong()
+        fun oversize(b: android.graphics.Bitmap): Boolean =
+            maxOf(b.width, b.height) > maxLongEdge ||
+                b.width.toLong() * b.height.toLong() > maxPixels
+        if (oversize(bitmap)) {
+            bitmap.recycle()
+            val plain = BitmapFactory.Options().apply {
+                inSampleSize = sample
+            }
+            bitmap = BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.size, plain,
+            ) ?: return null
+            if (oversize(bitmap)) {
+                bitmap.recycle()
+                return null
+            }
+        }
         return bitmap.asImageBitmap()
     }
 
@@ -1649,7 +1854,9 @@ object PosterLoader {
     fun decodeDataUrlImage(dataUrl: String): ImageBitmap? {
         return try {
             val comma = dataUrl.indexOf(',')
-            if (!dataUrl.startsWith("data:image/") || comma < 0) return null
+            if (!dataUrl.startsWith("data:image/") || comma < 0 ||
+                dataUrl.length > MAX_AVATAR_DATA_URL_CHARS
+            ) return null
             val bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT)
             decodeDownsampled(bytes, 256)
         } catch (t: Throwable) {
