@@ -25,9 +25,9 @@ const enricher = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/TitleE
 const smartDns = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/SmartDns.kt');
 const gradle = read('app/build.gradle.kts');
 
-check('version 2.10.3-test1/3003',
+check('version 2.10.3-test2/3003',
   gradle.includes('versionCode = 3003') &&
-  gradle.includes('versionName = "2.10.3-test1"'));
+  gradle.includes('versionName = "2.10.3-test2"'));
 
 // ---- body classification model (mirrors classifyBody) ----
 function classify(body, tooLarge = false) {
