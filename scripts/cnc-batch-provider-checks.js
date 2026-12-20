@@ -17,7 +17,7 @@ check('worker fixed host',worker.includes('https://tv.imgcdn.kim/newtv/post.php?
 check('worker D1 cache',worker.includes('cnc_titles'));
 check('worker rate limit',worker.includes('cnc_title_rate'));
 check('app cloud batch auth path',cloud.includes('"/cnc/titles"')&&cloud.includes('fun cncTitles'));
-check('resolver batch first direct fallback',cnc.includes('batchTitle(ott, id, priority)')&&cnc.includes('fetchTitle(ott, id, priority)'));
+check('resolver batch first direct fallback',cnc.includes('batchTitle(ott, id, priority, bulk)')&&cnc.includes('fetchTitle(ott, id, priority, bulk)'));
 check('cheap lane 32 race-primary',te.includes('CHEAP_CONCURRENCY = 32')&&te.includes('cheapTitleSemaphore = Semaphore(32)'));
 check('one direct HTTP/2 client 16',cnc.includes('Protocol.HTTP_2')&&cnc.includes('DIRECT_CONCURRENCY = 16')&&cnc.includes('maxRequestsPerHost = DIRECT_CONCURRENCY')&&!cnc.includes('systemClient')&&!cnc.includes('smartClient'));
 check('direct visible reserve',cnc.includes('directBackgroundSemaphore = Semaphore(12)')&&cnc.includes('titleFor(item: HomeItem, priority: Boolean'));
