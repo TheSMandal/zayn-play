@@ -18,8 +18,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import org.json.JSONArray
 import org.json.JSONObject
@@ -922,11 +920,15 @@ class HomeViewModel(
             if (pos > 0 && sequential && delayMs > 0) delay(delayMs)
             try {
                 val data = FeedSectionGate.withBackgroundPermit {
+                    // withBackgroundPermit already holds this
+                    // section's permit; the flight must not queue
+                    // for a second one behind the foreground.
                     callData(
                         "homeFeedSection",
                         JSONObject().put("providerName", provider.name)
                             .put("repoId", provider.repoId).put("page", 1)
                             .put("sectionIndex", i),
+                        sectionGate = false,
                     )
                 } ?: return
                 verifyFeedProvider(data, provider)
@@ -1483,7 +1485,11 @@ class HomeViewModel(
      * once used to run the same repos/repoProviders/section calls
      * two-three times over, competing with the selected feed.
      * Mutations, search, details and playback never share. */
-    private suspend fun callData(method: String, params: JSONObject): JSONObject {
+    private suspend fun callData(
+        method: String,
+        params: JSONObject,
+        sectionGate: Boolean = true,
+    ): JSONObject {
         val shareable = method == "repos" || method == "providersLocal" ||
             method == "repoProviders" || method == "homeFeedSections" ||
             method == "homeFeed" || method == "homeFeedSection"
@@ -1499,6 +1505,25 @@ class HomeViewModel(
                         params.toString()
                 },
                 catalog = method == "repos" || method == "repoProviders",
+                // The section permit is held by the flight, not
+                // by each waiter (see SharedEngineCalls): fan-out
+                // callers must NOT wrap this in the gate again.
+                // Neighbour prefetch passes sectionGate=false —
+                // withBackgroundPermit already holds its permit.
+                section = sectionGate && method == "homeFeedSection",
+                // Execution budget per arm, each above the
+                // engine dispatch cap for that arm (repoProviders
+                // 120 s, homeFeed 60/180 s, homeFeedSection
+                // 45/165 s) so a slow-but-legit provider is cut
+                // by the engine first; the local arms and
+                // homeFeedSections have no engine cap, so the
+                // flight budget is their only bound.
+                timeoutMs = when (method) {
+                    "repos", "providersLocal" -> 30_000L
+                    "repoProviders" -> 135_000L
+                    "homeFeedSection", "homeFeedSections" -> 180_000L
+                    else -> SharedEngineCalls.DEFAULT_TIMEOUT_MS
+                },
             ) { engine.call(method, params, nextRequestId(method)) }
         } else {
             engine.call(method, params, nextRequestId(method))
@@ -2238,6 +2263,7 @@ class HomeViewModel(
         force: Boolean,
         background: Boolean = false,
         epoch: Long = selectionEpoch.get(),
+        interruptedRetry: Boolean = false,
     ) {
         val profileKey = store.feedCacheProfileKey()
         feedJob?.cancel()
@@ -2376,6 +2402,47 @@ class HomeViewModel(
                     }
                 }
                 throw e
+            } catch (e: FlightInterruptedException) {
+                // The shared flight was ended from outside this
+                // load — cancelAll from a Browse profile switch /
+                // account restore, or an engine-internal cancel —
+                // while this selection is still current. This is
+                // NOT our own cancellation (that is the branch
+                // above): the old shape surfaced it as a plain
+                // CancellationException, feedLoading stayed true,
+                // no error was set, and the same-tab guard
+                // swallowed every re-tap forever. Retry once
+                // automatically (the restored identity is already
+                // in the store); a flight TIMEOUT does not retry
+                // blindly — it falls to the honest banner below.
+                if (e !is FlightTimeoutException && !interruptedRetry &&
+                    isCurrentSelection(key, epoch) &&
+                    feedJob === currentCoroutineContext()[Job]
+                ) {
+                    loadFeed(
+                        key, force = false, background = background,
+                        epoch = epoch, interruptedRetry = true,
+                    )
+                    return@launch
+                }
+                updateIfCurrentSelection(key, epoch) {
+                    it.copy(
+                        feedLoading = false,
+                        refreshing = false,
+                        feedError = if (it.selectedKey == key) {
+                            feedErrorText(
+                                if (e is FlightTimeoutException) {
+                                    "timeout"
+                                } else {
+                                    "engine_error"
+                                },
+                                e.message,
+                            )
+                        } else {
+                            it.feedError
+                        },
+                    )
+                }
             } catch (e: Exception) {
                 val code = (e as? EngineError)?.code ?: "engine_error"
                 val message = feedErrorText(code, e.message)
@@ -2541,7 +2608,11 @@ class HomeViewModel(
                 }
             }
             coroutineScope {
-                val sem = FeedSectionGate.semaphore // (v2.4.7) one global section budget, Home + Browse
+                // (v2.4.7) One global section budget, Home + Browse —
+                // held by each section FLIGHT inside SharedEngineCalls,
+                // never by the waiters here: duplicate Home+Browse
+                // waiters on one section used to each hold a permit
+                // awaiting the same flight and starve distinct rails.
                 // (v2.9.1 speed) Launch hero/first rails first
                 // (FeedLaunchOrder): index-order launch left a
                 // trending rail past index 10 waiting for a
@@ -2555,48 +2626,46 @@ class HomeViewModel(
                     sectionCount,
                 ).map { i ->
                     async {
-                        sem.withPermit {
-                            try {
-                                val data = callData(
-                                    "homeFeedSection",
-                                    JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
-                                )
-                                verifyFeedProvider(data, provider)
-                                val secs = parseFeedSections(data, provider)
-                                // (v2.1.29 optimization) Paint on
-                                // completion, not in index order: a
-                                // slow section 0 no longer blocks
-                                // already-arrived sections.
-                                // (v2.6.5 perf) Snapshot under the
-                                // lock, paint outside it: the old
-                                // shape ran the whole derive
-                                // (heal map + hero + enrichment
-                                // enqueue over every arrived card)
-                                // inside synchronized(byIndex),
-                                // serialising every other section
-                                // completion behind one paint.
-                                val snapshot = synchronized(byIndex) {
-                                    byIndex[i] = secs
-                                    HashMap(byIndex)
-                                }
-                                publishPartialSections(
-                                    snapshot, sectionCount, provider,
-                                    partialState, gen,
-                                )
-                                i to secs
-                            } catch (e: TimeoutCancellationException) {
-                                // (v2.6.2) Section timeout =
-                                // missing section, not dead feed.
-                                if (!currentCoroutineContext().isActive) throw e
-                                i to emptyList<HomeSection>()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                if ((e as? EngineError)?.code == "no_content") {
-                                    synchronized(legitEmpty) { legitEmpty.add(i) }
-                                }
-                                i to emptyList<HomeSection>()
+                        try {
+                            val data = callData(
+                                "homeFeedSection",
+                                JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
+                            )
+                            verifyFeedProvider(data, provider)
+                            val secs = parseFeedSections(data, provider)
+                            // (v2.1.29 optimization) Paint on
+                            // completion, not in index order: a
+                            // slow section 0 no longer blocks
+                            // already-arrived sections.
+                            // (v2.6.5 perf) Snapshot under the
+                            // lock, paint outside it: the old
+                            // shape ran the whole derive
+                            // (heal map + hero + enrichment
+                            // enqueue over every arrived card)
+                            // inside synchronized(byIndex),
+                            // serialising every other section
+                            // completion behind one paint.
+                            val snapshot = synchronized(byIndex) {
+                                byIndex[i] = secs
+                                HashMap(byIndex)
                             }
+                            publishPartialSections(
+                                snapshot, sectionCount, provider,
+                                partialState, gen,
+                            )
+                            i to secs
+                        } catch (e: TimeoutCancellationException) {
+                            // (v2.6.2) Section timeout =
+                            // missing section, not dead feed.
+                            if (!currentCoroutineContext().isActive) throw e
+                            i to emptyList<HomeSection>()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if ((e as? EngineError)?.code == "no_content") {
+                                synchronized(legitEmpty) { legitEmpty.add(i) }
+                            }
+                            i to emptyList<HomeSection>()
                         }
                     }
                 }
@@ -2844,9 +2913,10 @@ class HomeViewModel(
             }
         } else {
             coroutineScope {
-                val sem = FeedSectionGate.semaphore
+                // Section permits are held by the retry flights
+                // themselves (SharedEngineCalls), not by waiters.
                 missing.map { i ->
-                    async { sem.withPermit { retrySection(i) } }
+                    async { retrySection(i) }
                 }.forEach { it.await() }
             }
         }
@@ -4282,6 +4352,11 @@ class HomeViewModel(
                 dynamicSections = emptyList(), trending = emptyList(),
                 series = emptyList(), movies = emptyList(),
                 heroItems = emptyList(), cw = emptyList(), byw = emptyList(),
+                // A load killed by the switch must not leave the
+                // skeleton/refreshing flags set under the new
+                // profile (nothing would ever clear them if the
+                // new profile has no provider to load).
+                feedLoading = false, refreshing = false, feedError = null,
                 appliedFilter = HomeFilter(), showFilter = false,
             )
         }
