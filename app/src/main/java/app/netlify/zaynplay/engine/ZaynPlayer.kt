@@ -158,6 +158,22 @@ class ZaynPlayer(
         // validated variant proved that shape works.
         val bypassDiskCache: Boolean = false,
         val disableTokenReattach: Boolean = false,
+        // (v2.10.0 CNC child rescue) Validated-replay transport:
+        // the probe that proved this link/transform ran OkHttp
+        // (storedCookies, no cache), while the failed play ran
+        // the Cronet singleton — replaying through Cronet again
+        // replays the asymmetry (Star Wars malformed child).
+        // forceOkHttp plays probe-identical and shuts the
+        // Cronet engine down so the next normal play recreates
+        // it wiped, CloudStream lifecycle parity.
+        val forceOkHttp: Boolean = false,
+        // (v2.10.0) Winning rescue transform: manifest bodies
+        // (master + children) are rewritten through it scoped
+        // to this play, preserving ABR; rewriteExcludeUris are
+        // original variant/rendition URIs the ladder proved
+        // dead under the transform, dropped from the master.
+        val manifestRewrite: ZaynMirrorRescue.Transform? = null,
+        val rewriteExcludeUris: Set<String> = emptySet(),
         // (v2.3.7 buffering audit) The user's resolution
         // setting as a height cap (0 = Auto/unset). Adaptive
         // selection is capped at min(link, setting) like
@@ -171,6 +187,14 @@ class ZaynPlayer(
     // (CloudStream keeps one engine for the player).
     @Volatile private var cronetEngineInstance: CronetEngine? = null
     private val cronetExecutor = Executors.newSingleThreadExecutor()
+    // (v2.10.0 CloudStream parity) CS3IPlayer shuts its Cronet
+    // singleton down 60 s after the last player release (and
+    // wipes the storage dir on recreate, disk cache size 0).
+    // Ours never shut down: a poisoned engine (cookies/QUIC/
+    // connection state from a failed mirror) lived for the
+    // whole process. cronetReleaseId is the CS monotonic guard:
+    // a new play cancels the pending shutdown by bumping it.
+    @Volatile private var cronetReleaseId = 0
     // (v1.0.14 CAUSE-1) player is read off the main thread by
     // hasActiveMedia() (bridge IO thread) — it must be volatile.
     @Volatile private var player: ExoPlayer? = null
@@ -1914,6 +1938,7 @@ class ZaynPlayer(
     // like CloudStream. Engine creation failure falls back to
     // OkHttp, so playback can never break on Cronet alone.
     private fun cronetEngine(): CronetEngine? {
+        cronetReleaseId++
         cronetEngineInstance?.let { return it }
         return try {
             val dir = File(context.cacheDir, "CronetEngine")
@@ -1939,6 +1964,41 @@ class ZaynPlayer(
             EngineLogger.log("player", "CronetEngine failed, OkHttp fallback: ${t.javaClass.simpleName}")
             null
         }
+    }
+
+    /** (v2.10.0 CloudStream parity) Delayed Cronet shutdown,
+     * CS3IPlayer.releaseCronetEngine shape: 60 s after stop/
+     * release, only if no new play claimed the engine since.
+     * The next cronetEngine() recreates it with the storage
+     * dir wiped and HTTP disk cache size 0 (CS default). */
+    private fun scheduleCronetShutdown() {
+        if (cronetEngineInstance == null) return
+        val id = ++cronetReleaseId
+        val posted = mainHandler.postDelayed({
+            if (id == cronetReleaseId && currentLink == null) {
+                shutdownCronetNow("delayed-release")
+            }
+        }, 60_000L)
+        if (!posted) shutdownCronetNow("delayed-release-unposted")
+    }
+
+    /** Immediate Cronet shutdown + wipe. Used by the delayed
+     * release and by a forceOkHttp rescue replay: the failed
+     * Cronet session must not serve the next normal play. */
+    private fun shutdownCronetNow(reason: String) {
+        val engine = cronetEngineInstance ?: return
+        cronetEngineInstance = null
+        cronetReleaseId++
+        try {
+            engine.shutdown()
+        } catch (t: Throwable) {
+            EngineLogger.log("player", "CronetEngine shutdown failed ${t.javaClass.simpleName}")
+        }
+        try {
+            File(context.cacheDir, "CronetEngine").deleteRecursively()
+        } catch (e: Exception) {
+        }
+        EngineLogger.log("player", "CronetEngine shutdown reason=$reason")
     }
 
     /**
@@ -2522,6 +2582,118 @@ class ZaynPlayer(
             ManifestBypassDataSource(upstream, cached)
     }
 
+    /** (v2.10.0 CNC child rescue) Manifest-rewriting
+     * DataSource, scoped to ONE rescued play. Playlist bodies
+     * (.m3u8) are fetched upstream (OkHttp, probe-identical
+     * headers), rewritten through the validated winning
+     * transform (variant/rendition/segment URIs, dead variants
+     * excluded), and served from memory; segments and every
+     * non-playlist request pass through untouched, so ABR,
+     * quality selection and segment caching behave as normal.
+     * A body that is not a playlist is served byte-identical —
+     * the parser still judges it, nothing is masked. */
+    private class ManifestRewritingDataSource(
+        private val upstream: DataSource,
+        private val masterUrl: String,
+        private val transform: ZaynMirrorRescue.Transform,
+        private val excludeUris: Set<String>,
+    ) : DataSource {
+        private var body: ByteArray? = null
+        private var bodyPos = 0
+        private var openedUri: Uri? = null
+        private var passthrough = false
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            upstream.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            openedUri = dataSpec.uri
+            val path = dataSpec.uri.path?.lowercase() ?: ""
+            if (!path.endsWith(".m3u8")) {
+                passthrough = true
+                return upstream.open(dataSpec)
+            }
+            passthrough = false
+            upstream.open(
+                DataSpec.Builder()
+                    .setUri(dataSpec.uri)
+                    .setHttpMethod(dataSpec.httpMethod)
+                    .setHttpBody(dataSpec.httpBody)
+                    .setHttpRequestHeaders(dataSpec.httpRequestHeaders)
+                    .setFlags(dataSpec.flags)
+                    .setKey(dataSpec.key)
+                    .build(),
+            )
+            val cap = 2 * 1024 * 1024
+            val buf = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(16 * 1024)
+            var total = 0
+            while (total <= cap) {
+                val r = upstream.read(chunk, 0, chunk.size)
+                if (r == -1) break
+                buf.write(chunk, 0, r)
+                total += r
+            }
+            upstream.close()
+            val raw = buf.toByteArray()
+            val text = raw.decodeToString()
+            val head = text.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            body = if (total <= cap && head.startsWith("#EXTM3U")) {
+                ZaynMirrorRescue.rewritePlaylist(
+                    text,
+                    dataSpec.uri.toString(),
+                    masterUrl,
+                    transform,
+                    excludeUris,
+                    isMasterBody = dataSpec.uri.toString() == masterUrl,
+                ).toByteArray(Charsets.UTF_8)
+            } else {
+                raw
+            }
+            bodyPos = dataSpec.position.toInt().coerceIn(0, body!!.size)
+            val remaining = (body!!.size - bodyPos).toLong()
+            return if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                minOf(remaining, dataSpec.length)
+            } else {
+                remaining
+            }
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (passthrough) return upstream.read(buffer, offset, length)
+            val b = body ?: return -1
+            if (bodyPos >= b.size) return -1
+            val n = minOf(length, b.size - bodyPos)
+            System.arraycopy(b, bodyPos, buffer, offset, n)
+            bodyPos += n
+            return n
+        }
+
+        override fun getUri(): Uri? = if (passthrough) upstream.uri else openedUri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            upstream.responseHeaders
+
+        override fun close() {
+            body = null
+            if (passthrough) upstream.close()
+            passthrough = false
+        }
+    }
+
+    private class ManifestRewritingDataSourceFactory(
+        private val upstream: DataSource.Factory,
+        private val masterUrl: String,
+        private val transform: ZaynMirrorRescue.Transform,
+        private val excludeUris: Set<String>,
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            ManifestRewritingDataSource(
+                upstream.createDataSource(), masterUrl, transform, excludeUris,
+            )
+    }
+
     /**
      * (v2.1.50 click/seek error) The per-link data-source factory:
      * this link's Referer + extractor headers (Cookie included) on
@@ -2564,15 +2736,36 @@ class ZaynPlayer(
         // Cache-Control in the link headers is still passed
         // through untouched. CloudStream sends no such header on
         // segments; neither do we now.
-        val restHeaders = headers.filterKeys {
-            !it.equals("user-agent", ignoreCase = true)
+        // (v2.10.0 CloudStream parity, mirror only) CS3IPlayer
+        // .createVideoSource sends refererMap + link.headers
+        // WHOLE as default request properties — the provider
+        // User-Agent stays in the map as well as setUserAgent.
+        // Mirror links now send exactly that; other providers
+        // keep the v2.1.87 single-UA shape.
+        val mirrorShape = ZaynHeaderManager.isMirrorSource(link.source) ||
+            ZaynMirrorRescue.isMirrorShapeUrl(link.url)
+        val restHeaders = if (mirrorShape) {
+            headers
+        } else {
+            headers.filterKeys {
+                !it.equals("user-agent", ignoreCase = true)
+            }
         }
         // (v2.4.8 CloudStream engine) Video source exactly like
         // CS3IPlayer.createVideoSource: Cronet by default
         // (15s connect/read, reset timeout on redirects, scoped
         // cookie handling), OkHttp only when the provider
         // supplies a video interceptor or Cronet is unavailable.
-        val cronet = if (link.videoInterceptor == null) cronetEngine() else null
+        // (v2.10.0) forceOkHttp: validated rescue/malformed
+        // replay on the probe-identical transport. The failed
+        // Cronet engine is shut down + wiped so it cannot serve
+        // the next normal play (CS lifecycle parity).
+        if (link.forceOkHttp) shutdownCronetNow("force-okhttp-replay")
+        val cronet = if (link.videoInterceptor == null && !link.forceOkHttp) {
+            cronetEngine()
+        } else {
+            null
+        }
         val httpFactory: HttpDataSource.Factory = if (cronet != null) {
             EngineLogger.log("player", "play engine=Cronet (CloudStream parity) source=${link.source}")
             CronetDataSource.Factory(cronet, cronetExecutor)
@@ -2583,7 +2776,7 @@ class ZaynPlayer(
                 .setHandleSetCookieRequests(true)
                 .setDefaultRequestProperties(restHeaders)
         } else {
-            EngineLogger.log("player", "play engine=OkHttp source=${link.source} interceptor=${link.videoInterceptor != null}")
+            EngineLogger.log("player", "play engine=OkHttp source=${link.source} interceptor=${link.videoInterceptor != null} forceOkHttp=${link.forceOkHttp}")
             OkHttpDataSource.Factory(playerHttpClient(link))
                 .setUserAgent(providerUa ?: USER_AGENT)
                 .setDefaultRequestProperties(restHeaders)
@@ -2618,7 +2811,7 @@ class ZaynPlayer(
         if (mirrorLink && ZaynHeaderManager.isSignedUrl(link.url)) {
             EngineLogger.log("player", "play child token re-attach OFF (mirror parity) source=${link.source}")
         }
-        val playFactory: DataSource.Factory =
+        val basePlayFactory: DataSource.Factory =
             if (!mirrorLink && !drmLink && !link.disableTokenReattach && ZaynHeaderManager.isSignedUrl(link.url)) {
                 EngineLogger.log("player", "play child token re-attach enabled source=${link.source} url=${redactUrlForLog(link.url)}")
                 TokenReattachingDataSourceFactory(httpFactory, link.url) { rewritten ->
@@ -2630,6 +2823,21 @@ class ZaynPlayer(
             } else {
                 httpFactory
             }
+        // (v2.10.0) Rescued play: rewrite manifest bodies
+        // through the validated transform (see
+        // ManifestRewritingDataSource). Scoped to this link.
+        val playFactory: DataSource.Factory = if (link.manifestRewrite != null) {
+            EngineLogger.log(
+                "player",
+                "play manifest rewrite transform=${link.manifestRewrite.label} excluded=${link.rewriteExcludeUris.size} source=${link.source}",
+            )
+            ManifestRewritingDataSourceFactory(
+                basePlayFactory, link.url,
+                link.manifestRewrite, link.rewriteExcludeUris,
+            )
+        } else {
+            basePlayFactory
+        }
         // (v2.1.78 smoothness audit) Route the REAL play path through
         // the disk cache. Before, only the player-level factory in
         // ensurePlayer was cache-wrapped — but play() and every
@@ -3930,6 +4138,9 @@ class ZaynPlayer(
             // pending same-source recovery or queued seek must not
             // resurrect playback after the user left the player.
             currentLink = null
+            // (v2.10.0 CS parity) Cronet shutdown 60 s after
+            // stop unless a new play claims the engine first.
+            scheduleCronetShutdown()
             pendingSeekSec = null
             queuedSeekSec = null
             seekAwaitingPlaybackMs = -1L
