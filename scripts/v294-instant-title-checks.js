@@ -56,7 +56,7 @@ let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:(fail++,console.log('FAIL',n));
  check('worker prewarm scheduled bounded',worker.includes('prewarmCncTitles')&&worker.includes('misses.length < 40')&&worker.includes('async scheduled'));
  check('cron trigger 5m',wrangler.includes('crons = ["*/5 * * * *"]'));
  check('worker batch auth kept',worker.includes('requireAuth(request, env)')&&worker.includes('items.length > 40'));
- check('version 2.10.0/3000',read('app/build.gradle.kts').includes('versionCode = 3000'));
+ check('version 2.10.1/3001',read('app/build.gradle.kts').includes('versionCode = 3001'));
  const eng=read('app/src/main/java/app/netlify/zaynplay/engine/ZaynEngine.kt');
  const pvm=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersViewModel.kt');
  const pscr=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersScreens.kt');
