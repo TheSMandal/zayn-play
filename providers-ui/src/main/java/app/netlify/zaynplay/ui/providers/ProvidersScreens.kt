@@ -482,10 +482,11 @@ fun testAllJobs(state: ProvidersUiState): List<Pair<String, ProviderRow>> {
             if (seen.add(row.key)) jobs.add(repoId to row)
         }
     }
-    val order = state.providerOrder
+    val orderIndex = state.providerOrder.withIndex()
+        .associate { (i, k) -> k to i }
     return jobs.sortedWith { a, b ->
-        val ia = order.indexOf(a.second.key).let { if (it == -1) 1_000_000_000 else it }
-        val ib = order.indexOf(b.second.key).let { if (it == -1) 1_000_000_000 else it }
+        val ia = orderIndex[a.second.key] ?: 1_000_000_000
+        val ib = orderIndex[b.second.key] ?: 1_000_000_000
         ia - ib
     }
 }
