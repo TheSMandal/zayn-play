@@ -93,7 +93,7 @@ check('generic provider single-link sim plays',
   recoveryChain({ resolvesAllowed: 2, childDead: [true, false] }).played === true);
 check('non-mirror candidates probed, fresh-token child-validated',
   ze.includes('probePlayable(c.link') &&
-  ze.includes('validateMirrorChildren(fresh.value.link)'));
+  ze.includes('validateMirrorChildren(fresh.value.link, ap)'));
 check('empty/dead fresh resolve bounded extra generic',
   ze.includes('retry re-resolve empty — extra fresh resolve') &&
   ze.includes('retry candidates dead — extra fresh resolve'));
