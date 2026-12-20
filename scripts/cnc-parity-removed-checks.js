@@ -25,9 +25,9 @@ const enricher = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/TitleE
 const smartDns = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/SmartDns.kt');
 const gradle = read('app/build.gradle.kts');
 
-check('version 2.10.2/3002',
-  gradle.includes('versionCode = 3002') &&
-  gradle.includes('versionName = "2.10.2"'));
+check('version 2.10.3-test1/3003',
+  gradle.includes('versionCode = 3003') &&
+  gradle.includes('versionName = "2.10.3-test1"'));
 
 // ---- body classification model (mirrors classifyBody) ----
 function classify(body, tooLarge = false) {
@@ -214,13 +214,13 @@ check('bulk gate: playback start cancels bulk only',
   cnc.includes('flight.bulkOnly.get()') &&
   enricher.includes('CncTitleResolver.onPlaybackStarted()'));
 check('bulk bounded lanes, no unbounded IO fan-out',
-  cnc.includes('bulkSemaphore = Semaphore(12)') &&
-  cnc.includes('bulkSemaphore.withPermit'));
+  cnc.includes('minOf(12, list.size)') &&
+  cnc.includes('directBackgroundSemaphore = Semaphore(12)'));
 check('bulk passes gate-checked, no force-retry into playback',
   cnc.includes('playbackGateSeq.get() != gateSeq') &&
   cnc.includes('No force-retry pass into a running playback'));
 check('neighbour bulk yields to foreground content load',
-  cnc.includes('!priority && TitleEnricher.isForegroundBusy()'));
+  cnc.includes('!priority && (TitleEnricher.isForegroundBusy()'));
 check('single priority titleFor ungated (instant titles)',
   cnc.includes('bulk: Boolean = false') &&
   cnc.includes('existing.bulkOnly.set(false)'));
