@@ -197,7 +197,7 @@ object RepositoryManager {
      * github.com web link keeps the honest repo_url_not_raw
      * rejection. Shortcodes and cloudstreamrepo/cs.repo payloads
      * are handled by parseRepoUrl itself, not here. */
-    private fun normalizeRepoInputUrl(raw: String): String {
+    fun normalizeRepoInputUrl(raw: String): String {
         var u = raw.trim()
         val bareHost = u.substringBefore("/")
         if (!u.contains("://") && u.contains("/") && bareHost.contains(".")) {
@@ -568,6 +568,12 @@ object RepositoryManager {
         val canonical = canonicalRepoUrl(canonicalUrl)
         val original = originalUrl.trim()
         if (original.isBlank() || canonicalRepoUrl(original) != canonical) return
+        // (v2.10.1) The canonical spelling itself is not an
+        // "original": remembering it made displayUrlFor return
+        // the jsDelivr identity instead of reverse-deriving the
+        // raw link (export now carries canonical url + a
+        // separate displayUrl original).
+        if (original == canonical) return
         val map = originalUrls()
         val existing = map.optString(canonical, "")
         if (existing.isNotBlank() &&
