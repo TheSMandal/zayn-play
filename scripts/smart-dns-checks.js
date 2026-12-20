@@ -231,9 +231,14 @@ check('pin list unchanged (net89/mlsbd/movielinkbd, imgcdn unpinned)',
 
 // 15. No hang amplification structures left.
 check('probe queue removed', !smart.includes('probeChallenger'));
-check('bounded pool + queue', smart.includes('ArrayBlockingQueue(160)') &&
-  smart.includes('ThreadPoolExecutor(\n        24, 24'));
-check('system permit cap', smart.includes('Semaphore(6)'));
+check('bounded pool + queue (saturation: leg permits, small queue)',
+  smart.includes('ArrayBlockingQueue(32)') &&
+  smart.includes('ThreadPoolExecutor(\n        24, 24') &&
+  smart.includes('legPermits = Semaphore(MAX_LEGS_IN_FLIGHT)') &&
+  !smart.includes('ArrayBlockingQueue(160)'));
+check('system permit cap (isolated pool, pre-enqueue admission)',
+  smart.includes('systemPermits = Semaphore(MAX_SYSTEM_IN_FLIGHT)') &&
+  smart.includes('SynchronousQueue()'));
 check('single-flight map', smart.includes('inFlight.putIfAbsent'));
 check('no clear-all learned state',
   !smart.includes('incumbents.clear()') || smart.indexOf('incumbents.clear()') <
@@ -275,7 +280,7 @@ check('cloud automatic + system-mode fallback kept',
 check('cnc resolver follows dns mode', cnc.includes('PosterLoader.dnsForMode(mode)'));
 
 // 19. No version bump / build side effects from this audit.
-check('version 2.10.3-test1/3003',
+check('version 2.10.3-test2/3003',
   read('app/build.gradle.kts').includes('versionCode = 3003'));
 
 console.log(`smart-dns checks: ${pass} PASS / ${fail} FAIL`);
