@@ -1697,15 +1697,19 @@ class AccountViewModel(
                 // the engine import, untouched here), then push
                 // the merged result with the fresh ETag. Bounded
                 // to MAX_SYNC_CONFLICT_RETRIES pull-merge
-                // retries with growing, jittered delay, so two
-                // devices writing on similar cadences (admin
-                // poll / debounce) desynchronise instead of
-                // colliding on every attempt — and never loops
-                // forever.
-                val backoffMs = minOf(
-                    8_000L, 400L shl minOf(conflictAttempt, 5),
-                )
-                delay(backoffMs + (0L..750L).random())
+                // retries FAST: the pull-merge + export itself
+                // takes time, so the first retries add only a
+                // tiny jitter to desynchronise two devices on
+                // similar cadences; later retries cap at ~1 s.
+                // Manual Sync must finish quickly, never sit in
+                // long backoff sleeps — and never loops forever.
+                val backoffMs = when {
+                    conflictAttempt < 5 -> 0L
+                    conflictAttempt < 8 -> 200L
+                    conflictAttempt < 11 -> 500L
+                    else -> 1_000L
+                }
+                delay(backoffMs + (25L..150L).random())
                 lastSyncEtag = ""
                 lastSyncHash = ""
                 syncKnownAbsent = false
