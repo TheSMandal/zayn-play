@@ -237,7 +237,9 @@ class ZaynEngine(
      * still marked applied and acked with a note: retrying it
      * forever would block every later command behind it.
      */
-    suspend fun pollAdminControl(): Set<String> {
+    suspend fun pollAdminControl(
+        pushSnapshot: suspend () -> Boolean = { true },
+    ): Set<String> {
         val appliedKeys = mutableSetOf<String>()
         if (!controlPollInFlight.compareAndSet(false, true)) return appliedKeys
         try {
@@ -255,21 +257,32 @@ class ZaynEngine(
                 }
             }
             store.reconcileProviderConfigSetting()
-            // A previous ack that never landed is retried first,
-            // even when no new commands are waiting — otherwise
-            // the admin panel shows pending forever while this
-            // device (correctly) never re-applies.
+            // (v2.10.1 ack-after-push) A previous ack that never
+            // landed is retried below, AFTER an immediate
+            // snapshot push — never before it. The old shape
+            // acked first and scheduled a debounced push after,
+            // so the server retired the desired-state overlay
+            // against a snapshot that did not carry the command
+            // yet and the admin view reverted.
             val appliedBefore = store.controlAppliedVersion(email)
-            if (appliedBefore > store.controlAckedVersion(email)) {
-                val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    cloud.controlAck(appliedBefore, "", email)
-                }
-                if (acked) store.setControlVersion(email, appliedBefore, acked = true)
-            }
             val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 cloud.controlCommands(appliedBefore, email)
-            } ?: return appliedKeys
-            if (!reply.optBoolean("ok", false)) return appliedKeys
+            }
+            if (reply == null || !reply.optBoolean("ok", false)) {
+                // No new commands reachable, but a previous
+                // applied version may still owe push + ack.
+                if (appliedBefore > store.controlAckedVersion(email) &&
+                    pushSnapshot()
+                ) {
+                    val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        cloud.controlAck(appliedBefore, "", email)
+                    }
+                    if (acked) {
+                        store.setControlVersion(email, appliedBefore, acked = true)
+                    }
+                }
+                return appliedKeys
+            }
             // Account switched while fetching: these commands are
             // not for whoever is signed in now. Drop them; the
             // next poll fetches with the new account's version.
@@ -306,14 +319,29 @@ class ZaynEngine(
                 applied = version
                 EngineLogger.log("cloud", "control applied v$version ${cmd.str("type", "?")}")
             }
-            if (applied > appliedBefore) {
-                val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    cloud.controlAck(applied, notes.joinToString("; "), email)
+            if (applied > store.controlAckedVersion(email)) {
+                // Push FIRST, ack only on a confirmed snapshot
+                // push. A failed push withholds the ack; the
+                // next poll pushes + acks again (commands are
+                // never re-applied — applied version persisted).
+                val pushed = try {
+                    pushSnapshot()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
                 }
-                if (acked) {
-                    store.setControlVersion(email, applied, acked = true)
+                if (!pushed) {
+                    EngineLogger.log("cloud", "control v$applied applied; snapshot push failed — ack withheld")
                 } else {
-                    EngineLogger.log("cloud", "control ack v$applied failed — will retry next poll")
+                    val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        cloud.controlAck(applied, notes.joinToString("; "), email)
+                    }
+                    if (acked) {
+                        store.setControlVersion(email, applied, acked = true)
+                    } else {
+                        EngineLogger.log("cloud", "control ack v$applied failed — will retry next poll")
+                    }
                 }
             }
             return appliedKeys
@@ -325,6 +353,147 @@ class ZaynEngine(
         } finally {
             controlPollInFlight.set(false)
         }
+    }
+
+
+    /** Command issue time (epoch ms) from the server `at`
+     * (epoch seconds); 0 when absent. Guards (tombstone / hide)
+     * compare against THIS; decision stamps use apply time. */
+    private fun controlCmdAtMs(cmd: JSONObject): Long {
+        val atSec = cmd.optLong("at", 0L)
+        return if (atSec in 1..9_999_999_999L) atSec * 1000L else 0L
+    }
+
+    /** (v2.10.1 scoped canonical) Canonical repo id for any URL
+     * spelling a command can carry (raw / jsDelivr / github web
+     * / bare host): normalize, then hash the canonical identity
+     * — never hash the raw spelling (that minted phantom ids
+     * the provOn keys never match). A bare shortcode has no
+     * canonical URL until resolved: "" (caller must not flip
+     * a phantom scope). */
+    private fun canonicalRidForUrl(url: String): String {
+        val clean = url.trim()
+        if (clean.isBlank()) return ""
+        findRepo(clean)?.let { return repoId(it.url) }
+        val normalized = RepositoryManager.normalizeRepoInputUrl(clean)
+        if (normalized.isBlank()) return ""
+        if (normalized.matches(Regex("^[A-Za-z0-9!_-]{1,64}$"))) return ""
+        return repoId(RepositoryManager.canonicalRepoUrl(normalized))
+    }
+
+    /** (v2.10.1 api expansion) Every provOn name one admin
+     * provider row stands for. A plugin display name expands
+     * to its MainAPI names (snapshot API rows first, then the
+     * remembered providerApiNames — CNC Verse -> 7 inners); a
+     * single API name stays exact. */
+    private fun expansionNamesFor(rid: String, name: String): List<String> {
+        val repo = findRepo(rid)
+        val rows = repo?.let { snapshotRowsFor(it) } ?: emptyList()
+        val exactApi = rows.any {
+            it.str("name", "") == name &&
+                it.str("pluginName", "").isNotBlank() &&
+                it.str("pluginName", "") != name
+        }
+        if (exactApi) return listOf(name)
+        val apiRowNames = rows
+            .filter {
+                it.str("pluginName", "") == name &&
+                    it.str("name", "").isNotBlank() &&
+                    it.str("name", "") != name
+            }
+            .map { it.str("name", "") }
+            .distinct()
+        if (apiRowNames.isNotEmpty()) return apiRowNames
+        val internal = rows.firstOrNull {
+            it.str("pluginName", "") == name ||
+                it.str("internalName", "") == name
+        }?.str("internalName", "")?.takeIf { it.isNotBlank() }
+        if (internal != null) {
+            val remembered = store.providerApiNames(rid, internal)
+            if (remembered.isNotEmpty()) return remembered.distinct()
+        }
+        val byInternal = store.providerApiNames(rid, name)
+        if (byInternal.isNotEmpty()) return byInternal.distinct()
+        return listOf(name)
+    }
+
+    /** (v2.10.1 tombstone skip) Names of [names] that may still
+     * apply: a command issued before the repo/provider was
+     * deleted must not resurrect it when it finally lands
+     * (offline queue replay). A command newer than the
+     * tombstone is an explicit re-enable and applies. */
+    private fun controlNamesAfterTombstones(
+        rid: String,
+        names: List<String>,
+        cmdAtMs: Long,
+    ): List<String> {
+        if (cmdAtMs <= 0L) return names
+        val repoTombAt = findRepo(rid)?.let { repoTombstoneAt(it.url) }
+            ?: store.repoTombstoneRids()[rid] ?: 0L
+        if (repoTombAt > cmdAtMs) return emptyList()
+        val provTombstones = store.providerTombstones()
+        return names.filter { n ->
+            provTombstones.optLong("$rid|$n", 0L) <= cmdAtMs
+        }
+    }
+
+    /** Seed keys for a profile bundle All ON/OFF: existing
+     * bundle keys plus every known provider of every repo
+     * visible in that bundle (snapshot API rows, remembered
+     * API names) — the old shape flipped only keys already in
+     * the bundle, so a never-seeded non-active profile stayed
+     * OFF under All ON. Scoped to [scopeRid] when given. */
+    private fun bundleSeedKeys(
+        bundle: JSONObject,
+        scopeRid: String,
+    ): LinkedHashSet<String> {
+        val keys = linkedSetOf<String>()
+        val provOn = bundle.optJSONObject("provOn")
+        provOn?.keys()?.asSequence()?.filter { it.contains("|") }
+            ?.forEach { keys.add(it) }
+        val provOnAt = bundle.optJSONObject("provOnAt")
+        provOnAt?.keys()?.asSequence()?.filter { it.contains("|") }
+            ?.forEach { keys.add(it) }
+        val hidden = bundle.optJSONObject("settings")
+            ?.optJSONArray("hiddenRepos")
+            ?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.toSet() }
+            ?: emptySet()
+        for (repo in RepositoryManager.getRepositories()) {
+            val rid = repoId(repo.url)
+            if (scopeRid.isNotBlank() && rid != scopeRid) continue
+            if (scopeRid.isBlank() && rid in hidden) continue
+            val rows = snapshotRowsFor(repo)
+            val pluginNames = rows.map { it.str("pluginName", "") }
+                .filter { it.isNotBlank() }.toSet()
+            for (row in rows) {
+                val rowName = row.str("name", "").trim()
+                if (rowName.isBlank()) continue
+                // Collapsed plugin row beside its API rows:
+                // seed the APIs, not the plugin name.
+                if (rowName in pluginNames &&
+                    rows.any {
+                        it.str("pluginName", "") == rowName &&
+                            it.str("name", "") != rowName
+                    }
+                ) continue
+                for (n in expansionNamesFor(rid, rowName)) {
+                    keys.add("$rid|$n")
+                }
+            }
+            val apiNames = store.providerApiNamesMap()
+            for (k in apiNames.keys().asSequence().toList()) {
+                if (!k.startsWith("$rid|")) continue
+                val arr = apiNames.optJSONArray(k) ?: continue
+                for (i in 0 until arr.length()) {
+                    val n = arr.str(i)
+                    if (n.isNotBlank()) keys.add("$rid|$n")
+                }
+            }
+        }
+        if (scopeRid.isNotBlank()) {
+            keys.retainAll { it.startsWith("$scopeRid|") }
+        }
+        return keys
     }
 
     /** Apply ONE admin command. @return a short failure note for
@@ -346,52 +515,41 @@ class ZaynEngine(
                 val handled = when (cmd.str("type", "")) {
                     "set_provider" -> {
                         val name = cmd.str("name", "").trim()
-                        val rid = canonicalRepoId(cmd.str("repo_id", "").trim())
+                        val rawRid = cmd.str("repo_id", "").trim()
+                        val rid = canonicalRepoId(rawRid).let {
+                            if (it.contains("://") || it.contains("/")) {
+                                canonicalRidForUrl(it)
+                            } else it
+                        }
                         if (name.isBlank() || rid.isBlank() || !cmd.has("on")) false
                         else profiles.adminEditProfile(targetProfile) { bundle ->
                             val provOn = bundle.optJSONObject("provOn")
                                 ?: JSONObject().also { bundle.put("provOn", it) }
                             val provOnAt = bundle.optJSONObject("provOnAt")
                                 ?: JSONObject().also { bundle.put("provOnAt", it) }
-                            val atSec = cmd.optLong("at", 0L)
-                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L
-                                else System.currentTimeMillis()
-                            // (F11) Only the targeted repo (plus
-                            // duplicate copies of the SAME repo
-                            // URL) flips — a same-named provider
-                            // in another repo is untouched.
-                            val keys = linkedSetOf("$rid|$name")
-                            val targetUrl = findRepo(rid)?.let {
-                                RepositoryManager.canonicalRepoUrl(it.url)
+                            // (v2.10.1) Apply-time stamp: the
+                            // command-time stamp lost sync merges
+                            // against any manual toggle made while
+                            // the command queued offline. Guards
+                            // still compare command time.
+                            val cmdAtMs = controlCmdAtMs(cmd)
+                            val applyAtMs = System.currentTimeMillis()
+                            val names = controlNamesAfterTombstones(
+                                rid, expansionNamesFor(rid, name), cmdAtMs,
+                            )
+                            for (n in names) {
+                                provOn.put("$rid|$n", cmd.optBoolean("on", false))
+                                provOnAt.put("$rid|$n", applyAtMs)
                             }
-                            if (targetUrl != null) {
-                                val existing = provOn.keys()
-                                while (existing.hasNext()) {
-                                    val k = existing.next()
-                                    if (k.substringAfter("|", "") != name) continue
-                                    val other = findRepo(
-                                        k.substringBefore("|"),
-                                    ) ?: continue
-                                    if (RepositoryManager
-                                            .canonicalRepoUrl(other.url) ==
-                                        targetUrl
-                                    ) keys.add(k)
-                                }
+                            if (names.isNotEmpty() && name !in names) {
+                                provOn.remove("$rid|$name")
+                                provOnAt.remove("$rid|$name")
                             }
-                            for (key in keys) {
-                                provOn.put(key, cmd.optBoolean("on", false))
-                                provOnAt.put(key, atMs)
-                            }
-                            // (v2.9.7) ON unhides the repo in
-                            // this profile only if the command
-                            // is newer than its per-profile
-                            // delete (hiddenReposAt).
-                            if (cmd.optBoolean("on", false)) {
+                            if (cmd.optBoolean("on", false) &&
+                                names.isNotEmpty()
+                            ) {
                                 unhideInBundleIfNewer(
-                                    bundle,
-                                    keys.map { it.substringBefore("|") }
-                                        .toSet(),
-                                    atMs,
+                                    bundle, setOf(rid), cmdAtMs, applyAtMs,
                                 )
                             }
                         }
@@ -403,39 +561,38 @@ class ZaynEngine(
                                 ?: JSONObject().also { bundle.put("provOn", it) }
                             val provOnAt = bundle.optJSONObject("provOnAt")
                                 ?: JSONObject().also { bundle.put("provOnAt", it) }
-                            val atSec = cmd.optLong("at", 0L)
-                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L
-                                else System.currentTimeMillis()
+                            val cmdAtMs = controlCmdAtMs(cmd)
+                            val applyAtMs = System.currentTimeMillis()
                             val on = cmd.optBoolean("on", false)
-                            val keys = mutableListOf<String>()
-                            val existing = provOn.keys()
-                            while (existing.hasNext()) keys.add(existing.next())
-                            // Also stamp decision-time-only keys so a
-                            // provider known only by provOnAt flips too.
-                            val atKeys = provOnAt.keys()
-                            while (atKeys.hasNext()) {
-                                val k = atKeys.next()
-                                if (k !in keys) keys.add(k)
-                            }
                             val scopeUrl = cmd.str("repo_url", "").trim()
                             val scopeRid = if (scopeUrl.isBlank()) ""
-                                else findRepo(scopeUrl)?.let { repoId(it.url) }
-                                    ?: repoId(scopeUrl)
-                            for (key in keys) {
-                                if (!key.contains("|")) continue
-                                if (scopeRid.isNotBlank() &&
-                                    !key.startsWith("$scopeRid|")) continue
-                                provOn.put(key, on)
-                                provOnAt.put(key, atMs)
+                                else canonicalRidForUrl(scopeUrl)
+                            // (v2.10.1) Seed from snapshot +
+                            // remembered API names, not only
+                            // existing bundle keys.
+                            val keys = if (scopeUrl.isNotBlank() &&
+                                scopeRid.isBlank()
+                            ) {
+                                emptySet()
+                            } else {
+                                bundleSeedKeys(bundle, scopeRid)
                             }
-                            // (v2.9.7) Same newer-than-hide
-                            // unhide guard as set_provider.
+                            for (key in keys) {
+                                val kRid = key.substringBefore("|")
+                                val kName = key.substringAfter("|")
+                                if (controlNamesAfterTombstones(
+                                        kRid, listOf(kName), cmdAtMs,
+                                    ).isEmpty()
+                                ) continue
+                                provOn.put(key, on)
+                                provOnAt.put(key, applyAtMs)
+                            }
                             if (on) {
                                 unhideInBundleIfNewer(
                                     bundle,
                                     if (scopeRid.isBlank()) null
                                     else setOf(scopeRid),
-                                    atMs,
+                                    cmdAtMs, applyAtMs,
                                 )
                             }
                         }
@@ -444,8 +601,7 @@ class ZaynEngine(
                         val url = cmd.str("url", "").trim()
                         if (url.isBlank()) false
                         else profiles.adminEditProfile(targetProfile) { bundle ->
-                            val rid = findRepo(url)?.let { repoId(it.url) }
-                                ?: repoId(url)
+                            val rid = canonicalRidForUrl(url)
                             val settings = bundle.optJSONObject("settings")
                                 ?: JSONObject().also { bundle.put("settings", it) }
                             val hidden = settings.optJSONArray("hiddenRepos")
@@ -455,27 +611,25 @@ class ZaynEngine(
                                 if (hidden.optString(i) == rid) already = true
                             }
                             if (!already) hidden.put(rid)
-                            // (v2.9.7) Stamp the hide with the
-                            // command time: hiddenRepos merges
-                            // by hiddenReposAt, and this bundle
-                            // write carried no stamp, so a sync
-                            // merge with any older stamped list
-                            // brought the deleted repo back in
-                            // this profile (and in the admin
-                            // per-profile view).
-                            val atSec = cmd.optLong("at", 0L)
-                            settings.put(
-                                "hiddenReposAt",
-                                if (atSec in 1..9_999_999_999L) atSec * 1000L
-                                else System.currentTimeMillis(),
-                            )
+                            // (v2.10.1) Apply-time stamps:
+                            // hiddenRepos merges by hiddenReposAt
+                            // and provOn by provOnAt; command-time
+                            // stamps lost against manual changes
+                            // made while the command queued.
+                            val applyAtMs = System.currentTimeMillis()
+                            settings.put("hiddenReposAt", applyAtMs)
                             val provOn = bundle.optJSONObject("provOn")
+                            val provOnAt = bundle.optJSONObject("provOnAt")
+                                ?: JSONObject().also { bundle.put("provOnAt", it) }
                             if (provOn != null) {
                                 val keys = mutableListOf<String>()
                                 val itKeys = provOn.keys()
                                 while (itKeys.hasNext()) keys.add(itKeys.next())
                                 for (k in keys) {
-                                    if (k.startsWith("$rid|")) provOn.put(k, false)
+                                    if (k.startsWith("$rid|")) {
+                                        provOn.put(k, false)
+                                        provOnAt.put(k, applyAtMs)
+                                    }
                                 }
                             }
                             val order = settings.optJSONArray("providerOrder")
@@ -539,8 +693,7 @@ class ZaynEngine(
                         "set_all_providers" -> if (!cmd.optBoolean("on", false)) {
                             val scopeUrl = cmd.str("repo_url", "").trim()
                             if (scopeUrl.isNotBlank()) {
-                                val rid = findRepo(scopeUrl)?.let { repoId(it.url) }
-                                    ?: repoId(scopeUrl)
+                                val rid = canonicalRidForUrl(scopeUrl)
                                 store.forgetAdminRepo(email, rid)
                             } else {
                                 store.clearAdminProviderConfig(email)
@@ -548,8 +701,7 @@ class ZaynEngine(
                         } else if (cmd.optBoolean("on", false)) {
                             val scopeUrl = cmd.str("repo_url", "").trim()
                             if (scopeUrl.isNotBlank()) {
-                                val rid = findRepo(scopeUrl)?.let { repoId(it.url) }
-                                    ?: repoId(scopeUrl)
+                                val rid = canonicalRidForUrl(scopeUrl)
                                 store.recordAdminRepo(email, rid)
                             } else {
                                 for (repo in RepositoryManager.getRepositories()) {
@@ -622,6 +774,7 @@ class ZaynEngine(
                                             // delete of the repo.
                                             unhideInBundleIfNewer(
                                                 bundle, setOf(rid), cmdAtMs,
+                                                System.currentTimeMillis(),
                                             )
                                         }
                                         if (!existedBefore) {
@@ -649,11 +802,12 @@ class ZaynEngine(
                         "set_provider:invalid"
                     } else {
                         val on = cmd.optBoolean("on", false)
-                        // repo_id may be any id form the app emits
-                        // (hash / catalogue / URL) or blank, in
-                        // which case resolve by provider name.
                         val rawRepoId = cmd.str("repo_id", "").trim()
-                        val rid = canonicalRepoId(rawRepoId).ifBlank {
+                        val rid = canonicalRepoId(rawRepoId).let {
+                            if (it.contains("://") || it.contains("/")) {
+                                canonicalRidForUrl(it)
+                            } else it
+                        }.ifBlank {
                             repoIdForProviderName(name)
                                 ?: store.providerDecisionMap().keys().asSequence()
                                     .firstOrNull { it.substringAfter("|", "") == name }
@@ -663,62 +817,37 @@ class ZaynEngine(
                         if (rid.isBlank()) {
                             "set_provider:repo_not_found"
                         } else {
-                            // Server `at` is epoch SECONDS; the
-                            // decision row carries epoch ms. The
-                            // command's own time (not apply time)
-                            // is the decision time, so a newer
-                            // manual toggle on another device
-                            // still wins the sync merge.
-                            val atSec = cmd.optLong("at", 0L)
-                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L else atSec
-                            // (v2.7.7 duplicate-repo fix) The same
-                            // provider can exist under several
-                            // repos (duplicate repo-<hash> rows).
-                            // One admin command must flip EVERY
-                            // copy, otherwise the other copy stays
-                            // ON and the provider never turns off
-                            // (owner-tested: command arrived, no
-                            // effect).
-                            // (F11) Duplicate copies of the SAME
-                            // repo URL flip together; a same-named
-                            // provider in a DIFFERENT repo does not.
-                            val allRids = linkedSetOf(rid)
-                            val targetUrl = findRepo(rid)?.let {
-                                RepositoryManager.canonicalRepoUrl(it.url)
-                            }
-                            if (targetUrl != null) {
-                                for (k in store.providerDecisionMap().keys()) {
-                                    if (k.substringAfter("|", "") != name) continue
-                                    val otherRid = k.substringBefore("|")
-                                    val other = findRepo(otherRid) ?: continue
-                                    if (RepositoryManager
-                                            .canonicalRepoUrl(other.url) ==
-                                        targetUrl
-                                    ) allRids.add(otherRid)
-                                }
-                            }
-                            for (r in allRids) {
-                                store.setProviderOnAt(r, name, on, atMs)
-                                // (v2.7.5 admin lock) Admin-added
-                                // set: ON records it, OFF removes.
-                                store.recordAdminProvider(email, r, name, on)
-                                if (on) {
-                                    store.setProviderAutoOff(r, name, false)
-                                    if (findRepo(r) != null) {
-                                        unhideRepoIfNewer(r, atMs)
+                            // (v2.10.1) Apply-time decision stamp
+                            // (command time only guards tombstone
+                            // / hide): a command-time stamp lost
+                            // the sync merge against manual
+                            // toggles made while it queued.
+                            val cmdAtMs = controlCmdAtMs(cmd)
+                            val applyAtMs = System.currentTimeMillis()
+                            val names = controlNamesAfterTombstones(
+                                rid, expansionNamesFor(rid, name), cmdAtMs,
+                            )
+                            if (names.isEmpty()) {
+                                "set_provider:deleted_after_command"
+                            } else {
+                                for (n in names) {
+                                    store.setProviderOnAt(rid, n, on, applyAtMs)
+                                    store.recordAdminProvider(email, rid, n, on)
+                                    if (on) {
+                                        store.setProviderAutoOff(rid, n, false)
                                     }
                                 }
+                                if (name !in names) {
+                                    store.deleteProviderRow(rid, name)
+                                }
+                                if (on && findRepo(rid) != null) {
+                                    unhideRepoIfNewer(rid, cmdAtMs, applyAtMs)
+                                }
+                                restoreProviderPlugins(
+                                    names.map { "$rid|$it" },
+                                )
+                                null
                             }
-                            // Same load/unload job a manual toggle
-                            // or a cloud restore starts, without
-                            // rewriting the decision row above.
-                            // If the repo was only just added by
-                            // the previous command its manifest
-                            // may still be filling — the ON row
-                            // stands regardless and the provider
-                            // loads on next use / restore.
-                            restoreProviderPlugins(allRids.map { "$it|$name" })
-                            null
                         }
                     }
                 }
@@ -734,8 +863,7 @@ class ZaynEngine(
                         // can differ from the canonical id the
                         // admin config is keyed by — the config
                         // then survived and re-showed the repo.
-                        val ridBefore = findRepo(url)?.let { repoId(it.url) }
-                            ?: repoId(url)
+                        val ridBefore = canonicalRidForUrl(url)
                         val result = withTimeoutOrNull(60_000) { repoRemove(url) }
                         when {
                             result == null -> "delete_repo:timeout"
@@ -762,64 +890,87 @@ class ZaynEngine(
                         "set_all_providers:invalid"
                     } else {
                         val on = cmd.optBoolean("on", false)
-                        val atSec = cmd.optLong("at", 0L)
-                        val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L else atSec
-                        // Every known provider: existing decision rows
-                        // PLUS every provider in each visible repo's
-                        // last-good snapshot (never-decided providers
-                        // have no row yet). Duplicate repo copies are
-                        // distinct keys and all flip in this one
-                        // command; the admin list dedupes by name.
-                        val keys = linkedSetOf<String>()
-                        for (k in store.providerDecisionMap().keys()) {
-                            if (k.contains("|")) keys.add(k)
-                        }
-                        val hiddenRepos = store.hiddenRepoIds()
-                        for (repo in RepositoryManager.getRepositories()) {
-                            val rid = repoId(repo.url)
-                            if (rid in hiddenRepos) continue
-                            for (row in snapshotRowsFor(repo)) {
-                                val name = row.str("name", "").trim()
-                                if (name.isNotBlank()) keys.add("$rid|$name")
-                            }
-                        }
+                        val cmdAtMs = controlCmdAtMs(cmd)
+                        val applyAtMs = System.currentTimeMillis()
                         val scopeUrl = cmd.str("repo_url", "").trim()
+                        // (v2.10.1 scoped canonical) Hash the
+                        // canonical identity, never the raw
+                        // command spelling.
                         val scopeRid = if (scopeUrl.isBlank()) ""
-                            else findRepo(scopeUrl)?.let { repoId(it.url) }
-                                ?: repoId(scopeUrl)
-                        val scopedKeys = if (scopeRid.isBlank()) keys
-                            else keys.filter { it.startsWith("$scopeRid|") }
-                        for (key in scopedKeys) {
-                            val rid = key.substringBefore("|")
-                            val name = key.substringAfter("|")
-                            if (rid.isBlank() || name.isBlank()) continue
-                            store.setProviderOnAt(rid, name, on, atMs)
-                            store.recordAdminProvider(email, rid, name, on)
-                            if (on) {
-                                store.setProviderAutoOff(rid, name, false)
-                                if (findRepo(rid) != null) {
-                                    unhideRepoIfNewer(rid, atMs)
-                                }
-                            }
-                        }
-                        if (on) {
-                            if (scopeRid.isNotBlank()) {
-                                store.recordAdminRepo(email, scopeRid)
-                            } else {
-                                for (repo in RepositoryManager.getRepositories()) {
-                                    store.recordAdminRepo(email, repoId(repo.url))
-                                }
-                            }
-                        } else if (scopeRid.isNotBlank()) {
-                            // (F11) Scoped OFF forgets the repo
-                            // record too, else locked visibility
-                            // still allowed all its providers.
-                            store.forgetAdminRepo(email, scopeRid)
+                            else canonicalRidForUrl(scopeUrl)
+                        if (scopeUrl.isNotBlank() && scopeRid.isBlank()) {
+                            "set_all_providers:repo_not_found"
                         } else {
-                            store.clearAdminProviderConfig(email)
+                            val keys = linkedSetOf<String>()
+                            for (k in store.providerDecisionMap().keys()) {
+                                if (k.contains("|")) keys.add(k)
+                            }
+                            val hiddenRepos = store.hiddenRepoIds()
+                            for (repo in RepositoryManager.getRepositories()) {
+                                val rid = repoId(repo.url)
+                                if (scopeRid.isBlank() && rid in hiddenRepos) {
+                                    continue
+                                }
+                                if (scopeRid.isNotBlank() && rid != scopeRid) {
+                                    continue
+                                }
+                                for (row in snapshotRowsFor(repo)) {
+                                    val rowName = row.str("name", "").trim()
+                                    if (rowName.isBlank()) continue
+                                    for (n in expansionNamesFor(rid, rowName)) {
+                                        keys.add("$rid|$n")
+                                    }
+                                }
+                                val apiNames = store.providerApiNamesMap()
+                                for (k in apiNames.keys().asSequence().toList()) {
+                                    if (!k.startsWith("$rid|")) continue
+                                    val arr = apiNames.optJSONArray(k)
+                                        ?: continue
+                                    for (i in 0 until arr.length()) {
+                                        val n = arr.str(i)
+                                        if (n.isNotBlank()) keys.add("$rid|$n")
+                                    }
+                                }
+                            }
+                            val scopedKeys = if (scopeRid.isBlank()) keys
+                                else keys.filter {
+                                    it.startsWith("$scopeRid|")
+                                }
+                            val appliedKeys = mutableListOf<String>()
+                            for (key in scopedKeys) {
+                                val rid = key.substringBefore("|")
+                                val name = key.substringAfter("|")
+                                if (rid.isBlank() || name.isBlank()) continue
+                                if (controlNamesAfterTombstones(
+                                        rid, listOf(name), cmdAtMs,
+                                    ).isEmpty()
+                                ) continue
+                                store.setProviderOnAt(rid, name, on, applyAtMs)
+                                store.recordAdminProvider(email, rid, name, on)
+                                if (on) {
+                                    store.setProviderAutoOff(rid, name, false)
+                                    if (findRepo(rid) != null) {
+                                        unhideRepoIfNewer(rid, cmdAtMs, applyAtMs)
+                                    }
+                                }
+                                appliedKeys.add(key)
+                            }
+                            if (on) {
+                                if (scopeRid.isNotBlank()) {
+                                    store.recordAdminRepo(email, scopeRid)
+                                } else {
+                                    for (repo in RepositoryManager.getRepositories()) {
+                                        store.recordAdminRepo(email, repoId(repo.url))
+                                    }
+                                }
+                            } else if (scopeRid.isNotBlank()) {
+                                store.forgetAdminRepo(email, scopeRid)
+                            } else {
+                                store.clearAdminProviderConfig(email)
+                            }
+                            restoreProviderPlugins(appliedKeys)
+                            null
                         }
-                        restoreProviderPlugins(scopedKeys.toList())
-                        null
                     }
                 }
                 "set_setting" -> {
@@ -848,11 +999,9 @@ class ZaynEngine(
                                 // key, so the user can never unlock
                                 // themselves. Admin false restores.
                                 val locked = cmd.optBoolean("value", false)
-                                val atSec = cmd.optLong("at", 0L)
                                 store.setProvidersLockedFor(
                                     email, locked,
-                                    if (atSec in 1..9_999_999_999L) atSec * 1000L
-                                    else System.currentTimeMillis(),
+                                    System.currentTimeMillis(),
                                 )
                                 val err = store.setSetting(key, locked)
                                 if (err == null) null else "set_setting:$err"
@@ -3895,6 +4044,12 @@ class ZaynEngine(
         val hidden = store.getSettingStringList("hiddenRepos", emptyList())
         if (canonicalId in hidden) {
             store.setSetting("hiddenRepos", JSONArray(hidden - canonicalId))
+            // Stamp the unhide so the hiddenRepos merge clock
+            // stays honest (a stale stamp lost the merge and
+            // the repo hid itself again after sync).
+            store.setSetting(
+                "hiddenReposAt", System.currentTimeMillis(),
+            )
         }
     }
 
@@ -3903,8 +4058,13 @@ class ZaynEngine(
      * profile delete). A replayed older ON command must not bring
      * a deleted repo back. atMs <= 0 = no command time carried:
      * the command just arrived, treat it as now. */
-    private fun unhideRepoIfNewer(canonicalId: String, atMs: Long) {
-        val effectiveAt = if (atMs > 0L) atMs else System.currentTimeMillis()
+    private fun unhideRepoIfNewer(
+        canonicalId: String,
+        guardAtMs: Long,
+        stampAtMs: Long = guardAtMs,
+    ) {
+        val effectiveAt = if (guardAtMs > 0L) guardAtMs
+            else System.currentTimeMillis()
         val hiddenAt = store.getSettingLong("hiddenReposAt", 0L)
         if (effectiveAt > hiddenAt) unhideRepo(canonicalId)
     }
@@ -3917,13 +4077,15 @@ class ZaynEngine(
     private fun unhideInBundleIfNewer(
         bundle: JSONObject,
         canonicalIds: Collection<String>?,
-        atMs: Long,
+        guardAtMs: Long,
+        stampAtMs: Long = guardAtMs,
     ) {
         val settings = bundle.optJSONObject("settings") ?: return
         val hidden = settings.optJSONArray("hiddenRepos") ?: return
         val hiddenAt = (settings.opt("hiddenReposAt") as? Number)
             ?.toLong() ?: 0L
-        val effectiveAt = if (atMs > 0L) atMs else System.currentTimeMillis()
+        val effectiveAt = if (guardAtMs > 0L) guardAtMs
+            else System.currentTimeMillis()
         if (effectiveAt <= hiddenAt) return
         val kept = JSONArray()
         var changed = false
@@ -3937,7 +4099,10 @@ class ZaynEngine(
         }
         if (changed) {
             settings.put("hiddenRepos", kept)
-            settings.put("hiddenReposAt", effectiveAt)
+            settings.put(
+                "hiddenReposAt",
+                if (stampAtMs > 0L) stampAtMs else effectiveAt,
+            )
         }
     }
 
@@ -14324,6 +14489,14 @@ class ZaynEngine(
                 if (incomingAddedAt > 0L) {
                     stampRepoAddedAt(url, incomingAddedAt)
                 }
+                // (v2.10.1) Identity url is canonical; the
+                // original link rides as displayUrl (legacy
+                // snapshots carried it as url itself). Remember
+                // it for display/edit only — never identity.
+                RepositoryManager.rememberOriginalUrl(
+                    RepositoryManager.canonicalRepoUrl(url),
+                    r.str("displayUrl", "").ifBlank { url },
+                )
                 if (RepositoryManager.getRepositories().any {
                         RepositoryManager.canonicalRepoUrl(it.url) ==
                             RepositoryManager.canonicalRepoUrl(url)
