@@ -252,7 +252,11 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         val name = store.getSettingString("profileName", active.str("name", "Zayn"))
             .ifBlank { active.str("name", "Zayn") }
         val photo = store.getSettingString("profilePhoto", "")
-        val changed = bundle.toString() != (active.optJSONObject("bundle")?.toString() ?: "") ||
+        // Canonical compare: key-order churn must not bump
+        // updatedAt on every export/pull (it made unchanged
+        // snapshots look changed and fed the push-back loop).
+        val changed = store.canonicalJson(bundle) !=
+            store.canonicalJson(active.optJSONObject("bundle")) ||
             name != active.str("name", "") || photo != active.str("photo", "")
         active.put("bundle", bundle)
         active.put("name", name)
@@ -1312,17 +1316,30 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         }
         // Apply tombstones to local copies (never the active one —
         // deleting the profile in use from another device waits
-        // until it is no longer active here).
+        // until it is no longer active here). Order is stable:
+        // existing local order first, then incoming-only profiles
+        // in incoming order — HashMap iteration used to reshuffle
+        // profiles (and the snapshot hash) on every pull.
         val kept = JSONArray()
-        for ((id, p) in localById) {
+        val keptIds = HashSet<String>()
+        fun keepProfile(id: String) {
+            if (!keptIds.add(id)) return
+            val p = localById[id] ?: return
             val deletedAt = tombById[id] ?: 0L
-            if (deletedAt > p.optLong("updatedAt", 0L) && id != activeId) continue
+            if (deletedAt > p.optLong("updatedAt", 0L) && id != activeId) return
             kept.put(p)
+        }
+        for (i in 0 until localArr.length()) {
+            localArr.optJSONObject(i)?.str("id", "")?.let { keepProfile(it) }
+        }
+        for (i in 0 until incomingProfiles.length()) {
+            incomingProfiles.optJSONObject(i)?.str("id", "")
+                ?.let { keepProfile(it) }
         }
         if (kept.length() == 0) return emptyList()
         doc.put("profiles", kept)
         val tombArr = JSONArray()
-        for ((id, at) in tombById) {
+        for ((id, at) in tombById.entries.sortedBy { it.key }) {
             tombArr.put(JSONObject().put("id", id).put("deletedAt", at))
         }
         doc.put("tombstones", tombArr)
