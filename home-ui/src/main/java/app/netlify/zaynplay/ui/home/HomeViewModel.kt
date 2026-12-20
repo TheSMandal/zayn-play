@@ -375,6 +375,21 @@ class HomeViewModel(
     private var bywLibraryJob: Job? = null
     private var userSelectedProvider = false
     private var savedProviderKey: String? = null
+    /** Removed-from-manifest provider keys the engine reports
+     * (providersLocal / repoProviders tombstonedKeys). A
+     * remembered selected provider in this set is gone for
+     * good — clear it instead of restoring it forever (the
+     * v2.1.74 remember-while-absent rule is for a provider
+     * still loading / temporarily OFF, not a removed one). */
+    @Volatile private var tombstonedProviderKeys: Set<String> = emptySet()
+    /** Keys whose provider_not_found already triggered one
+     * tab-list refresh. A second provider_not_found for the
+     * same key must not refresh again — that was the retry
+     * loop: feed fails, tabs reload with the same stale tab,
+     * feed fails again. Cleared on feed success, on the key
+     * leaving the tab list, and on an explicit user retry. */
+    private val providerNotFoundRefreshedFor =
+        Collections.synchronizedSet(mutableSetOf<String>())
     /** L11: perfFirstPaint fires once, on the first non-empty paint. */
     private var firstPaintLogged = false
     /** L6: update check fires once per ViewModel lifetime. */
@@ -1296,6 +1311,19 @@ class HomeViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val data = callData("providersLocal", JSONObject().put("nsfw", nsfwOn()))
+                val rememberedBefore = savedProviderKey
+                noteTombstonedKeys(data)
+                // Engine healed savedProvider (removed selected
+                // -> first remaining ON): adopt it when our
+                // remembered key was the removed one.
+                val engineSaved = data.str("savedProvider", "")
+                if (rememberedBefore != null &&
+                    rememberedBefore in tombstonedProviderKeys
+                ) {
+                    savedProviderKey = engineSaved.takeIf {
+                        it.isNotBlank() && it !in tombstonedProviderKeys
+                    }
+                }
                 val providers = parseLocalProviders(data)
                 // (v2.1.28 Fix 1) Local ON state is live Room state,
                 // fresher than any in-flight manifest fetch: apply it
@@ -1311,6 +1339,19 @@ class HomeViewModel(
             } catch (e: Exception) {
                 // No local list: the network load is the fallback.
             }
+        }
+    }
+
+    /** Record engine-reported tombstoned keys and clear a
+     * remembered selected provider that is among them. */
+    private fun noteTombstonedKeys(data: JSONObject) {
+        val arr = data.optJSONArray("tombstonedKeys") ?: return
+        val keys = (0 until arr.length()).map { arr.str(it) }
+            .filter { it.isNotBlank() }.toSet()
+        if (keys.isEmpty()) return
+        tombstonedProviderKeys = tombstonedProviderKeys + keys
+        if (savedProviderKey in tombstonedProviderKeys) {
+            savedProviderKey = null
         }
     }
 
@@ -1371,6 +1412,28 @@ class HomeViewModel(
                     // the whole list, so one repo timing out made its
                     // ON providers vanish from Home ("does not come
                     // to my home page" / "turns off by itself").
+                    // Remembered selected provider removed from
+                    // a manifest that just answered (or
+                    // tombstoned): clear the memory so the
+                    // fallback tab stands, instead of restoring
+                    // the gone provider on every later load.
+                    // Rename-equivalent presence keeps it (the
+                    // applyProviders rename follow handles it).
+                    savedProviderKey?.let { saved ->
+                        val savedRepo = saved.substringBefore("|", "")
+                        val savedName = saved.substringAfter("|", "")
+                        val absent = saved in tombstonedProviderKeys ||
+                            (savedRepo in fetched.succeededRepoIds &&
+                                saved !in fetched.presentKeys &&
+                                fetched.presentKeys.none { present ->
+                                    present.substringBefore("|", "") == savedRepo &&
+                                        providerNameEquivalent(
+                                            present.substringAfter("|", ""),
+                                            savedName,
+                                        )
+                                })
+                        if (absent) savedProviderKey = null
+                    }
                     val kept = _uiState.value.providers.filter {
                         it.repoId in fetched.allRepoIds && it.repoId !in fetched.succeededRepoIds
                     }
@@ -1405,6 +1468,11 @@ class HomeViewModel(
         val providers: List<HomeProvider>,
         val succeededRepoIds: Set<String>,
         val allRepoIds: Set<String>,
+        /** Every provider key (name + pluginName forms) the
+         * succeeded manifests still list, ON or OFF. A
+         * remembered selected key from a succeeded repo that
+         * is absent here was removed from the manifest. */
+        val presentKeys: Set<String> = emptySet(),
     )
 
     private suspend fun fetchProviders(): FetchedProviders {
@@ -1418,6 +1486,7 @@ class HomeViewModel(
         // legitimate empty list; only when EVERY repo failed is the
         // whole load a failure (see the throw below).
         val succeeded = Collections.synchronizedSet(mutableSetOf<String>())
+        val presentKeys = Collections.synchronizedSet(mutableSetOf<String>())
         coroutineScope {
             val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out // (v2.1.38 perf) sections paint sooner
             val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
@@ -1429,7 +1498,15 @@ class HomeViewModel(
                         try {
                             val data = callData("repoProviders", JSONObject().put("repoId", repoId))
                             succeeded.add(repoId)
+                            noteTombstonedKeys(data)
                             val rows = data.optJSONArray("providers") ?: return@withPermit emptyList<HomeProvider>()
+                            for (j in 0 until rows.length()) {
+                                val r = rows.optJSONObject(j) ?: continue
+                                r.str("name", "").takeIf { it.isNotBlank() }
+                                    ?.let { presentKeys += "$repoId|$it" }
+                                r.str("pluginName", "").takeIf { it.isNotBlank() }
+                                    ?.let { presentKeys += "$repoId|$it" }
+                            }
                             val list = mutableListOf<HomeProvider>()
                             for (j in 0 until rows.length()) {
                                 val r = rows.optJSONObject(j) ?: continue
@@ -1501,7 +1578,9 @@ class HomeViewModel(
         val allRepoIds = (0 until repos.length()).mapNotNull {
             repos.optJSONObject(it)?.str("id", "")?.takeIf { id -> id.isNotBlank() }
         }.toSet()
-        return FetchedProviders(sorted, succeeded.toSet(), allRepoIds)
+        return FetchedProviders(
+            sorted, succeeded.toSet(), allRepoIds, presentKeys.toSet(),
+        )
     }
 
     /** Name equivalence for a renamed tab (plugin name -> API name,
@@ -1581,6 +1660,17 @@ class HomeViewModel(
             emptyConfirmPending = false
         }
         providerAppliedSeq.set(seq)
+        // A tombstoned remembered provider is removed, not
+        // temporarily absent: forget it before selection so
+        // the first remaining tab stands.
+        if (savedProviderKey in tombstonedProviderKeys) {
+            savedProviderKey = null
+        }
+        // provider_not_found refresh budget: keys that left
+        // the tab list earn a fresh one-refresh budget if the
+        // provider ever returns; keys still tabbed keep theirs.
+        val tabKeys = providers.map { it.key }.toSet()
+        providerNotFoundRefreshedFor.retainAll(tabKeys)
         // (v2.1.28 Fix 1) A selected tab that renamed itself (plugin
         // name expanded to API names after load) must follow the
         // rename, not fall back to the first provider — that jump
@@ -1694,6 +1784,12 @@ class HomeViewModel(
      * saved key after process death) — a user's explicit Compose choice wins otherwise. */
     fun applySavedProvider(key: String?, allowOverride: Boolean = false) {
         if (key.isNullOrBlank()) return
+        // A tombstoned saved key must never be remembered again
+        // (stale MainActivity memory / process-death bundle).
+        if (key in tombstonedProviderKeys) {
+            if (savedProviderKey == key) savedProviderKey = null
+            return
+        }
         val state = _uiState.value
         // (v2.1.74) A stale saved read must not fight an explicit
         // user choice: without allowOverride (restore only), a
@@ -1713,6 +1809,9 @@ class HomeViewModel(
 
     fun selectProvider(key: String, userInitiated: Boolean = true, force: Boolean = false) {
         if (userInitiated) {
+            // Explicit tap: this tab earns one fresh
+            // provider_not_found refresh again.
+            providerNotFoundRefreshedFor.remove(key)
             userSelectedProvider = true
             // (v2.1.74) In-memory first: the saved key is updated
             // synchronously here, before the async disk write the
@@ -1861,6 +1960,7 @@ class HomeViewModel(
 
     fun retryFeed() {
         val key = _uiState.value.selectedKey ?: return
+        providerNotFoundRefreshedFor.remove(key)
         // (v2.4.7 buffering audit) Try Again while a load is
         // already running joins it; forcing a second fan-out
         // was one of the duplicate-fetch paths in the log.
@@ -1872,10 +1972,19 @@ class HomeViewModel(
         feedJob?.cancel()
         feedJob = viewModelScope.launch(Dispatchers.IO) {
             val provider = _uiState.value.providers.firstOrNull { it.key == key } ?: run {
-                // (v2.1.27 Fix 1) The old silent return left a tap on a
-                // vanished key looking like a no-op (loading cleared,
-                // no error, old feed still on screen). Say so, honestly.
-                _uiState.update { it.copy(feedLoading = false, refreshing = false, feedError = feedErrorText("provider_not_found", null)) }
+                // Vanished key (removed provider): clear the
+                // remembered selection and fall back to the
+                // first remaining tab instead of erroring on a
+                // provider that no longer exists — retrying it
+                // was the provider_not_found loop. No remaining
+                // tab = honest error (v2.1.27 Fix 1).
+                if (savedProviderKey == key) savedProviderKey = null
+                val fallback = _uiState.value.providers.firstOrNull()
+                if (fallback != null && _uiState.value.selectedKey == key) {
+                    selectProvider(fallback.key, userInitiated = false, force = true)
+                } else {
+                    _uiState.update { it.copy(feedLoading = false, refreshing = false, feedError = feedErrorText("provider_not_found", null)) }
+                }
                 return@launch
             }
             // (v2.4.7 buffering audit) A background stale-refresh
@@ -1924,6 +2033,7 @@ class HomeViewModel(
                 // then paints instantly. Painting itself stays
                 // guarded to the selected provider below.
                 cacheFeed(key, sections, System.currentTimeMillis())
+                providerNotFoundRefreshedFor.remove(key)
                 if (_uiState.value.selectedKey != key) return@launch
                 deriveFromSections(sections, key)
                 loadLibraryMembership()
@@ -1977,9 +2087,31 @@ class HomeViewModel(
                 // rows inside the engine on this failure; refresh the
                 // tab list (local first) so the real tabs appear
                 // instead of the same tab failing on every tap.
+                // ONCE per key: a second provider_not_found after
+                // that refresh means the provider is gone (or its
+                // plugin cannot load) — refreshing again re-tabs
+                // the same stale key and loops feed -> refresh ->
+                // feed. Clear the remembered selection and fall
+                // back to the first remaining tab; the tab itself
+                // stays listed (ON state is the user's), and an
+                // explicit tap/Try Again earns a fresh refresh.
                 if (code == "provider_not_found") {
-                    loadProvidersLocal()
-                    loadProviders(force = true)
+                    if (providerNotFoundRefreshedFor.add(key)) {
+                        loadProvidersLocal()
+                        loadProviders(force = true)
+                    } else if (_uiState.value.selectedKey == key) {
+                        if (savedProviderKey == key) {
+                            savedProviderKey = null
+                        }
+                        val fallback = _uiState.value.providers
+                            .firstOrNull { it.key != key }
+                        if (fallback != null) {
+                            selectProvider(
+                                fallback.key,
+                                userInitiated = false, force = true,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -3488,6 +3620,7 @@ class HomeViewModel(
         titleEnricher.clearPending()
         emptyConfirmPending = false
         savedProviderKey = null
+        providerNotFoundRefreshedFor.clear()
         userSelectedProvider = false
         diskFeedJob?.cancel()
         providerPrefetchJob?.cancel()
