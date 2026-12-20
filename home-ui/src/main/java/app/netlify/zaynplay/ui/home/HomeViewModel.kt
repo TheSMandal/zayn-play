@@ -129,6 +129,12 @@ data class HomeSection(
     val page: Int = 1,
     val hasNext: Boolean = true,
     val loadingMore: Boolean = false,
+    /** Which list this is among the lists sharing the same raw
+     * [index] + [name] in one provider reply (a section response
+     * can carry several same-named lists). Name alone opened the
+     * FIRST same-named section from See All / rail paging,
+     * whichever rail was actually tapped. */
+    val occurrence: Int = 0,
 )
 
 data class CwEntry(
@@ -207,6 +213,39 @@ data class HomeFilter(
     }
 }
 
+/**
+ * Exact See All identity, captured from the rail the user tapped.
+ *
+ * The old shape carried only a kind string ("section|<name>"), so
+ * Browse had to re-derive everything: it took whatever provider was
+ * selected by then, re-fetched the WHOLE feed, looked the section up
+ * by exact name (first match — wrong rail when names repeat), and
+ * started paging from a guessed page 1 with no hasNext. A slow or
+ * partial whole-feed answer left See All hanging, empty, or showing
+ * another provider's section. This payload carries the tapped
+ * provider (`repoId|name`), the raw section index/name/occurrence,
+ * the page the rail had reached, its real hasNext, and the tapped
+ * items themselves so Browse paints instantly and then fetches only
+ * that section's next page.
+ */
+@Immutable
+data class SeeAllRequest(
+    /** "section" | "trending" | "series" | "movies" | "cw". */
+    val kind: String,
+    /** Exact provider key `repoId|name` of the painted feed. */
+    val providerKey: String,
+    val sectionIndex: Int = -1,
+    val sectionName: String = "",
+    val occurrence: Int = 0,
+    /** Last page already represented in [items] (>= 1). */
+    val page: Int = 1,
+    /** Real per-section hasNext; null = provider has not said yet. */
+    val hasNext: Boolean? = null,
+    /** Tapped rail items, painted instantly by Browse. */
+    val items: List<HomeItem> = emptyList(),
+    val title: String = "",
+)
+
 /** Navigation out of Compose Home into the other native screens. */
 sealed class HomeNav {
     data class Details(val item: HomeItem) : HomeNav()
@@ -214,8 +253,7 @@ sealed class HomeNav {
     data class PlayCw(val entry: CwEntry) : HomeNav()
     // (v2.1.33) No CwMenu nav: Home long-press opens the popup ON
     // Home (HomeUiState.lpItem) — it must never navigate away.
-    /** kind: "trending" | "series" | "movies" | "cw" | "section|<sectionName>" (v2.1.29: by NAME). */
-    data class SeeAll(val kind: String) : HomeNav()
+    data class SeeAll(val request: SeeAllRequest) : HomeNav()
     /** (v2.1.35) Home Filter results for the SELECTED provider only. */
     data class Filter(val filter: HomeFilter, val providerKey: String) : HomeNav()
     data class Go(val route: String) : HomeNav() // "psearch" | "settings" | "search" | "library" | "downloads" | "home" | "providers" | "updater" | "profile" (v2.1.29)
@@ -409,17 +447,22 @@ class HomeViewModel(
      * provider toggle). */
     var onProviderReordered: (() -> Unit)? = null
 
-    /** In-memory feed cache: provider key → parsed sections + fetch time.
-     * (v2.1.24 B7/R-21) ConcurrentHashMap: feed/enrich jobs on Dispatchers.IO
-     * read and write this from several threads. Capped at 32 entries (one
-     * per provider key + headroom); the oldest entry is evicted on insert. */
+    /** In-memory feed cache: the ONE shared cache (SharedFeedCache),
+     * also read/written by Browse, so a feed fetched here paints
+     * Search/List instantly instead of being fetched again whole,
+     * and the retained set is bounded once (providers + items),
+     * not once per ViewModel. */
     private data class CachedFeed(
         val sections: List<HomeSection>,
         val at: Long,
         val complete: Boolean = true,
         val gen: Long = 0L,
     )
-    private val feedMem = ConcurrentHashMap<String, CachedFeed>()
+
+    private fun cachedFeed(key: String): CachedFeed? =
+        SharedFeedCache.get(store.feedCacheProfileKey(), key)?.let {
+            CachedFeed(it.sections, it.at, it.complete, it.gen)
+        }
 
     // (v2.10.2 stale-load audit) Selection epoch: bumped BEFORE
     // any job cancellation on every provider switch / refresh /
@@ -433,7 +476,6 @@ class HomeViewModel(
     // against the switch's own state update.
     private val selectionEpoch = AtomicLong(0)
     private val selectionLock = Any()
-    private val feedCacheLock = Any()
     private val loadMoreJobs = ConcurrentHashMap<String, Job>()
 
     private fun isCurrentSelection(key: String, epoch: Long): Boolean =
@@ -461,11 +503,18 @@ class HomeViewModel(
     // overwrite a newer load's cache), and retry jobs by key.
     private var diskFeedJob: Job? = null
     private var providerPrefetchJob: Job? = null
-    private val feedInFlight = ConcurrentHashMap<String, Deferred<List<HomeSection>>>()
+    private val feedInFlight = ConcurrentHashMap<String, Deferred<FeedResult>>()
     private val feedInFlightGen = ConcurrentHashMap<String, Long>()
-    private val feedKeyGen = ConcurrentHashMap<String, AtomicLong>()
     private val feedRetryJobs = ConcurrentHashMap<String, Job>()
-    private val lastDiskWriteAt = ConcurrentHashMap<String, Long>()
+
+    /** One feed fetch outcome: sections plus whether every
+     * non-legit-empty section actually answered. A partial feed
+     * must never be cached as fresh/complete — that pinned the
+     * missing rails out for the whole fresh window. */
+    private data class FeedResult(
+        val sections: List<HomeSection>,
+        val complete: Boolean,
+    )
 
     /** (v2.1.74) Fired when the selected provider's feed settles
      * (cache paint or network complete) with hero + first-rail
@@ -474,10 +523,10 @@ class HomeViewModel(
     var onFeedSettled: ((List<HomeItem>) -> Unit)? = null
 
     private fun feedGen(key: String): Long =
-        feedKeyGen.getOrPut(key) { AtomicLong(0) }.get()
+        SharedFeedCache.gen(store.feedCacheProfileKey(), key)
 
     private fun bumpFeedGen(key: String): Long =
-        feedKeyGen.getOrPut(key) { AtomicLong(0) }.incrementAndGet()
+        SharedFeedCache.bumpGen(store.feedCacheProfileKey(), key)
 
     /** Cache a feed in memory + on disk. Empty feeds never replace
      * a good cache. Partial feeds carry a stale timestamp so the
@@ -493,57 +542,22 @@ class HomeViewModel(
         gen: Long? = null,
         profileKey: String = store.feedCacheProfileKey(),
     ): Boolean {
-        if (sections.isEmpty() || sections.all { it.items.isEmpty() }) return false
         // A fetch that spanned a profile/account switch must
         // never file its feed under the new profile (memory or
         // disk): the caller captures the profile at fetch start.
         if (profileKey != store.feedCacheProfileKey()) return false
-        val newItems = sections.sumOf { it.items.size }
-        synchronized(feedCacheLock) {
-            // Generation guard: a superseded load (force refresh
-            // bumped the key gen) must not cache over the newer
-            // load, however late its continuation runs.
-            if (gen != null && gen != feedGen(key)) return false
-            val existing = feedMem[key]
-            if (existing != null) {
-                val existingItems = existing.sections.sumOf { it.items.size }
-                // Monotonic: an older write never replaces a
-                // newer cache (partial-after-complete included:
-                // partials carry a stale `at` by construction).
-                if (existing.at > atMs) return false
-                // Completeness: a partial never replaces a
-                // complete feed it does not strictly grow, and
-                // never replaces a complete feed of the same or
-                // newer vintage at all.
-                if (!complete && existing.complete && existing.at >= atMs) return false
-                if (!complete && newItems <= existingItems) return false
-                // Same-load completeness: the fuller retry merge
-                // of this generation wins over the original
-                // fewer-sections completion landing after it.
-                if (complete && existing.complete && gen != null &&
-                    existing.gen == gen && existingItems > newItems
-                ) return false
-            }
-            feedMem[key] = CachedFeed(
-                sections, atMs, complete, gen ?: feedGen(key),
-            )
-            feedAccessAt[key] = System.currentTimeMillis()
-            // (v2.8.9) Access-order eviction: preloaded feeds
-            // carry a stale timestamp and were evicted first;
-            // evict least-recently-accessed instead.
-            while (feedMem.size > 64) {
-                val oldest = feedMem.keys
-                    .filter { it != key }
-                    .minByOrNull { feedAccessAt[it] ?: 0L } ?: break
-                feedMem.remove(oldest)
-                feedAccessAt.remove(oldest)
-            }
-            val now = System.currentTimeMillis()
-            val last = lastDiskWriteAt[key] ?: 0L
-            if (diskThrottleMs > 0L && now - last < diskThrottleMs) return true
-            lastDiskWriteAt[key] = now
+        // Generation / monotonic / completeness guards and the
+        // bounded access-order eviction live in SharedFeedCache,
+        // shared with Browse so the two VMs can never cache over
+        // each other with different rules.
+        val accepted = SharedFeedCache.put(
+            profileKey, key, sections, atMs, complete, gen,
+        )
+        if (!accepted) return false
+        if (!SharedFeedCache.claimDiskWrite(profileKey, key, diskThrottleMs)) {
+            return true
         }
-        // Disk write outside the memory lock; the store
+        // Disk write off the caller's thread; the store
         // serialises writes and re-checks monotonicity, and the
         // captured profileKey pins the file identity.
         viewModelScope.launch(Dispatchers.IO) {
@@ -568,16 +582,11 @@ class HomeViewModel(
         key: String,
         sections: List<HomeSection>,
         atMs: Long,
-    ): Boolean = synchronized(feedCacheLock) {
-        val existing = feedMem[key]
-        if (existing != null && existing.at > atMs) {
-            false
-        } else {
-            feedMem[key] = CachedFeed(sections, atMs)
-            feedAccessAt[key] = System.currentTimeMillis()
-            true
-        }
-    }
+        complete: Boolean = true,
+        profileKey: String = store.feedCacheProfileKey(),
+    ): Boolean = SharedFeedCache.adopt(
+        profileKey, key, sections, atMs, complete,
+    )
 
     /** Feed settled for [key]: hand hero/first-rail to the details
      * prefetcher and warm the next providers behind this one. */
@@ -639,7 +648,6 @@ class HomeViewModel(
     // (v2.8.9) Neighbour currently being preloaded; tapping
     // it joins the preload instead of cancelling it.
     @Volatile private var prefetchTargetKey: String? = null
-    private val feedAccessAt = ConcurrentHashMap<String, Long>()
     // Providers whose plugin shows its own human-verify dialog
     // inside getMainPage/load: verify must only ever trigger
     // for the selected provider in foreground, never preload.
@@ -773,11 +781,15 @@ class HomeViewModel(
     private suspend fun prefetchNeighbourTitles(
         sections: List<HomeSection>,
     ) {
-        // (v2.9.5) ALL neighbour CNC titles, not first 24:
-        // switching provider must paint every name at once.
-        val targets = sections.flatMap { it.items }
+        // Bounded neighbour title work: first-screen cards of the
+        // preloaded rails (96 max). Healing EVERY blank of every
+        // neighbour multiplied background title traffic by the
+        // neighbour count; the selected feed's own bulk pass heals
+        // the rest the moment the user actually taps that tab.
+        val targets = sections.flatMap { it.items.take(24) }
             .filter { CncTitleResolver.isCheapTitleCard(it) }
             .distinctBy { it.id }
+            .take(96)
         if (targets.isEmpty()) return
         CncTitleResolver.bulkTitles(targets, priority = false) { item, t ->
             val healedItem = item.copy(title = t)
@@ -796,25 +808,40 @@ class HomeViewModel(
         selectedKey: String,
     ) {
         val profileKey = store.feedCacheProfileKey()
+        // Bound the negative cache: expired rests carry no signal.
+        if (prefetchNegativeUntil.size > 128) {
+            val nowMs = System.currentTimeMillis()
+            prefetchNegativeUntil.entries.removeAll { it.value <= nowMs }
+            if (prefetchNegativeUntil.size > 128) {
+                prefetchNegativeUntil.keys.take(
+                    prefetchNegativeUntil.size - 128,
+                ).forEach { prefetchNegativeUntil.remove(it) }
+            }
+        }
         if ((prefetchNegativeUntil[provider.key] ?: 0L) >
             System.currentTimeMillis()
         ) return
-        if (feedMem.containsKey(provider.key)) return
+        if (cachedFeed(provider.key) != null) return
         if (feedInFlight[provider.key]?.isActive == true) return
-        val disk = FeedCacheCodec.decode(
+        val disk = FeedCacheCodec.decodeEntry(
             try { store.readFeedCache(provider.key) }
             catch (e: Exception) { null },
             provider.key,
         )
-        if (disk != null && disk.first.any { it.items.isNotEmpty() }) {
+        if (disk != null && disk.sections.any { it.items.isNotEmpty() }) {
             // Already paintable on tap: adopt, fetch nothing.
-            adoptDiskFeed(provider.key, disk.first, disk.second)
+            adoptDiskFeed(provider.key, disk.sections, disk.atMs, disk.complete)
             return
         }
         val params = JSONObject()
             .put("providerName", provider.name).put("repoId", provider.repoId)
+        // Background lane: never start while a foreground feed /
+        // details / playback owns the budget (null = yield, no
+        // negative-cache penalty for the target).
         val listData = try {
-            callData("homeFeedSections", params)
+            FeedSectionGate.withBackgroundPermit {
+                callData("homeFeedSections", params)
+            } ?: return
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -830,11 +857,13 @@ class HomeViewModel(
         if (sectionCount <= 1) {
             if (prefetchCompeting()) return
             try {
-                val data = callData(
-                    "homeFeed",
-                    JSONObject().put("providerName", provider.name)
-                        .put("repoId", provider.repoId).put("page", 1),
-                )
+                val data = FeedSectionGate.withBackgroundPermit {
+                    callData(
+                        "homeFeed",
+                        JSONObject().put("providerName", provider.name)
+                            .put("repoId", provider.repoId).put("page", 1),
+                    )
+                } ?: return
                 verifyFeedProvider(data, provider)
                 val arrived = parseFeedSections(data, provider)
                 if (arrived.isEmpty() || arrived.all { it.items.isEmpty() }) {
@@ -842,7 +871,7 @@ class HomeViewModel(
                         System.currentTimeMillis() + 10 * 60_000L
                     return
                 }
-                val existingItems = feedMem[provider.key]
+                val existingItems = cachedFeed(provider.key)
                     ?.sections?.sumOf { it.items.size } ?: 0
                 if (arrived.sumOf { it.items.size } > existingItems) {
                     cacheFeed(
@@ -892,12 +921,14 @@ class HomeViewModel(
             if (feedInFlight[provider.key]?.isActive == true) return
             if (pos > 0 && sequential && delayMs > 0) delay(delayMs)
             try {
-                val data = callData(
-                    "homeFeedSection",
-                    JSONObject().put("providerName", provider.name)
-                        .put("repoId", provider.repoId).put("page", 1)
-                        .put("sectionIndex", i),
-                )
+                val data = FeedSectionGate.withBackgroundPermit {
+                    callData(
+                        "homeFeedSection",
+                        JSONObject().put("providerName", provider.name)
+                            .put("repoId", provider.repoId).put("page", 1)
+                            .put("sectionIndex", i),
+                    )
+                } ?: return
                 verifyFeedProvider(data, provider)
                 arrived.addAll(parseFeedSections(data, provider))
                 // (repo-fix round) Cache each arrived section
@@ -906,7 +937,7 @@ class HomeViewModel(
                 // and refetch from scratch. Now the tap paints
                 // what preload already fetched (stale, refresh
                 // behind) — work is never thrown away.
-                val existingNow = feedMem[provider.key]
+                val existingNow = cachedFeed(provider.key)
                     ?.sections?.sumOf { it.items.size } ?: 0
                 if (arrived.sumOf { it.items.size } > existingNow) {
                     cacheFeed(
@@ -932,7 +963,7 @@ class HomeViewModel(
         }
         // A fuller cache may have landed meanwhile (tap path):
         // a partial pre-load never replaces it.
-        val existingItems = feedMem[provider.key]
+        val existingItems = cachedFeed(provider.key)
             ?.sections?.sumOf { it.items.size } ?: 0
         if (arrived.sumOf { it.items.size } <= existingItems) return
         cacheFeed(
@@ -951,7 +982,7 @@ class HomeViewModel(
     private suspend fun fetchFeedShared(
         provider: HomeProvider,
         forceNew: Boolean = false,
-    ): Pair<List<HomeSection>, Long> {
+    ): Pair<FeedResult, Long> {
         var sharedGen = 0L
         val deferred = synchronized(feedInFlight) {
             val existing = feedInFlight[provider.key]
@@ -1138,8 +1169,19 @@ class HomeViewModel(
      */
     /** Actually-visible cards reported by rails: promote their
      * blank titles to the visible lane / queue front. */
+    private var lastPromoteKey: String = ""
+    private var lastPromoteAtMs: Long = 0L
+
     fun prioritizeVisibleTitles(items: List<HomeItem>) {
         if (items.isEmpty()) return
+        // Snapshot flows re-report the same viewport repeatedly;
+        // promoting the identical set again rebuilds queue state
+        // for nothing. Same set within 500 ms = already promoted.
+        val key = items.joinToString(",") { it.id }
+        val now = System.currentTimeMillis()
+        if (key == lastPromoteKey && now - lastPromoteAtMs < 500L) return
+        lastPromoteKey = key
+        lastPromoteAtMs = now
         // (plugin-auto round) Real promotion, not a re-enqueue:
         // already-queued/resting viewport cards jump the queue
         // and take the visible lane (see TitleEnrichment).
@@ -1337,9 +1379,13 @@ class HomeViewModel(
         // feeds enrich (one provider can heal 100+ cards): evicted
         // titles came back as "Untitled" on the next visit. 2000
         // small entries stay cheap in the settings store.
-        while (healed.size > 10000) {
-            val oldest = healed.minByOrNull { it.value.at }?.key ?: break
-            healed.remove(oldest)
+        if (healed.size > 10000) {
+            // Batch eviction: scanning for the single oldest on
+            // every save past the cap was O(n) per heal. Drop the
+            // oldest 512 in one pass; the next 512 saves are O(1).
+            healed.entries.sortedBy { it.value.at }
+                .take(healed.size - 10000 + 512)
+                .forEach { healed.remove(it.key) }
         }
         try { healedWrite?.invoke(item.providerName, item.url, title, newSyn, item.type, poster, backdrop) } catch (e: Exception) { }
     }
@@ -1431,9 +1477,32 @@ class HomeViewModel(
     private fun nextRequestId(method: String): String =
         "$method:${System.currentTimeMillis()}:${callCounter.incrementAndGet()}"
 
-    /** Calls the engine and unwraps `{ok, data}`; throws [EngineError] on failure. */
+    /** Calls the engine and unwraps `{ok, data}`; throws [EngineError] on failure.
+     * Deterministic catalog/feed reads join the shared single-flight
+     * (SharedEngineCalls): Home, Browse and Providers entering at
+     * once used to run the same repos/repoProviders/section calls
+     * two-three times over, competing with the selected feed.
+     * Mutations, search, details and playback never share. */
     private suspend fun callData(method: String, params: JSONObject): JSONObject {
-        val resp = engine.call(method, params, nextRequestId(method))
+        val shareable = method == "repos" || method == "providersLocal" ||
+            method == "repoProviders" || method == "homeFeedSections" ||
+            method == "homeFeed" || method == "homeFeedSection"
+        val resp = if (shareable) {
+            SharedEngineCalls.call(
+                key = if (method == "repoProviders") {
+                    // Normalised: Providers sends force=false,
+                    // Home/Browse omit it — same flight.
+                    store.feedCacheProfileKey() + "|repoProviders|" +
+                        params.optString("repoId", "")
+                } else {
+                    store.feedCacheProfileKey() + "|" + method + "|" +
+                        params.toString()
+                },
+                catalog = method == "repos" || method == "repoProviders",
+            ) { engine.call(method, params, nextRequestId(method)) }
+        } else {
+            engine.call(method, params, nextRequestId(method))
+        }
         if (!resp.optBoolean("ok", false)) {
             throw EngineError(resp.str("code", "engine_error"), resp.str("message", "Engine error"))
         }
@@ -1536,9 +1605,9 @@ class HomeViewModel(
         // first; unordered keep manifest (repo JSON) order — the
         // stable sort preserves providersLocal's row order.
         // (v2.1.29 Bug 1) De-dupe by key: duplicate Lazy keys crash.
-        val order = providerOrder()
+        val orderIndex = providerOrder().withIndex().associate { (i, k) -> k to i }
         return out.distinctBy { it.key }.sortedWith(
-            compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
+            compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE }
         )
     }
 
@@ -1593,8 +1662,9 @@ class HomeViewModel(
                         it.repoId in fetched.allRepoIds && it.repoId !in fetched.succeededRepoIds
                     }
                     val orderIndex = providerOrder().withIndex().associate { (i, k) -> k to i }
+                    val fetchedKeys = fetched.providers.mapTo(HashSet()) { it.key }
                     val merged = (fetched.providers + kept.filter { k ->
-                        fetched.providers.none { it.key == k.key }
+                        k.key !in fetchedKeys
                     }).sortedWith(
                         compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE }
                                 )
@@ -1643,13 +1713,15 @@ class HomeViewModel(
         val succeeded = Collections.synchronizedSet(mutableSetOf<String>())
         val presentKeys = Collections.synchronizedSet(mutableSetOf<String>())
         coroutineScope {
-            val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out // (v2.1.38 perf) sections paint sooner
+            // Catalog concurrency is the SHARED budget in
+            // SharedEngineCalls (8 across Home/Browse/Providers),
+            // not a per-VM semaphore stacking on top of theirs.
             val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
                 val repo = repos.optJSONObject(i) ?: return@mapNotNull null
                 val repoId = repo.str("id", "")
                 val repoName = repo.str("name", "")
                 async {
-                    sem.withPermit {
+                    run {
                         try {
                             val data = callData("repoProviders", JSONObject().put("repoId", repoId))
                             succeeded.add(repoId)
@@ -1891,9 +1963,17 @@ class HomeViewModel(
      * for that plugin yet. Stops as soon as tabs expand (or after
      * ~2 min, the load job's own budget). */
     private fun watchCollapsedTabs(providers: List<HomeProvider>) {
+        // One pass: a plugin is expanded when any sibling row
+        // carries a different API name (was an O(n²) none-scan).
+        val expandedPlugins = HashSet<String>()
+        for (p in providers) {
+            if (p.pluginName.isNotBlank() && p.name != p.pluginName) {
+                expandedPlugins.add(p.pluginName)
+            }
+        }
         val collapsedKeys = providers.filter { p ->
             p.pluginName.isNotBlank() && p.name == p.pluginName &&
-                providers.none { it.pluginName == p.pluginName && it.name != p.name }
+                p.pluginName !in expandedPlugins
         }.map { it.key }.toSet()
         if (collapsedKeys.isEmpty()) {
             collapsedWatchTries = 0
@@ -1996,7 +2076,7 @@ class HomeViewModel(
         // on tap and only pull-to-refresh — which removes the cache
         // and foreground-loads — ever switched the content.
         if (!force && state.selectedKey == key && state.feedError == null && (state.heroItems.isNotEmpty() || state.feedLoading)) {
-            val cachedSame = feedMem[key]
+            val cachedSame = cachedFeed(key)
             if (!state.feedLoading && cachedSame != null &&
                 System.currentTimeMillis() - cachedSame.at >= FEED_FRESH_MS
             ) {
@@ -2017,7 +2097,6 @@ class HomeViewModel(
         // cache; the preload keeps filling behind) instead
         // of cancelling the work the tap needs.
         if (prefetchTargetKey != key) cancelProviderPrefetch()
-        feedAccessAt[key] = System.currentTimeMillis()
         // (v2.4.7 buffering audit) Switching provider cancels the
         // OTHER providers' section fetches + retries too. The
         // shared deferreds are deliberately detached from feedJob,
@@ -2031,7 +2110,7 @@ class HomeViewModel(
         }.forEach { it.value.cancel() }
         prefetchNegativeUntil.remove(key)
         feedRetryJobs.entries.filter { it.key != key }.forEach { it.value.cancel() }
-        val cached = feedMem[key]
+        val cached = cachedFeed(key)
         synchronized(selectionLock) { _uiState.update {
             it.copy(
                 selectedKey = key,
@@ -2086,7 +2165,7 @@ class HomeViewModel(
         // foreground network load exactly as before.
         val profileKey = store.feedCacheProfileKey()
         diskFeedJob = viewModelScope.launch(Dispatchers.IO) {
-            val disk = FeedCacheCodec.decode(
+            val disk = FeedCacheCodec.decodeEntry(
                 try { store.readFeedCache(key) } catch (e: Exception) { null },
                 key,
             )
@@ -2095,11 +2174,15 @@ class HomeViewModel(
             // the profile identity captured at selection time.
             if (!isCurrentSelection(key, epoch)) return@launch
             if (profileKey != store.feedCacheProfileKey()) return@launch
-            if (disk != null && disk.first.any { it.items.isNotEmpty() }) {
-                adoptDiskFeed(key, disk.first, disk.second)
-                deriveFromSections(disk.first, key, epoch = epoch)
+            if (disk != null && disk.sections.any { it.items.isNotEmpty() }) {
+                adoptDiskFeed(key, disk.sections, disk.atMs, disk.complete)
+                deriveFromSections(disk.sections, key, epoch = epoch)
                 onFeedSettledInternal(key, epoch)
-                if (System.currentTimeMillis() - disk.second < FEED_FRESH_MS) {
+                // A partial disk feed is stale however new its
+                // timestamp looks: refresh behind the paint.
+                if (disk.complete &&
+                    System.currentTimeMillis() - disk.atMs < FEED_FRESH_MS
+                ) {
                     updateIfCurrentSelection(key, epoch) {
                         it.copy(feedLoading = false, refreshing = false)
                     }
@@ -2124,7 +2207,7 @@ class HomeViewModel(
         // the old load and any in-flight shared fetch result.
         bumpFeedGen(key)
         feedRetryJobs[key]?.cancel()
-        synchronized(feedCacheLock) { feedMem.remove(key) }
+        SharedFeedCache.remove(store.feedCacheProfileKey(), key)
         // (v2.1.30) A user refresh also retries resting blank titles
         // at once instead of waiting out the enrichment rest window.
         titleEnricher.clearAttempts()
@@ -2214,11 +2297,12 @@ class HomeViewModel(
                 // background refreshes and posters stopped
                 // arriving on the owner's phone.
                 val feedToken = TitleEnricher.beginForegroundFeed()
-                val (sections, gen) = try {
+                val (feedResult, gen) = try {
                     fetchFeedShared(provider, forceNew = force)
                 } finally {
                     TitleEnricher.endForegroundFeed(feedToken)
                 }
+                val sections = feedResult.sections
                 // (v2.1.25 Fix 6e) Sections that all arrive empty are
                 // the same "no content" as no sections at all — without
                 // this the screen painted tabs + dock over nothing
@@ -2228,8 +2312,21 @@ class HomeViewModel(
                 // switched away mid-fetch: returning to this tab
                 // then paints instantly. Painting itself stays
                 // guarded to the selected provider below.
+                // Partial feed (some rails still missing): paint
+                // it now, but cache it INCOMPLETE with a stale
+                // timestamp so the next visit refreshes behind
+                // the paint. Caching it fresh/complete pinned
+                // the missing rails out for the whole fresh
+                // window — and See All then read the partial
+                // cache as the whole section.
                 cacheFeed(
-                    key, sections, System.currentTimeMillis(),
+                    key, sections,
+                    if (feedResult.complete) {
+                        System.currentTimeMillis()
+                    } else {
+                        System.currentTimeMillis() - FEED_FRESH_MS
+                    },
+                    complete = feedResult.complete,
                     gen = gen, profileKey = profileKey,
                 )
                 providerNotFoundRefreshedFor.remove(key)
@@ -2349,7 +2446,7 @@ class HomeViewModel(
     }
 
     /** Home-feed fetch: section list first, then per-section or whole-feed (Disney rule). */
-    private suspend fun fetchFeed(provider: HomeProvider, gen: Long): List<HomeSection> {
+    private suspend fun fetchFeed(provider: HomeProvider, gen: Long): FeedResult {
         // (v2.1.27 Fix 1) repoId rides along (the tab key is
         // "repoId|name"): without it the engine's on-demand stored-.cs3
         // load was dead for every Home feed (ensureProviderPluginLoaded
@@ -2369,7 +2466,9 @@ class HomeViewModel(
         if (listData == null || sectionCount <= 1) {
             val data = callData("homeFeed", JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1))
             verifyFeedProvider(data, provider)
-            return parseFeedSections(data, provider)
+            // One authoritative whole-feed reply: complete as
+            // returned (empty still throws no_content upstream).
+            return FeedResult(parseFeedSections(data, provider), complete = true)
         }
         val sequential = listData.optBoolean("sequential", false)
         val delayMs = listData.optLong("sequentialDelayMs", 0L)
@@ -2387,7 +2486,7 @@ class HomeViewModel(
         // publishPartialSections): paints now run OUTSIDE the
         // byIndex lock, so a smaller snapshot must never paint
         // over a larger one that landed first.
-        val partialPublishedItems = AtomicInteger(0)
+        val partialState = PartialPublishState(store.feedCacheProfileKey())
         if (sequential) {
             for (i in 0 until sectionCount) {
                 if (i > 0 && delayMs > 0) delay(delayMs)
@@ -2398,7 +2497,7 @@ class HomeViewModel(
                     )
                     verifyFeedProvider(data, provider)
                     byIndex[i] = parseFeedSections(data, provider)
-                    publishPartialSections(byIndex, sectionCount, provider, partialPublishedItems, gen)
+                    publishPartialSections(byIndex, sectionCount, provider, partialState, gen)
                 } catch (e: TimeoutCancellationException) {
                     // (v2.6.2) A section's own engine timeout is
                     // a missing section (retry/background
@@ -2430,7 +2529,7 @@ class HomeViewModel(
                     )
                     verifyFeedProvider(data, provider)
                     byIndex[0] = parseFeedSections(data, provider)
-                    publishPartialSections(byIndex, sectionCount, provider, partialPublishedItems, gen)
+                    publishPartialSections(byIndex, sectionCount, provider, partialState, gen)
                 } catch (e: TimeoutCancellationException) {
                     if (!currentCoroutineContext().isActive) throw e
                 } catch (e: CancellationException) {
@@ -2482,7 +2581,7 @@ class HomeViewModel(
                                 }
                                 publishPartialSections(
                                     snapshot, sectionCount, provider,
-                                    partialPublishedItems, gen,
+                                    partialState, gen,
                                 )
                                 i to secs
                             } catch (e: TimeoutCancellationException) {
@@ -2526,7 +2625,7 @@ class HomeViewModel(
         if (missing.isNotEmpty() && missing.size < sectionCount) {
             launchFeedRetry(
                 provider, HashMap(byIndex), missing, sectionCount,
-                sequential, delayMs, gen,
+                sequential, delayMs, gen, HashSet(legitEmpty),
             )
         } else if (missing.isNotEmpty()) {
             // Every section failed: there is no feed to complete,
@@ -2534,7 +2633,34 @@ class HomeViewModel(
             // Again otherwise) and runs inline as before.
             retrySections(provider, byIndex, missing, sequential, delayMs, gen)
         }
-        return (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
+        val sections = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
+        // Complete only when every non-legit-empty section
+        // answered. Sections still missing (background retry
+        // pending or failed) make this a partial feed: it paints
+        // now but must not fresh-cache (see loadFeed).
+        val stillMissing = (0 until sectionCount).any { i ->
+            i !in legitEmpty &&
+                (byIndex[i].isNullOrEmpty() ||
+                    byIndex[i]!!.all { it.items.isEmpty() })
+        }
+        return FeedResult(sections, complete = !stillMissing)
+    }
+
+    /** Coalescing state for one feed's progressive paints.
+     * Every section arrival used to re-derive the whole feed
+     * (heal map + hero + enrichment enqueue over every arrived
+     * card): quadratic over arrivals on a large catalog. The
+     * first partial still paints instantly; later arrivals
+     * coalesce to one paint per 120 ms / 48 new items, with a
+     * flush timer so a suppressed snapshot still paints even
+     * when the next section is slow. The final derive always
+     * paints in loadFeed. */
+    private class PartialPublishState(val profileKey: String) {
+        val seenItems = AtomicInteger(0)
+        val publishedItems = AtomicInteger(0)
+        val lastPublishAtMs = AtomicLong(0)
+        val latest = java.util.concurrent.atomic.AtomicReference<Map<Int, List<HomeSection>>?>(null)
+        val flushJob = java.util.concurrent.atomic.AtomicReference<Job?>(null)
     }
 
     /** Progressive paint: publish arrived sections in canonical index order.
@@ -2546,10 +2672,11 @@ class HomeViewModel(
         byIndex: Map<Int, List<HomeSection>>,
         sectionCount: Int,
         provider: HomeProvider,
-        publishedItems: AtomicInteger,
+        state: PartialPublishState,
         gen: Long,
+        force: Boolean = false,
     ) {
-        val profileKey = store.feedCacheProfileKey()
+        if (state.profileKey != store.feedCacheProfileKey()) return
         val arrived = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
         if (arrived.isEmpty()) return
         val arrivedItems = arrived.sumOf { it.items.size }
@@ -2558,17 +2685,41 @@ class HomeViewModel(
         // is strictly older and must not repaint/cache over the
         // larger paint that already landed.
         while (true) {
-            val prev = publishedItems.get()
+            val prev = state.seenItems.get()
             if (arrivedItems < prev) return
-            if (publishedItems.compareAndSet(prev, arrivedItems)) break
+            if (state.seenItems.compareAndSet(prev, arrivedItems)) break
         }
+        val now = System.currentTimeMillis()
+        val due = force || state.lastPublishAtMs.get() == 0L ||
+            now - state.lastPublishAtMs.get() >= 120L ||
+            arrivedItems - state.publishedItems.get() >= 48
+        if (!due) {
+            state.latest.set(HashMap(byIndex))
+            if (state.flushJob.get()?.isActive != true) {
+                val job = viewModelScope.launch(Dispatchers.IO) {
+                    delay(150L)
+                    val snap = state.latest.getAndSet(null) ?: return@launch
+                    publishPartialSections(
+                        snap, sectionCount, provider, state, gen,
+                        force = true,
+                    )
+                }
+                if (!state.flushJob.compareAndSet(state.flushJob.get(), job)) {
+                    job.cancel()
+                }
+            }
+            return
+        }
+        state.latest.set(null)
+        state.lastPublishAtMs.set(now)
+        state.publishedItems.set(arrivedItems)
         // cacheFeed re-checks gen/completeness atomically; the
         // paint below is epoch-guarded inside derive.
         cacheFeed(
             provider.key, arrived,
             System.currentTimeMillis() - FEED_FRESH_MS,
             diskThrottleMs = 2_000L,
-            complete = false, gen = gen, profileKey = profileKey,
+            complete = false, gen = gen, profileKey = state.profileKey,
         )
         deriveFromSections(arrived, provider.key, partial = true)
     }
@@ -2585,6 +2736,7 @@ class HomeViewModel(
         sequential: Boolean,
         delayMs: Long,
         gen: Long,
+        legitEmpty: Set<Int> = emptySet(),
     ) {
         feedRetryJobs[provider.key]?.cancel()
         val byIndex = HashMap(byIndexIn)
@@ -2618,8 +2770,21 @@ class HomeViewModel(
             if (feedGen(provider.key) != gen) return@launch
             val merged = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
             if (merged.isEmpty() || merged.all { it.items.isEmpty() }) return@launch
+            // Still missing rails after the retry: the merge
+            // paints, but caches partial/stale — never fresh.
+            val stillMissing = (0 until sectionCount).any { i ->
+                i !in legitEmpty &&
+                    (byIndex[i].isNullOrEmpty() ||
+                        byIndex[i]!!.all { it.items.isEmpty() })
+            }
             cacheFeed(
-                provider.key, merged, System.currentTimeMillis(),
+                provider.key, merged,
+                if (stillMissing) {
+                    System.currentTimeMillis() - FEED_FRESH_MS
+                } else {
+                    System.currentTimeMillis()
+                },
+                complete = !stillMissing,
                 gen = gen, profileKey = profileKey,
             )
             if (_uiState.value.selectedKey == provider.key) {
@@ -2690,6 +2855,11 @@ class HomeViewModel(
     private fun parseFeedSections(data: JSONObject, provider: HomeProvider): List<HomeSection> {
         val arr = data.optJSONArray("sections") ?: return emptyList()
         val out = mutableListOf<HomeSection>()
+        // Exact rail identity: occurrence among lists sharing the
+        // same raw index + name in THIS reply. A direct section
+        // call can return several same-named lists; See All must
+        // reopen the tapped one, not the first name match.
+        val occurrenceCounts = HashMap<String, Int>()
         for (i in 0 until arr.length()) {
             val sec = arr.optJSONObject(i) ?: continue
             val name = sec.str("name", "")
@@ -2698,11 +2868,16 @@ class HomeViewModel(
             for (j in 0 until itemsArr.length()) {
                 parseItem(itemsArr.optJSONObject(j), provider)?.let { items.add(it) }
             }
+            val rawIndex = sec.optInt("sectionIndex", -1)
+            val occKey = "$rawIndex\u0001$name"
+            val occurrence = occurrenceCounts.getOrDefault(occKey, 0)
+            occurrenceCounts[occKey] = occurrence + 1
             // (v2.1.29 Bug 1) One id per section — duplicate Lazy keys crash.
             out.add(
                 HomeSection(
                     name, items.distinctBy { it.id },
-                    index = sec.optInt("sectionIndex", -1),
+                    index = rawIndex,
+                    occurrence = occurrence,
                     hasNext = sec.optBoolean("hasNext", true),
                 ),
             )
@@ -2830,7 +3005,11 @@ class HomeViewModel(
         // Per-section queues: poster+title items first (stable —
         // provider order inside each group is the release order).
         val queues = sources.map { sec ->
-            val items = sec.items.distinctBy { it.id }
+            // Hero picks at most HERO_MAX: scanning/partitioning a
+            // whole multi-thousand-item rail per derive (and per
+            // partial paint) bought nothing. First 256 per source
+            // is far beyond any dedupe/good-first need.
+            val items = sec.items.take(256).distinctBy { it.id }
             // (v2.6.5 perf) partition, not filter + `!in good`:
             // the old rest filter was a linear list-contains per
             // item (O(n^2) per section, per partial paint).
@@ -2885,7 +3064,7 @@ class HomeViewModel(
             if (types.size == 1) {
                 val wanted = if (types.first() == "series") "movie" else "series"
                 val swap = sources.asSequence()
-                    .flatMap { it.items.asSequence() }
+                .flatMap { it.items.take(128).asSequence() }
                     .firstOrNull {
                         it.type == wanted && it.id !in seenIds &&
                             it.poster.isNotBlank() && it.title.isNotBlank()
@@ -2933,7 +3112,10 @@ class HomeViewModel(
         }
         val nsfw = nsfwOn()
         val named = sections.filter { it.name.isNotBlank() }
-        val flat = sections.flatMap { it.items }
+        // Whole-feed flat list only when a consumer needs it
+        // (fixed shells / trending fallback): building it on
+        // every partial derive was O(feed) per section arrival.
+        val flat: List<HomeItem> by lazy { sections.flatMap { it.items } }
         // (v2.1.85) Hero = the selected provider's latest/trending
         // releases, movies and web series (owner ask 2026-12-18).
         // Real provider data only: items come from the provider's
@@ -3010,7 +3192,7 @@ class HomeViewModel(
         // so titles start filling as sections paint and no blank is
         // ever consumed without being attempted (the old final-only
         // 32-card pass left most of a multi-section feed "Untitled").
-        scheduleEnrichment()
+        scheduleEnrichment(partial = partial)
     }
 
     /**
@@ -3020,7 +3202,12 @@ class HomeViewModel(
      * failures, and persists heals — replacing the old 32-card pass
      * that consumed all blanks and enriched only the first 32.
      */
-    private fun scheduleEnrichment() {
+    // CNC bulk targets already racing: a re-derive (partial
+    // paint, heal repaint, store re-read) must not relaunch the
+    // whole blank set into the resolver again.
+    private val bulkInFlightIds = Collections.synchronizedSet(HashSet<String>())
+
+    private fun scheduleEnrichment(partial: Boolean = false) {
         // Enqueue is a re-read trigger: if Browse healed titles
         // since our last store read (>30 s), pull them in before
         // queueing probes for blanks that may already be healed.
@@ -3035,9 +3222,17 @@ class HomeViewModel(
         // Blank-title before blank-poster-only within the
         // visible tier: the name is what the owner sees missing.
         val visible = state.heroItems + state.trending.take(6) +
-            state.dynamicSections.flatMap { it.items.take(6) }
-        val rest = state.trending.drop(6) + state.series + state.movies +
-            state.dynamicSections.flatMap { it.items.drop(6) } + state.byw
+            state.dynamicSections.take(32).flatMap { it.items.take(6) }
+        // Partial paints queue only the visible tier; the whole
+        // rest tier queues once on the final derive. Rebuilding
+        // + re-enqueueing every card on every section arrival
+        // was quadratic over a large catalog.
+        val rest = if (partial) {
+            emptyList()
+        } else {
+            state.trending.drop(6) + state.series + state.movies +
+                state.dynamicSections.flatMap { it.items.drop(6) } + state.byw
+        }
         // (plugin-auto round) Priority lane = hero + FIRST rail
         // only (explicit keys), not first-6 of every rail: on a
         // CNC feed that was 100+ "priority" cards and the names
@@ -3064,9 +3259,7 @@ class HomeViewModel(
         // Hero+first-rail-only left lower visible rails
         // (owner screenshot: Top Movies 0/3) behind the
         // whole background queue.
-        val firstScreen = (state.heroItems +
-            state.trending.take(6) +
-            state.dynamicSections.flatMap { it.items.take(6) })
+        val firstScreen = visible
             .filter { it.title.isBlank() }.distinctBy { it.id }.take(96)
         // (v2.9.5) Title-first whole-feed bulk: every blank
         // CNC card races at once and paints as titles land;
@@ -3074,6 +3267,7 @@ class HomeViewModel(
         val bulkTargets = (visible + rest)
             .filter { CncTitleResolver.isCheapTitleCard(it) }
             .distinctBy { it.id }
+            .filter { bulkInFlightIds.add(it.id) }
         if (bulkTargets.isNotEmpty()) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
@@ -3091,6 +3285,8 @@ class HomeViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                } finally {
+                    bulkTargets.forEach { bulkInFlightIds.remove(it.id) }
                 }
             }
         }
@@ -3116,27 +3312,74 @@ class HomeViewModel(
         return aNames.any { it in bNames }
     }
 
+    // Heal batching: hundreds of CNC titles land in a burst and
+    // each one used to scan every painted list + publish state
+    // (whole-Home recomposition per title). Heals now collect
+    // for up to 50 ms / 32 titles and apply in ONE indexed scan.
+    private val healBatchLock = Any()
+    private val pendingHeals = LinkedHashMap<String, HomeItem>()
+    private var healFlushJob: Job? = null
+
     /** Fill one item's title in every list that shows it (title only —
      * a stale candidate copy must never overwrite fresher fields). */
     private fun applyTitleToState(item: HomeItem) {
-        _uiState.update { s ->
-            // (v2.1.38 perf) Reference-preserving: a list/section
-            // with no blank copy of this item is returned as-is
-            // instead of a fresh equal copy. Enrichment heals
-            // 100+ titles per feed and every heal used to remap
-            // every rail + section, so Compose saw all-new lists
-            // and recomposed the whole Home per heal; now only
-            // the rail(s) actually containing the title change.
-            fun healList(list: List<HomeItem>): List<HomeItem> {
-                if (list.none {
-                        sameItem(it, item) &&
-                            ((it.title.isBlank() && item.title.isNotBlank()) ||
-                                (it.poster.isBlank() && item.poster.isNotBlank()))
+        val flushNow: List<HomeItem>?
+        synchronized(healBatchLock) {
+            pendingHeals[item.id + "\u0001" + item.url] = item
+            if (pendingHeals.size >= 32) {
+                flushNow = pendingHeals.values.toList()
+                pendingHeals.clear()
+                healFlushJob?.cancel()
+                healFlushJob = null
+            } else {
+                flushNow = null
+                if (healFlushJob?.isActive != true) {
+                    healFlushJob = viewModelScope.launch(Dispatchers.IO) {
+                        delay(50L)
+                        val batch = synchronized(healBatchLock) {
+                            val out = pendingHeals.values.toList()
+                            pendingHeals.clear()
+                            healFlushJob = null
+                            out
+                        }
+                        if (batch.isNotEmpty()) applyTitlesToState(batch)
                     }
-                ) return list
-                return list.map {
-                    if (sameItem(it, item)) mergeHeal(it, item) else it
                 }
+            }
+        }
+        if (flushNow != null) applyTitlesToState(flushNow)
+    }
+
+    private fun applyTitlesToState(healedItems: List<HomeItem>) {
+        if (healedItems.isEmpty()) return
+        val byId = HashMap<String, HomeItem>()
+        val byUrl = HashMap<String, MutableList<HomeItem>>()
+        for (h in healedItems) {
+            if (h.id.isNotBlank()) byId[h.id] = h
+            if (h.url.isNotBlank()) byUrl.getOrPut(h.url) { mutableListOf() }.add(h)
+        }
+        fun healFor(item: HomeItem): HomeItem? {
+            byId[item.id]?.let { if (sameItem(item, it)) return it }
+            val candidates = byUrl[item.url] ?: return null
+            return candidates.firstOrNull { sameItem(item, it) }
+        }
+        _uiState.update { s ->
+            // Reference-preserving: a list/section with no healed
+            // copy is returned as-is, so Compose only recomposes
+            // rails that actually gained a title/poster.
+            fun healList(list: List<HomeItem>): List<HomeItem> {
+                var changed = false
+                val out = list.map { item ->
+                    val h = healFor(item)
+                    if (h == null) {
+                        item
+                    } else {
+                        val merged = mergeHeal(item, h)
+                        if (merged !== item && merged != item) changed = true
+                        merged
+                    }
+                }
+                return if (changed) out else list
             }
             s.copy(
                 heroItems = healList(s.heroItems),
@@ -3147,36 +3390,35 @@ class HomeViewModel(
                     val healed = healList(sec.items)
                     if (healed === sec.items) sec else sec.copy(items = healed)
                 },
-                // (v2.1.30) BYW copies were missed: enriched titles
-                // never reached the Because You Watched rail.
                 byw = healList(s.byw),
-                // (v2.1.34) CW rail + long-press popup copies: CW
-                // rows are built only from titled progress today,
-                // but a blank CW title must still paint on heal
-                // instead of sitting on "Untitled".
-                cw = if (s.cw.none {
-                        (it.title.isBlank() || it.poster.isBlank()) &&
-                            it.url.isNotBlank() && it.url == item.url &&
-                            (it.providerName == item.providerName || it.providerName == item.apiName)
+                cw = if (s.cw.none { row ->
+                        (row.title.isBlank() || row.poster.isBlank()) &&
+                            row.url.isNotBlank() &&
+                            byUrl[row.url]?.any { h ->
+                                row.providerName == h.providerName ||
+                                    row.providerName == h.apiName
+                            } == true
                     }
                 ) {
                     s.cw
                 } else {
-                    s.cw.map {
-                        if (it.url.isNotBlank() && it.url == item.url &&
-                            (it.providerName == item.providerName || it.providerName == item.apiName)
-                        ) {
-                            it.copy(
-                                title = if (it.title.isBlank() && item.title.isNotBlank()) item.title else it.title,
-                                poster = if (it.poster.isBlank() && item.poster.isNotBlank()) item.poster else it.poster,
-                            )
+                    s.cw.map { row ->
+                        val h = byUrl[row.url]?.firstOrNull {
+                            row.providerName == it.providerName ||
+                                row.providerName == it.apiName
+                        }
+                        if (h == null) {
+                            row
                         } else {
-                            it
+                            row.copy(
+                                title = if (row.title.isBlank() && h.title.isNotBlank()) h.title else row.title,
+                                poster = if (row.poster.isBlank() && h.poster.isNotBlank()) h.poster else row.poster,
+                            )
                         }
                     }
                 },
-                lpItem = s.lpItem?.let {
-                    if (sameItem(it, item)) mergeHeal(it, item) else it
+                lpItem = s.lpItem?.let { item ->
+                    healFor(item)?.let { mergeHeal(item, it) } ?: item
                 },
             )
         }
@@ -3590,74 +3832,130 @@ class HomeViewModel(
 
     fun loadMoreRail(section: HomeSection) {
         val state = _uiState.value
-        val provider = state.providers.firstOrNull { it.key == state.selectedKey } ?: return
-        if (state.feedKey != provider.key) return
+        // The painted rail's provider owns the page, not whatever
+        // selection a race left behind.
+        val ownerKey = state.feedKey ?: state.selectedKey ?: return
+        val provider = state.providers.firstOrNull { it.key == ownerKey } ?: return
         val epoch = selectionEpoch.get()
-        val guardKey = "${provider.key}|${section.index}|${section.name}"
+        val guardKey = "${provider.key}|${section.index}|${section.occurrence}|${section.name}"
         synchronized(loadMoreJobs) {
             if (loadMoreJobs[guardKey]?.isActive == true) return
         }
         val job = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val cur = _uiState.value.dynamicSections
-                    .firstOrNull { it.index == section.index && it.name == section.name }
-                    ?: return@launch
+                var cur = _uiState.value.dynamicSections
+                    .firstOrNull {
+                        it.index == section.index && it.name == section.name &&
+                            it.occurrence == section.occurrence
+                    } ?: return@launch
                 if (!cur.hasNext || cur.loadingMore) return@launch
                 if (!isCurrentSelection(provider.key, epoch)) return@launch
                 updateIfCurrentSelection(provider.key, epoch) { st ->
                     st.copy(dynamicSections = st.dynamicSections.map {
                         if (it.index == cur.index && it.name == cur.name &&
-                            it.page == cur.page
+                            it.occurrence == cur.occurrence && it.page == cur.page
                         ) it.copy(loadingMore = true) else it
                     })
                 }
-                val nextPage = cur.page + 1
-                val data = if (cur.index >= 0) {
-                    callData(
-                        "homeFeedSection",
-                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
-                            .put("page", nextPage).put("sectionIndex", cur.index),
-                    )
-                } else {
-                    callData(
-                        "homeFeed",
-                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
-                            .put("page", nextPage),
-                    )
-                }
-                verifyFeedProvider(data, provider)
-                val pageSections = parseFeedSections(data, provider)
-                    .filter { it.name == cur.name }
-                val providerHasNext = pageSections.any { it.hasNext } ||
-                    data.optBoolean("hasNext", false)
-                // Epoch-serialised append: section name/index
-                // alone matched the NEW provider's same-named
-                // rail after a switch, appending the previous
-                // provider's page into it. Page identity is
-                // re-checked inside the update too.
-                var appended = false
-                updateIfCurrentSelection(provider.key, epoch) { st ->
-                    st.copy(dynamicSections = st.dynamicSections.map {
-                        if (it.index == cur.index && it.name == cur.name &&
-                            it.page == cur.page
-                        ) {
-                            val curIds = it.items.mapTo(HashSet()) { item -> item.id }
-                            val newItems = pageSections.flatMap { sec -> sec.items }
-                                .distinctBy { item -> item.id }
-                                .filter { item -> item.id !in curIds }
-                            appended = newItems.isNotEmpty()
-                            it.copy(
-                                items = (it.items + newItems).distinctBy { item -> item.id },
-                                page = nextPage,
-                                hasNext = providerHasNext && newItems.isNotEmpty(),
-                                loadingMore = false,
-                            )
-                        } else {
-                            it
+                // Bounded zero-new probing: a page of pure
+                // duplicates advances to the next page (max 2
+                // probes per scroll) instead of killing the rail;
+                // after that the rail honestly stops.
+                var zeroNewProbes = 0
+                var appendedAny = false
+                while (true) {
+                    val nextPage = cur.page + 1
+                    val data = if (cur.index >= 0) {
+                        callData(
+                            "homeFeedSection",
+                            JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
+                                .put("page", nextPage).put("sectionIndex", cur.index),
+                        )
+                    } else {
+                        callData(
+                            "homeFeed",
+                            JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
+                                .put("page", nextPage),
+                        )
+                    }
+                    verifyFeedProvider(data, provider)
+                    val candidates = parseFeedSections(data, provider).filter { cand ->
+                        (cand.index < 0 || cur.index < 0 || cand.index == cur.index) &&
+                            cand.name == cur.name
+                    }
+                    val selected = candidates.firstOrNull {
+                        it.occurrence == cur.occurrence
+                    } ?: candidates.singleOrNull()
+                    if (selected == null) {
+                        // Section absent/mismatched on this page:
+                        // honest stop, never append a sibling rail.
+                        updateIfCurrentSelection(provider.key, epoch) { st ->
+                            st.copy(dynamicSections = st.dynamicSections.map {
+                                if (it.index == cur.index && it.name == cur.name &&
+                                    it.occurrence == cur.occurrence
+                                ) it.copy(loadingMore = false, hasNext = false) else it
+                            })
                         }
-                    })
+                        break
+                    }
+                    val topHasNext = if (data.has("hasNext")) {
+                        data.optBoolean("hasNext", true)
+                    } else {
+                        true
+                    }
+                    val sectionHasNext = selected.hasNext && topHasNext
+                    var appended = false
+                    var mergedSection: HomeSection? = null
+                    updateIfCurrentSelection(provider.key, epoch) { st ->
+                        st.copy(dynamicSections = st.dynamicSections.map {
+                            if (it.index == cur.index && it.name == cur.name &&
+                                it.occurrence == cur.occurrence &&
+                                it.page == cur.page
+                            ) {
+                                val curIds = it.items.mapTo(HashSet()) { item -> item.id }
+                                val curUrls = it.items.mapNotNullTo(HashSet()) {
+                                    item -> item.url.takeIf { u -> u.isNotBlank() }
+                                }
+                                val newItems = selected.items
+                                    .distinctBy { item -> item.id }
+                                    .filter { item ->
+                                        item.id !in curIds &&
+                                            (item.url.isBlank() || item.url !in curUrls)
+                                    }
+                                appended = newItems.isNotEmpty()
+                                val merged = it.copy(
+                                    items = it.items + newItems,
+                                    page = nextPage,
+                                    hasNext = sectionHasNext,
+                                    loadingMore = false,
+                                )
+                                mergedSection = merged
+                                merged
+                            } else {
+                                it
+                            }
+                        })
+                    }
+                    val merged = mergedSection ?: break
+                    if (appended) {
+                        appendedAny = true
+                        break
+                    }
+                    zeroNewProbes++
+                    if (!sectionHasNext || zeroNewProbes >= 2) {
+                        updateIfCurrentSelection(provider.key, epoch) { st ->
+                            st.copy(dynamicSections = st.dynamicSections.map {
+                                if (it.index == cur.index && it.name == cur.name &&
+                                    it.occurrence == cur.occurrence &&
+                                    it.page == merged.page
+                                ) it.copy(hasNext = false, loadingMore = false) else it
+                            })
+                        }
+                        break
+                    }
+                    cur = merged
                 }
-                if (appended && isCurrentSelection(provider.key, epoch)) {
+                if (appendedAny && isCurrentSelection(provider.key, epoch)) {
                     scheduleEnrichment()
                 }
             } catch (e: CancellationException) {
@@ -3670,7 +3968,9 @@ class HomeViewModel(
                 val noMore = (e as? EngineError)?.code == "no_content"
                 updateIfCurrentSelection(provider.key, epoch) { st ->
                     st.copy(dynamicSections = st.dynamicSections.map {
-                        if (it.index == section.index && it.name == section.name) {
+                        if (it.index == section.index && it.name == section.name &&
+                            it.occurrence == section.occurrence
+                        ) {
                             it.copy(loadingMore = false, hasNext = it.hasNext && !noMore)
                         } else {
                             it
@@ -3717,7 +4017,73 @@ class HomeViewModel(
     fun openUpdater() = onNavigate(HomeNav.Go("updater"))
     fun openProfile() = onNavigate(HomeNav.Go("profile"))
     fun openDock(route: String) = onNavigate(HomeNav.Go(route))
-    fun openSeeAll(kind: String) = onNavigate(HomeNav.SeeAll(kind))
+    /**
+     * See All carries the EXACT tapped rail identity: provider
+     * key (repoId|name of the painted feed), raw section index,
+     * name, occurrence, page, hasNext and the tapped items for
+     * instant paint. The old shape passed only the section name;
+     * MainActivity substituted the currently-selected provider
+     * and index -1, and Browse opened the first same-named
+     * section of a possibly different provider.
+     */
+    fun openSeeAllSection(section: HomeSection) {
+        val state = _uiState.value
+        val providerKey = state.feedKey ?: state.selectedKey ?: return
+        onNavigate(
+            HomeNav.SeeAll(
+                SeeAllRequest(
+                    kind = "section",
+                    providerKey = providerKey,
+                    sectionIndex = section.index,
+                    sectionName = section.name,
+                    occurrence = section.occurrence,
+                    page = section.page,
+                    hasNext = section.hasNext,
+                    items = section.items,
+                    title = section.name,
+                ),
+            ),
+        )
+    }
+
+    fun openSeeAllFixed(kind: String, items: List<HomeItem>, title: String) {
+        val state = _uiState.value
+        val providerKey = state.feedKey ?: state.selectedKey ?: return
+        onNavigate(
+            HomeNav.SeeAll(
+                SeeAllRequest(
+                    kind = kind,
+                    providerKey = providerKey,
+                    sectionIndex = -1,
+                    sectionName = "",
+                    occurrence = 0,
+                    page = 1,
+                    hasNext = null,
+                    items = items,
+                    title = title,
+                ),
+            ),
+        )
+    }
+
+    fun openSeeAllCw() {
+        val state = _uiState.value
+        onNavigate(
+            HomeNav.SeeAll(
+                SeeAllRequest(
+                    kind = "cw",
+                    providerKey = state.feedKey ?: state.selectedKey ?: "",
+                    sectionIndex = -1,
+                    sectionName = "",
+                    occurrence = 0,
+                    page = 1,
+                    hasNext = false,
+                    items = emptyList(),
+                    title = ZaynI18n.t("Continue Watching"),
+                ),
+            ),
+        )
+    }
 
     fun setPickerVisible(visible: Boolean) {
         _uiState.update { it.copy(showPicker = visible) }
@@ -3902,13 +4268,12 @@ class HomeViewModel(
         // Invalidate every in-flight cache write's generation:
         // a fetch spanning the switch must not cache the old
         // profile's feed into the cleared memory cache.
-        feedKeyGen.values.forEach { it.incrementAndGet() }
         // (v2.1.44 profile isolation) In-memory feed/progress
         // caches are profile data too: a cached feed of the old
         // profile's provider must never paint (or seed search
         // titles) under the new profile.
-        synchronized(feedCacheLock) { feedMem.clear() }
-        lastDiskWriteAt.clear()
+        SharedFeedCache.clearAll()
+        SharedEngineCalls.cancelAll()
         progressRows = emptyList()
         _uiState.update {
             it.copy(
