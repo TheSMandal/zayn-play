@@ -109,8 +109,8 @@ check('heal placeholder + push after fill', engine.includes('healPlaceholderRepo
   engine.includes('onRepoMetadataFilled') && main.includes('healPlaceholderRepos()') &&
   main.includes('onRepoMetadataFilled = {'));
 check('degraded ON rows', engine.includes('Degraded ON rows'));
-check('alternate host fallback cache-bypass', repoMgr.includes('alternateFetchUrl') &&
-  repoMgr.includes('forceNetwork = true'));
+check('manifest never jsdelivr fallback', !repoMgr.includes('alternateFetchUrl') &&
+  repoMgr.includes('manifest fetch raw retry'));
 check('manifest fetch excludes CF killer', repoMgr.includes(
   'Manifest/plugin-list JSON never goes through'));
 check('detail bounded + join + terminal error', provVm.includes('withTimeoutOrNull(75_000)') &&
