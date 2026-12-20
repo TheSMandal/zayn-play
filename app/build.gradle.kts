@@ -42,11 +42,11 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        // (v2.10.3-test1) Derived scheme major*1000+minor*100+patch
+        // (v2.10.3-test2) Derived scheme major*1000+minor*100+patch
         // (scripts/generate-update-manifest.js derivedVersionCode):
-        // 2.9.9 -> 2909, 2.10.0 -> 3000, so 2.10.3-test1 -> 3003.
+        // 2.9.9 -> 2909, 2.10.0 -> 3000, so 2.10.3-test2 -> 3003.
         versionCode = 3003
-        versionName = "2.10.3-test1"
+        versionName = "2.10.3-test2"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
