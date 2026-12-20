@@ -179,8 +179,13 @@ class AccountViewModel(
         // is 1900 KB (D1 row limit ~2 MB) — match it here.
         private const val MAX_SNAPSHOT_BYTES = 1900 * 1024
         // Bounded pull-merge retries after a 412/409 push
-        // conflict (another device pushed in between).
-        private const val MAX_SYNC_CONFLICT_RETRIES = 3
+        // conflict (another device pushed in between). Manual
+        // Sync gets a much larger budget: v2.9.8 exhausted its
+        // 3 retries on Samim's phone while another session kept
+        // writing during the pull->export->POST window, and
+        // surfaced "tap Sync again" instead of resolving.
+        private const val MAX_SYNC_CONFLICT_RETRIES = 6
+        private const val MAX_MANUAL_SYNC_CONFLICT_RETRIES = 15
     }
 
     private val _uiState = MutableStateFlow(AccountUiState())
@@ -248,6 +253,14 @@ class AccountViewModel(
     var onProfileSwitched: (() -> Unit)? = null
 
     private var cloudPushJob: Job? = null
+    /** True once the debounced job has left its delay and is
+     * inside (or queued for) the actual push. A schedule call
+     * then must NOT cancel it — cancelling a queued/running
+     * push and restarting the debounce is writer churn; the
+     * dirty flag alone is enough, the running push (or its
+     * dirty-recheck loop) exports the newer state. */
+    private val cloudPushExecuting =
+        java.util.concurrent.atomic.AtomicBoolean(false)
     private var startPullDone = false
 
     /** (v2.1.29 account provider state) Debounced quiet snapshot
@@ -257,7 +270,21 @@ class AccountViewModel(
      * never reached the account). No-op signed out; respects the
      * restore-failed upload block inside cloudBackupNow. */
     fun scheduleCloudBackup(immediate: Boolean = false) {
-        cloudPushJob?.cancel()
+        val previous = cloudPushJob
+        if (previous?.isActive == true && cloudPushExecuting.get()) {
+            // Push already queued/running: only persist the
+            // dirty flag. The push loop re-checks it after the
+            // current attempt and pushes again if it is newer
+            // than the export it just sent.
+            viewModelScope.launch(Dispatchers.IO) {
+                writeSetting(
+                    "cloudSyncDirtyAt",
+                    System.currentTimeMillis().toString(),
+                )
+            }
+            return
+        }
+        previous?.cancel()
         cloudPushJob = viewModelScope.launch(Dispatchers.IO) {
             // (v2.2.8 sync) Persisted dirty flag: process death
             // inside the debounce no longer loses the change.
@@ -286,7 +313,27 @@ class AccountViewModel(
                 // whenever the dirty flag stood — which this very
                 // schedule had just written — so the pull never
                 // ran and the push overwrote newer account state.
-                cloudBackupNow(force = true, quiet = true)
+                cloudPushExecuting.set(true)
+                try {
+                    while (true) {
+                        val pushStartedAt = System.currentTimeMillis()
+                        val pushed = cloudBackupNow(force = true, quiet = true)
+                        // Failed push: dirty flag stands for the
+                        // next trigger — never spin retrying here.
+                        if (!pushed) break
+                        // A change that landed after the export
+                        // (schedule only wrote the dirty flag
+                        // while this push ran) must not wait for
+                        // an unrelated trigger: push it now.
+                        loadSettingsAwait()
+                        val dirtyAt = settingString("cloudSyncDirtyAt", "")
+                            .toLongOrNull() ?: 0L
+                        if (dirtyAt <= pushStartedAt) break
+                        delay(500L)
+                    }
+                } finally {
+                    cloudPushExecuting.set(false)
+                }
             }
         }
     }
@@ -1481,7 +1528,10 @@ class AccountViewModel(
                 return@launch
             }
             _uiState.update { it.copy(backup = it.backup.copy(syncing = true, lastSyncError = null)) }
-            val ok = cloudBackupNow(force = true, quiet = false)
+            val ok = cloudBackupNow(
+                force = true, quiet = false,
+                conflictRetryLimit = MAX_MANUAL_SYNC_CONFLICT_RETRIES,
+            )
             _uiState.update { it.copy(backup = it.backup.copy(syncing = false)) }
             if (ok) {
                 toast(ZaynI18n.t("Synced ✓ — your settings are saved in the cloud"))
@@ -1523,11 +1573,13 @@ class AccountViewModel(
         quiet: Boolean,
         allowDuringRestore: Boolean = false,
         pullFirst: Boolean = true,
+        conflictRetryLimit: Int = MAX_SYNC_CONFLICT_RETRIES,
     ): Boolean = cloudBackupMutex.withLock {
         cloudBackupNowLocked(
             force = force, quiet = quiet,
             allowDuringRestore = allowDuringRestore,
             pullFirst = pullFirst, conflictAttempt = 0,
+            conflictRetryLimit = conflictRetryLimit,
         )
     }
 
@@ -1540,6 +1592,7 @@ class AccountViewModel(
         allowDuringRestore: Boolean = false,
         pullFirst: Boolean = true,
         conflictAttempt: Int = 0,
+        conflictRetryLimit: Int = MAX_SYNC_CONFLICT_RETRIES,
     ): Boolean {
         if (restoreFailedInSession) return false
         if (restoreInFlight && !allowDuringRestore) return false
@@ -1569,6 +1622,7 @@ class AccountViewModel(
             }
         }
         return try {
+            val exportStartedAt = System.currentTimeMillis()
             val export = callData("backupExport", JSONObject())
             val json = export.str("json", "")
             if (json.isBlank()) {
@@ -1604,7 +1658,7 @@ class AccountViewModel(
                 // of re-importing our own upload.
                 val newEtag = data.optJSONObject("json")?.str("etag", "")
                     ?.takeIf { it.isNotBlank() } ?: data.str("etag", "")
-                if (newEtag.isNotBlank()) lastSyncEtag = newEtag
+                if (newEtag.isNotBlank()) lastSyncEtag = normalizeSyncEtag(newEtag)
                 syncKnownAbsent = false
                 // The server stores the snapshot verbatim, so its
                 // hash is known: the next quiet pull recognises
@@ -1616,14 +1670,26 @@ class AccountViewModel(
                     .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
                     .format(java.util.Date())
                 writeSetting("cloudLastBackup", now)
-                writeSetting("cloudSyncDirtyAt", "")
+                // Only clear the dirty flag this export actually
+                // carried. A change made while the export/POST
+                // was in flight wrote a newer dirty stamp;
+                // clearing it would silently drop that change
+                // until an unrelated trigger.
+                loadSettingsAwait()
+                val dirtyAt = settingString("cloudSyncDirtyAt", "")
+                    .toLongOrNull() ?: 0L
+                if (dirtyAt <= exportStartedAt) {
+                    writeSetting("cloudSyncDirtyAt", "")
+                } else {
+                    scheduleCloudBackup(immediate = true)
+                }
                 _uiState.update { it.copy(backup = it.backup.copy(syncedAt = now, lastSyncError = null)) }
                 true
             } else if (status == 401) {
                 sessionExpired()
                 false
             } else if ((status == 412 || status == 409) &&
-                conflictAttempt < MAX_SYNC_CONFLICT_RETRIES
+                conflictAttempt < conflictRetryLimit
             ) {
                 // (v2.9.0 F1) Another device pushed between our
                 // pull and push: pull-merge its latest state
@@ -1631,10 +1697,15 @@ class AccountViewModel(
                 // the engine import, untouched here), then push
                 // the merged result with the fresh ETag. Bounded
                 // to MAX_SYNC_CONFLICT_RETRIES pull-merge
-                // retries with a small growing delay, so a busy
-                // account settles instead of failing on the
-                // first race — and never loops forever.
-                delay(400L * (conflictAttempt + 1))
+                // retries with growing, jittered delay, so two
+                // devices writing on similar cadences (admin
+                // poll / debounce) desynchronise instead of
+                // colliding on every attempt — and never loops
+                // forever.
+                val backoffMs = minOf(
+                    8_000L, 400L shl minOf(conflictAttempt, 5),
+                )
+                delay(backoffMs + (0L..750L).random())
                 lastSyncEtag = ""
                 lastSyncHash = ""
                 syncKnownAbsent = false
@@ -1651,6 +1722,7 @@ class AccountViewModel(
                         force = force, quiet = quiet,
                         pullFirst = false,
                         conflictAttempt = conflictAttempt + 1,
+                        conflictRetryLimit = conflictRetryLimit,
                     )
                 }
             } else if (status == 412 || status == 409) {
@@ -1658,10 +1730,23 @@ class AccountViewModel(
                 // text — never the Worker's raw message. The dirty
                 // flag stands, so the change retries on the next
                 // schedule / cold start / manual Sync.
-                _uiState.update {
-                    it.copy(backup = it.backup.copy(
-                        lastSyncError = "Another device updated your account — please tap Sync again",
-                    ))
+                if (!quiet) {
+                    // Manual Sync must never end at "tap again":
+                    // queue an automatic follow-up push; the
+                    // dirty flag it writes also survives process
+                    // death and retries on next open/resume.
+                    scheduleCloudBackup()
+                    _uiState.update {
+                        it.copy(backup = it.backup.copy(
+                            lastSyncError = "Another device is still updating — sync will finish automatically",
+                        ))
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(backup = it.backup.copy(
+                            lastSyncError = "Another device updated your account — please tap Sync again",
+                        ))
+                    }
                 }
                 false
             } else {
@@ -1841,7 +1926,7 @@ class AccountViewModel(
             // (v2.9.0 F1) Remember this snapshot's identity so
             // the push-back below carries its If-Match ETag.
             val restoreEtag = data.str("etag", "")
-            if (restoreEtag.isNotBlank()) lastSyncEtag = restoreEtag
+            if (restoreEtag.isNotBlank()) lastSyncEtag = normalizeSyncEtag(restoreEtag)
             syncKnownAbsent = false
             lastSyncHash = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(data.str("text", "").toByteArray(Charsets.UTF_8))
@@ -1920,6 +2005,15 @@ class AccountViewModel(
     /** Account the ETag/hash above belong to; a switch resets. */
     @Volatile private var syncIdentityEmail: String = ""
 
+    /** Canonical strong-ETag form: the Worker sends
+     * `"<sha256>"`; a weak prefix or missing quotes from any
+     * intermediary must not turn every If-Match into a
+     * deterministic 412. */
+    private fun normalizeSyncEtag(raw: String): String {
+        val core = raw.trim().removePrefix("W/").trim().trim('"')
+        return if (core.isBlank()) "" else "\"$core\""
+    }
+
     private fun resetSyncIdentity(email: String) {
         if (!email.equals(syncIdentityEmail, ignoreCase = true)) {
             syncIdentityEmail = email
@@ -1943,6 +2037,19 @@ class AccountViewModel(
      * (304 / 404 / unchanged / imported): cloudBackupNow's
      * blind-push guard keys on this. */
     suspend fun pullSync(fromPush: Boolean = false): Boolean {
+        // (v2.9.9) Pull and push are ONE sync operation: a
+        // quiet pull importing (and scheduling a push) while a
+        // manual Sync is between its own pull and POST changed
+        // local state under the export and fed the conflict
+        // loop. fromPush callers already hold the mutex.
+        return if (fromPush) {
+            pullSyncLocked(fromPush = true)
+        } else {
+            cloudBackupMutex.withLock { pullSyncLocked(fromPush = false) }
+        }
+    }
+
+    private suspend fun pullSyncLocked(fromPush: Boolean = false): Boolean {
         if (restoreInFlight) return false
         // Single-flight, but a push-path caller must not read
         // contention as failure and abort (or worse, push
@@ -1997,7 +2104,7 @@ class AccountViewModel(
                 .joinToString("") { "%02x".format(it) }
             val etag = data.str("etag", "")
             if (hash == lastSyncHash) {
-                if (etag.isNotBlank()) lastSyncEtag = etag
+                if (etag.isNotBlank()) lastSyncEtag = normalizeSyncEtag(etag)
                 if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
                 clearStaleSyncError()
                 return true
@@ -2019,7 +2126,7 @@ class AccountViewModel(
                 // Proven-empty account snapshot: remember its
                 // identity so a following push is preconditioned.
                 lastSyncHash = hash
-                if (etag.isNotBlank()) lastSyncEtag = etag
+                if (etag.isNotBlank()) lastSyncEtag = normalizeSyncEtag(etag)
                 syncKnownAbsent = false
                 clearStaleSyncError()
                 return true
@@ -2030,7 +2137,7 @@ class AccountViewModel(
             )
             if (imported.optInt("reposFailed", 0) > 0) return false
             lastSyncHash = hash
-            if (etag.isNotBlank()) lastSyncEtag = etag
+            if (etag.isNotBlank()) lastSyncEtag = normalizeSyncEtag(etag)
             syncKnownAbsent = false
             clearRestoreFailed()
             loadSettings()
