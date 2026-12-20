@@ -107,10 +107,10 @@ check('CNC browse viewport', bvm.includes('fun prioritizeVisibleTitles') && list
 // DNS
 check('DNS seed google', smart.includes('else -> "google"'));
 check('DNS unpin imgcdn', !smart.includes('h == "imgcdn.kim"'));
-check('DNS demote dead incumbent', smart.includes('demote at once') && smart.includes('switchIncumbent(host, candidate)'));
+check('DNS demote dead incumbent', smart.includes('Every earlier candidate provably failed') && smart.includes('switchIncumbent(host, best.candidate)'));
 check('DNS broken switch gate', smart.includes('incumbentBroken'));
-check('DNS answer cache 60s + clear', smart.includes('60_000L) return ips') && smart.includes('fun clearAnswerCache'));
-check('DNS manual fallback', doh.includes('class FallbackDns') && poster.includes('Manual DoH bounded fallback'));
+check('DNS answer cache 60s + clear', smart.includes('ANSWER_TTL_MS = 60_000L') && smart.includes('fun clearAnswerCache'));
+check('DNS manual fallback', doh.includes('class FallbackDns') && poster.includes('boundedSystemLookup(hostname, 3_000L)'));
 check('DNS cloudflare ipv4 bootstrap', !doh.includes('2606:4700') && !poster.includes('2606:4700'));
 check('DNS cloud automatic wired', cloud.includes('9 -> {') && cloud.includes('dns(SmartDns)'));
 check('DNS poster default automatic', poster.includes('dnsMode: Int = 9'));
