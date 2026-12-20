@@ -95,24 +95,40 @@ object ZaynBackup {
             healthDetail.optJSONObject(hdKeys.next())?.remove("lastError")
         }
         val repos = JSONArray()
+        // (v2.9.7 delete-stays-deleted) Export each repo's
+        // addedAt (explicit-add time from the side map) so the
+        // importing device can compare it against the deletion
+        // tombstone — and never export a tombstoned repo whose
+        // addedAt is not newer than the tombstone: a stale local
+        // copy riding the snapshot is what resurrected deleted
+        // repos on other devices. Legacy repos with no addedAt
+        // export without the field (import treats them as
+        // older than any tombstone).
+        val repoTombstones = store.readJsonMap("zayn/repoTombstones")
+        val repoAddedAt = store.readJsonMap("zayn/repoAddedAt")
         for (repo in com.lagradost.cloudstream3.plugins.RepositoryManager.getRepositories()) {
+            val canonical = com.lagradost.cloudstream3.plugins
+                .RepositoryManager.canonicalRepoUrl(repo.url)
+            val tombAt = repoTombstones.optLong(canonical, 0L)
+            val addedAt = repoAddedAt.optLong(canonical, 0L)
+            if (tombAt > 0L && addedAt <= tombAt) continue
             // (v2.1.39 sync audit) icon/description ride too, so a
             // restore can store the full repo record offline
             // instead of re-fetching the manifest at login.
-            repos.put(
-                JSONObject()
-                    .put("name", repo.name)
-                    // (v2.9.0) Export the ORIGINAL link; import
-                    // canonicalises identity on store, so provOn
-                    // keys still match on the restoring device.
-                    .put(
-                        "url",
-                        com.lagradost.cloudstream3.plugins.RepositoryManager
-                            .displayUrlFor(repo.url),
-                    )
-                    .put("iconUrl", repo.iconUrl ?: JSONObject.NULL)
-                    .put("description", repo.description ?: JSONObject.NULL),
-            )
+            val row = JSONObject()
+                .put("name", repo.name)
+                // (v2.9.0) Export the ORIGINAL link; import
+                // canonicalises identity on store, so provOn
+                // keys still match on the restoring device.
+                .put(
+                    "url",
+                    com.lagradost.cloudstream3.plugins.RepositoryManager
+                        .displayUrlFor(repo.url),
+                )
+                .put("iconUrl", repo.iconUrl ?: JSONObject.NULL)
+                .put("description", repo.description ?: JSONObject.NULL)
+            if (addedAt > 0L) row.put("addedAt", addedAt)
+            repos.put(row)
         }
         // (v2.7.3 account isolation) Stamp whose data this is, so a
         // restore under a different account can be refused outright.
