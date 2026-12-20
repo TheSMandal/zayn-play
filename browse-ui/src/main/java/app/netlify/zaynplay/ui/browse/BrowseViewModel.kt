@@ -8,7 +8,6 @@ import app.netlify.zaynplay.ui.home.CncTitleResolver
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.FeedCacheCodec
 import app.netlify.zaynplay.ui.home.FeedLaunchOrder
-import app.netlify.zaynplay.ui.home.FeedSectionGate
 import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.HomeFilter
 import app.netlify.zaynplay.ui.home.HomeItem
@@ -792,6 +791,21 @@ class BrowseViewModel(
                         params.toString()
                 },
                 catalog = method == "repos" || method == "repoProviders",
+                // Section permit held by the flight, not by each
+                // waiter (see SharedEngineCalls): fan-out callers
+                // must NOT wrap this in the gate again.
+                section = method == "homeFeedSection",
+                // Execution budget per arm, each above the
+                // engine dispatch cap for that arm (repoProviders
+                // 120 s, homeFeed 60/180 s, homeFeedSection
+                // 45/165 s); local arms and homeFeedSections have
+                // no engine cap, so this is their only bound.
+                timeoutMs = when (method) {
+                    "repos", "providersLocal" -> 30_000L
+                    "repoProviders" -> 135_000L
+                    "homeFeedSection", "homeFeedSections" -> 180_000L
+                    else -> SharedEngineCalls.DEFAULT_TIMEOUT_MS
+                },
             ) { engine.call(method, params, nextRequestId(method)) }
         } else {
             engine.call(method, params, nextRequestId(method))
@@ -1355,7 +1369,11 @@ class BrowseViewModel(
             }
         } else {
             coroutineScope {
-                val sem = FeedSectionGate.semaphore // (v2.4.7) one global section budget, Home + Browse
+                // (v2.4.7) One global section budget, Home + Browse —
+                // held by each section FLIGHT inside SharedEngineCalls,
+                // never by the waiters here: duplicate Home+Browse
+                // waiters on one section used to each hold a permit
+                // awaiting the same flight and starve distinct rails.
                 // (v2.9.1 speed) Hero/first rails launch first
                 // (Home twin, FeedLaunchOrder); merge/display
                 // stays canonical index order via byIndex and
@@ -1366,51 +1384,49 @@ class BrowseViewModel(
                     sectionCount,
                 ).map { i ->
                     async {
-                        sem.withPermit {
-                            try {
-                                val data = callData(
-                                    "homeFeedSection",
-                                    JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1)
-                                        .put("sectionIndex", i),
-                                )
-                                val secs = parseFeedSections(data, provider)
-                                // (v2.1.74) Cache partial sections as
-                                // they land (stale timestamp), so a
-                                // cancelled/slow load still leaves a
-                                // paintable feed for List/Similar.
-                                // (v2.6.5 perf) Snapshot under the
-                                // lock; arrived/cache work outside
-                                // it, disk write throttled. The
-                                // fuller-cache guard below keeps a
-                                // smaller late snapshot from
-                                // replacing a larger cached partial.
-                                val snapshot = synchronized(byIndex) {
-                                    byIndex[i] = secs
-                                    HashMap(byIndex)
-                                }
-                                val arrived = (0 until sectionCount)
-                                    .flatMap { snapshot[it] ?: emptyList() }
-                                cacheFeed(
-                                    provider.key, arrived,
-                                    System.currentTimeMillis() - FEED_FRESH_MS,
-                                    diskThrottleMs = 2_000L,
-                                    complete = false, gen = gen,
-                                    profileKey = profileKey,
-                                )
-                                i to secs
-                            } catch (e: TimeoutCancellationException) {
-                                // (v2.6.2) Section timeout =
-                                // missing section, not dead feed.
-                                if (!currentCoroutineContext().isActive) throw e
-                                i to emptyList<HomeSection>()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                if ((e as? EngineError)?.code == "no_content") {
-                                    synchronized(legitEmpty) { legitEmpty.add(i) }
-                                }
-                                i to emptyList<HomeSection>()
+                        try {
+                            val data = callData(
+                                "homeFeedSection",
+                                JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1)
+                                    .put("sectionIndex", i),
+                            )
+                            val secs = parseFeedSections(data, provider)
+                            // (v2.1.74) Cache partial sections as
+                            // they land (stale timestamp), so a
+                            // cancelled/slow load still leaves a
+                            // paintable feed for List/Similar.
+                            // (v2.6.5 perf) Snapshot under the
+                            // lock; arrived/cache work outside
+                            // it, disk write throttled. The
+                            // fuller-cache guard below keeps a
+                            // smaller late snapshot from
+                            // replacing a larger cached partial.
+                            val snapshot = synchronized(byIndex) {
+                                byIndex[i] = secs
+                                HashMap(byIndex)
                             }
+                            val arrived = (0 until sectionCount)
+                                .flatMap { snapshot[it] ?: emptyList() }
+                            cacheFeed(
+                                provider.key, arrived,
+                                System.currentTimeMillis() - FEED_FRESH_MS,
+                                diskThrottleMs = 2_000L,
+                                complete = false, gen = gen,
+                                profileKey = profileKey,
+                            )
+                            i to secs
+                        } catch (e: TimeoutCancellationException) {
+                            // (v2.6.2) Section timeout =
+                            // missing section, not dead feed.
+                            if (!currentCoroutineContext().isActive) throw e
+                            i to emptyList<HomeSection>()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if ((e as? EngineError)?.code == "no_content") {
+                                synchronized(legitEmpty) { legitEmpty.add(i) }
+                            }
+                            i to emptyList<HomeSection>()
                         }
                     }
                 }
@@ -1467,9 +1483,11 @@ class BrowseViewModel(
                 }
             } else if (missing.isNotEmpty()) {
                 coroutineScope {
-                    val sem = FeedSectionGate.semaphore
+                    // Section permits are held by the retry
+                    // flights themselves (SharedEngineCalls),
+                    // not by waiters.
                     missing.map { i ->
-                        async { sem.withPermit { retrySection(i) } }
+                        async { retrySection(i) }
                     }.forEach { it.await() }
                 }
             }
