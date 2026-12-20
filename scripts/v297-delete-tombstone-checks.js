@@ -29,15 +29,15 @@ const main = read('app/src/main/java/app/netlify/zaynplay/MainActivity.kt');
 const worker = read('cloud/worker.js');
 
 // ---- version ----
-check('version 2.10.0/3000',
-  read('app/build.gradle.kts').includes('versionCode = 3000') &&
-  read('app/build.gradle.kts').includes('versionName = "2.10.0"'));
+check('version 2.10.1/3001',
+  read('app/build.gradle.kts').includes('versionCode = 3001') &&
+  read('app/build.gradle.kts').includes('versionName = "2.10.1"'));
 const readme = read('README.md');
-check('readme badge 2.10.0', readme.includes('badge/version-2.10.0'));
+check('readme badge 2.10.0', readme.includes('badge/version-2.10.1'));
 check('readme changelog generic, no admin/ban mention',
   !/admin|ban/i.test(readme.slice(
-    readme.indexOf("## What's new in v2.10.0"),
-    readme.indexOf("## What's new in v2.9.6"))));
+    readme.indexOf("## What's new in v2.10.1"),
+    readme.indexOf("## What's new in v2.10.0"))));
 
 // ---- (1) addedAt side map + tombstone comparison ----
 check('addedAt side map exists', eng.includes('"zayn/repoAddedAt"'));
@@ -69,7 +69,7 @@ check('hideRepoInOtherProfiles stamps hiddenReposAt',
 check('profile create stamps hiddenReposAt',
   profiles.includes('.put("hiddenReposAt", now)'));
 check('admin per-profile delete stamps hiddenReposAt',
-  eng.includes('settings.put(\n                                "hiddenReposAt",'));
+  eng.includes('settings.put("hiddenReposAt", applyAtMs)'));
 check('per-profile repoRemove stamps hiddenReposAt',
   eng.includes('store.setSetting("hiddenReposAt", System.currentTimeMillis())'));
 
@@ -100,7 +100,7 @@ check('per-profile hide does not forget admin repo',
   removeLocked.indexOf('perProfile') <
   removeLocked.indexOf('store.forgetAdminRepo'));
 check('admin delete captures canonical id before removal',
-  eng.includes('val ridBefore = findRepo(url)') &&
+  eng.includes('val ridBefore = canonicalRidForUrl(url)') &&
   eng.includes('store.forgetAdminRepo(email, ridBefore)'));
 
 // ---- (5) admin add replay + unhide guards (app) ----
@@ -110,8 +110,7 @@ check('replayed add older than tombstone skipped',
   eng.includes('explicitAtMs in 1..tombAt') &&
   eng.includes('"deleted_after_command"'));
 check('set_provider/all ON unhide newer-than-hide only',
-  eng.includes('unhideRepoIfNewer(r, atMs)') &&
-  eng.includes('unhideRepoIfNewer(rid, atMs)') &&
+  eng.includes('unhideRepoIfNewer(rid, cmdAtMs, applyAtMs)') &&
   eng.includes('unhideInBundleIfNewer('));
 
 // ---- offline dirty queue ----
