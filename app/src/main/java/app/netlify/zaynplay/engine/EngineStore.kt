@@ -713,10 +713,23 @@ class EngineStore(context: Context) : HomeSettings {
         "default"
     }
 
-    private fun feedCacheFile(providerKey: String): java.io.File {
+    // Disk feed writes are SERIALISED: Home + Browse partial /
+    // complete / retry writes for the same provider used to race
+    // on one shared ".tmp" name and whichever rename landed last
+    // won, so an older partial could overwrite a newer complete
+    // feed (or tear the file). One lock + a unique tmp name +
+    // the monotonic guard in writeFeedCacheLocked close that.
+    private val feedCacheLock = Any()
+
+    override fun feedCacheProfileKey(): String = activeProfileKey()
+
+    private fun feedCacheFile(
+        providerKey: String,
+        profileKey: String = activeProfileKey(),
+    ): java.io.File {
         val dir = java.io.File(context.filesDir, "feed-cache")
         val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest("${activeProfileKey()}|$providerKey".toByteArray(Charsets.UTF_8))
+            .digest("$profileKey|$providerKey".toByteArray(Charsets.UTF_8))
         val name = digest.joinToString("") { "%02x".format(it) } + ".json"
         return java.io.File(dir, name)
     }
@@ -736,14 +749,73 @@ class EngineStore(context: Context) : HomeSettings {
     }
 
     override fun writeFeedCache(providerKey: String, json: String) {
+        writeFeedCache(providerKey, json, activeProfileKey())
+    }
+
+    override fun writeFeedCache(
+        providerKey: String,
+        json: String,
+        profileKey: String,
+    ) {
+        // The profile identity is the one captured by the caller
+        // when the feed was fetched, never re-resolved here: a
+        // switch between fetch and this async write must not
+        // file the old profile's feed under the new profile.
+        synchronized(feedCacheLock) {
+            writeFeedCacheLocked(providerKey, json, profileKey)
+        }
+    }
+
+    private fun writeFeedCacheLocked(
+        providerKey: String,
+        json: String,
+        profileKey: String,
+    ) {
         try {
             if (json.isBlank() || json.length > 2_000_000) return
-            val file = feedCacheFile(providerKey)
+            val file = feedCacheFile(providerKey, profileKey)
             val dir = file.parentFile ?: return
             if (!dir.exists()) dir.mkdirs()
+            // Monotonic guard: never let an older write replace
+            // a newer feed. Partial feeds carry a stale `at`
+            // (fetch time minus the fresh window), so a partial
+            // landing after the complete feed of the same load
+            // is older by construction and is dropped; a
+            // same-generation complete write with fewer items
+            // than the retry merge already on disk is dropped
+            // too. Legacy files without complete/gen/items keep
+            // the plain `at` comparison.
+            val incoming = try { JSONObject(json) } catch (e: Exception) { null }
+            if (incoming != null && file.isFile && file.length() in 1..2_000_000L) {
+                val existing = try {
+                    JSONObject(file.readText(Charsets.UTF_8))
+                } catch (e: Exception) {
+                    null
+                }
+                if (existing != null) {
+                    val inAt = incoming.optLong("at", 0L)
+                    val exAt = existing.optLong("at", 0L)
+                    val inComplete = incoming.optBoolean("complete", true)
+                    val exComplete = existing.optBoolean("complete", true)
+                    val inGen = incoming.optLong("gen", 0L)
+                    val exGen = existing.optLong("gen", 0L)
+                    val inItems = incoming.optInt("items", -1)
+                    val exItems = existing.optInt("items", -1)
+                    if (exAt > inAt) return
+                    if (!inComplete && exComplete && exAt >= inAt) return
+                    if (inComplete && exComplete && inGen != 0L &&
+                        inGen == exGen && exItems > inItems && inItems >= 0
+                    ) return
+                }
+            }
             // Atomic publish: a killed write never leaves a torn
-            // feed for the next cold start to paint.
-            val tmp = java.io.File(dir, file.name + ".tmp")
+            // feed for the next cold start to paint. Unique tmp
+            // name per write (the lock already serialises, this
+            // also survives a killed process leaving a tmp).
+            val tmp = java.io.File(
+                dir,
+                file.name + "." + System.nanoTime() + ".tmp",
+            )
             tmp.writeText(json, Charsets.UTF_8)
             if (!tmp.renameTo(file)) {
                 tmp.delete()
