@@ -102,10 +102,10 @@ object ZaynBackup {
         // addedAt is not newer than the tombstone: a stale local
         // copy riding the snapshot is what resurrected deleted
         // repos on other devices. Legacy repos with no addedAt
-        // export without the field (import treats them as
-        // older than any tombstone).
+        // export addedAt=0 (import orders it against the
+        // tombstone / legacy snapshot presence).
         val repoTombstones = store.readJsonMap("zayn/repoTombstones")
-        val repoAddedAt = store.readJsonMap("zayn/repoAddedAt")
+        val repoAddedAt = store.repoAddedAtMap()
         for (repo in com.lagradost.cloudstream3.plugins.RepositoryManager.getRepositories()) {
             val canonical = com.lagradost.cloudstream3.plugins
                 .RepositoryManager.canonicalRepoUrl(repo.url)
@@ -141,7 +141,7 @@ object ZaynBackup {
                 )
                 .put("iconUrl", repo.iconUrl ?: JSONObject.NULL)
                 .put("description", repo.description ?: JSONObject.NULL)
-            if (addedAt > 0L) row.put("addedAt", addedAt)
+            row.put("addedAt", addedAt)
             repos.put(row)
         }
         // Export scrub (top level; bundles scrub in
