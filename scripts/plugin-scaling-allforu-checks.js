@@ -34,7 +34,7 @@ check('applicationContext is dummy, not real', pg.includes('override fun getAppl
   pg.includes('class SanitizedApplication') && pg.includes('class SanitizedLoadContext'));
 check('lifecycle registration swallowed generic', pg.includes('registerActivityLifecycleCallbacks') &&
   pg.includes('suppressed Application lifecycle registration (generic popup guard)'));
-check('base context not unwrappable', (pg.match(/override fun getBaseContext\(\): Context = this/g) || []).length === 2);
+check('base context terminating terminal', !pg.includes('getBaseContext(): Context = this') && pg.includes('SanitizedTerminalContext') && (pg.match(/getBaseContext\(\): Context = terminal/g)||[]).length>=2);
 check('derived contexts re-wrapped', (pg.match(/createConfigurationContext/g) || []).length >= 2 &&
   (pg.match(/createDeviceProtectedStorageContext/g) || []).length >= 2);
 check('telegram intents dropped', pg.includes('isSuppressedIntent') && pg.includes('host == "t.me"') &&
@@ -54,7 +54,7 @@ check('donation starvation preserved', pm.includes('Donation suppression, prong 
 
 // ---- scaling bounds ----
 check('download gate', pm.includes('pluginDownloadGate = Semaphore(4)') && pm.includes('pluginDownloadGate.withPermit'));
-check('dex gate', pm.includes('pluginDexGate = Semaphore(4)') && pm.includes('pluginDexGate.withPermit { loadPluginGated'));
+check('dex gate', pm.includes('pluginDexGate = Semaphore(4)') && pm.includes('pluginDexGate.withPermitTimeout'));
 check('local load bounded', pm.includes('localLoadGate = Semaphore(4)'));
 check('manifest fetch bounded', rm.includes('manifestFetchGate = Semaphore(4)') && rm.includes('pluginListFetchGate = Semaphore(6)'));
 check('pluginLists gated', rm.includes('pluginListFetchGate.withPermit'));
