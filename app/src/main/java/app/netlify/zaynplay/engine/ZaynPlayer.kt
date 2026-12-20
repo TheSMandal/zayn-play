@@ -195,6 +195,14 @@ class ZaynPlayer(
     // whole process. cronetReleaseId is the CS monotonic guard:
     // a new play cancels the pending shutdown by bumping it.
     @Volatile private var cronetReleaseId = 0
+    // (Smart Bypass TEST) Network generation the live Cronet
+    // engine was created on. Cronet keeps its own DNS cache,
+    // connection pool and QUIC state; after a WiFi<->mobile
+    // switch that state belongs to the old network. The
+    // engine is never killed mid-play for this: the next
+    // play's cronetEngine() recreates it when the
+    // generation moved (same shape as forceOkHttp replay).
+    @Volatile private var cronetNetworkGeneration = -1L
     // (v1.0.14 CAUSE-1) player is read off the main thread by
     // hasActiveMedia() (bridge IO thread) — it must be volatile.
     @Volatile private var player: ExoPlayer? = null
@@ -368,6 +376,16 @@ class ZaynPlayer(
     // ever computes against the previous video's size.
     @Volatile private var lastVideoW = 0
     @Volatile private var lastVideoH = 0
+    // Rotation-corrected DISPLAY size (90/270 unapplied rotation
+    // swaps width/height), set only in onVideoSizeChanged — the
+    // same correction the playerVideoSize event already reports.
+    // lastVideoW/H stay the coded size (aspect transform + the
+    // quality chip's height derive from them, unchanged); the
+    // snapshot carries both pairs so the player UI can make
+    // portrait decisions on the display size. Reset with
+    // lastVideoW/H on every play().
+    @Volatile private var lastDisplayVideoW = 0
+    @Volatile private var lastDisplayVideoH = 0
     @Volatile private var aspectMode = "fill"
     // (v2.3.9 owner: portrait video plays in PORTRAIT MODE, only
     // such videos) Supersedes the v2.3.5 horizontal-fill: Samim
@@ -1500,11 +1518,13 @@ class ZaynPlayer(
             // back. MainActivity guards phone-only + no-op when
             // the orientation already matches.
             val rotated = videoSize.unappliedRotationDegrees % 180 != 0
+            lastDisplayVideoW = if (rotated) videoSize.height else videoSize.width
+            lastDisplayVideoH = if (rotated) videoSize.width else videoSize.height
             onEvent(
                 "playerVideoSize",
                 JSONObject()
-                    .put("videoW", if (rotated) videoSize.height else videoSize.width)
-                    .put("videoH", if (rotated) videoSize.width else videoSize.height),
+                    .put("videoW", lastDisplayVideoW)
+                    .put("videoH", lastDisplayVideoH),
             )
             // Original resolution reaches Stream Info immediately,
             // not at the next 1 s ticker push.
@@ -1939,6 +1959,13 @@ class ZaynPlayer(
     // OkHttp, so playback can never break on Cronet alone.
     private fun cronetEngine(): CronetEngine? {
         cronetReleaseId++
+        if (cronetEngineInstance != null &&
+            cronetNetworkGeneration !=
+            app.netlify.zaynplay.ui.home.SmartDns
+                .networkGeneration.get()
+        ) {
+            shutdownCronetNow("network-change")
+        }
         cronetEngineInstance?.let { return it }
         return try {
             val dir = File(context.cacheDir, "CronetEngine")
@@ -1958,6 +1985,9 @@ class ZaynPlayer(
                 )
                 .build().also {
                     cronetEngineInstance = it
+                    cronetNetworkGeneration =
+                        app.netlify.zaynplay.ui.home.SmartDns
+                            .networkGeneration.get()
                     EngineLogger.log("player", "CronetEngine created (CloudStream engine)")
                 }
         } catch (t: Throwable) {
@@ -3041,6 +3071,8 @@ class ZaynPlayer(
             // transform, never the stale one.
             lastVideoW = 0
             lastVideoH = 0
+            lastDisplayVideoW = 0
+            lastDisplayVideoH = 0
             // (v2.1.53 pinch zoom) A new play starts un-zoomed.
             userZoom = 1f
             applyAspectTransform()
@@ -3896,6 +3928,9 @@ class ZaynPlayer(
         .put("live", lastIsLive)
         .put("videoW", lastVideoW)
         .put("videoH", lastVideoH)
+        .put("displayVideoW", lastDisplayVideoW)
+        .put("displayVideoH", lastDisplayVideoH)
+        .put("playGeneration", playGeneration)
         .put("muted", muted)
         .put("qualityLabel", lastQuality)
         .put("source", lastSource)
