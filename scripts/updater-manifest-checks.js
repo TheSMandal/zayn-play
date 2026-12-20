@@ -30,10 +30,10 @@ const settings = read('account-ui/src/main/java/app/netlify/zaynplay/ui/account/
 const doh = read('app/src/main/java/com/lagradost/cloudstream3/network/DohProviders.kt');
 
 // --- version / README -------------------------------------------------
-check('version 2.10.0/3000', gradle.includes('versionCode = 3000') && gradle.includes('versionName = "2.10.0"'));
-check('readme badge 2.10.0', readme.includes('badge/version-2.10.0'));
+check('version 2.10.1/3001', gradle.includes('versionCode = 3001') && gradle.includes('versionName = "2.10.1"'));
+check('readme badge 2.10.0', readme.includes('badge/version-2.10.1'));
 const whatsNew = [...readme.matchAll(/## What's new in v([\d.]+)/g)].map((m) => m[1]);
-check('readme last3 whats-new', JSON.stringify(whatsNew) === '["2.10.0","2.9.9","2.9.8"]');
+check('readme last3 whats-new', JSON.stringify(whatsNew) === '["2.10.1","2.10.0","2.9.9"]');
 
 // --- updater routes ---------------------------------------------------
 check('no github REST api in updater', !updater.includes('api.github.com'));
@@ -103,7 +103,7 @@ check('add canonicalizes identity', repoMgr.includes('val canonical = canonicalR
 check('metadata never downgrades', repoMgr.includes('incoming.iconUrl?.takeIf { it.isNotBlank() }') &&
   repoMgr.includes('manifest.iconUrl?.takeIf { it.isNotBlank() }'));
 check('display url in repos/repoJson', (engine.match(/displayUrlFor\(repo\.url\)/g) || []).length >= 2);
-check('export original url', backup.includes('displayUrlFor(repo.url)'));
+check('export canonical url + displayUrl', backup.includes('.put("url", canonical)') && backup.includes('"displayUrl"') && backup.includes('displayUrlFor(repo.url)'));
 check('import heals existing', engine.includes('backupImport repo heal failed'));
 check('heal placeholder + push after fill', engine.includes('healPlaceholderRepos') &&
   engine.includes('onRepoMetadataFilled') && main.includes('healPlaceholderRepos()') &&
