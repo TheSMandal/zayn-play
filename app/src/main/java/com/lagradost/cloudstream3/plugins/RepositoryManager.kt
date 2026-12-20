@@ -759,43 +759,34 @@ object RepositoryManager {
         // jsDelivr branch mirror first: @main there is CDN-cached
         // for hours, so a provider removed from the repo kept
         // reappearing after delete + re-add (owner-proven).
-        // Raw GitHub is primary (fresh, no-cache below);
-        // jsDelivr remains only the failure fallback, and the
-        // GitHub Proxy setting still applies to plugin files.
+        // Raw GitHub is the ONLY manifest source (fresh,
+        // no-cache below); jsDelivr @main is never used for a
+        // manifest/plugin list. The GitHub Proxy setting
+        // still applies to plugin files.
         val converted = convertRawGitUrl(url)
         val primary = rawFormOfJsDelivr(converted) ?: converted
         if (!primary.startsWith("https://", ignoreCase = true)) {
             throw RepoLoadException(RepoLoadError.NETWORK)
         }
+        // (v2.9.9) NEVER fall back to the jsDelivr branch
+        // mirror for a manifest/plugin list: @main there can
+        // stay stale for hours (owner-proven: raw plugins.json
+        // had 15 providers, jsDelivr @main still served 17, so
+        // Refresh reconciled against the stale list and removed
+        // providers stayed). A raw failure retries raw once,
+        // then fails honestly - last-good rows stay, and the
+        // next Refresh reconciles against fresh truth.
         try {
             return fetchTextOnce(primary, forceNetwork)
         } catch (e: RepoLoadException) {
-            // (v2.9.0) Alternate-host fallback: raw and jsDelivr
-            // serve the identical file, but only one was ever
-            // tried — with GitHub Proxy OFF the fetch went to raw
-            // only, so an ISP/DNS block on raw.githubusercontent
-            // .com left the repo at 0 providers forever while the
-            // jsDelivr copy was healthy (and vice versa with the
-            // proxy ON). One retry on the other host, cache-bypass
-            // so a poisoned/stale cache entry cannot replay the
-            // failure. Parse failures never reach here (fetchText
-            // does not parse), so a genuinely broken manifest is
-            // not masked.
-            val alternate = alternateFetchUrl(primary) ?: throw e
+            if (e.kind != RepoLoadError.NETWORK) throw e
             EngineLogger.log(
                 "repo",
-                "manifest fetch fallback host=${alternate.substringAfter("://").substringBefore("/")}",
+                "manifest fetch raw retry host=" +
+                    primary.substringAfter("://").substringBefore("/"),
             )
-            return fetchTextOnce(alternate, forceNetwork = true)
+            return fetchTextOnce(primary, forceNetwork = true)
         }
-    }
-
-    /** The other spelling of a GitHub raw/jsDelivr URL, or null
-     * when the URL has no alternate host. */
-    private fun alternateFetchUrl(fetchUrl: String): String? {
-        rawFormOfJsDelivr(fetchUrl)?.let { return it }
-        val converted = convertRawGitUrlAlways(fetchUrl)
-        return converted.takeIf { it != fetchUrl }
     }
 
     private suspend fun fetchTextOnce(fetchUrl: String, forceNetwork: Boolean): String {
@@ -820,15 +811,18 @@ object RepositoryManager {
         // and a cache-bust query on force (add/refresh) so no
         // CDN edge (raw 5-min / jsDelivr branch) can replay a
         // stale provider list with removed providers in it.
-        val bustUrl = if (forceNetwork) {
-            fetchUrl + (if (fetchUrl.contains("?")) "&" else "?") +
-                "zp=" + System.currentTimeMillis()
-        } else fetchUrl
+        // Always cache-bust: a manifest decides which
+        // providers exist, so no CDN edge may replay an older
+        // list on any fetch, forced or not.
+        val bustUrl = fetchUrl +
+            (if (fetchUrl.contains("?")) "&" else "?") +
+            "zp=" + System.currentTimeMillis()
         val request = okhttp3.Request.Builder()
             .url(bustUrl)
             .header("User-Agent", com.lagradost.cloudstream3.USER_AGENT)
             .header("Accept", "application/json")
-            .header("Cache-Control", "no-cache")
+            .header("Cache-Control", "no-cache, no-store, max-age=0")
+            .header("Pragma", "no-cache")
             .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
             .build()
         val response = try {
