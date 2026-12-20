@@ -231,6 +231,13 @@ class ZaynCloud(
             EngineLogger.log("cloud", "signOut refused: account banned, token kept for ban popup")
             return JSONObject().put("signedOut", false).put("banned", true)
         }
+        // Tag local data with its owner BEFORE the token goes, in
+        // the one central sign-out path — every caller (manual,
+        // session-expired, boot validation, ban watcher) leaves a
+        // marker, so a same-account return preserves repos/data
+        // and only a proven different account wipes.
+        val email = store.accountEntry(PROVIDER)?.str("email", "") ?: ""
+        if (email.isNotBlank()) store.setDataOwner("", email)
         store.removeAccount(PROVIDER)
         return JSONObject().put("signedOut", true)
     }
