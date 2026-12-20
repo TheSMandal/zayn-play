@@ -1314,8 +1314,8 @@ class SanitizedTerminalContext(
     override fun checkCallingOrSelfUriPermission(uri: Uri, modeFlags: Int): Int =
         real.checkCallingOrSelfUriPermission(uri, modeFlags)
 
-    fun checkUriPermission(
-        uri: Uri,
+    override fun checkUriPermission(
+        uri: Uri?,
         readPermission: String?,
         writePermission: String?,
         pid: Int,
@@ -1359,8 +1359,8 @@ class SanitizedTerminalContext(
         real.enforceUriPermission(uri, pid, uid, modeFlags, message)
     }
 
-    fun enforceUriPermission(
-        uri: Uri,
+    override fun enforceUriPermission(
+        uri: Uri?,
         readPermission: String?,
         writePermission: String?,
         pid: Int,
