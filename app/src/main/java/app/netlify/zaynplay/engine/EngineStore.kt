@@ -3,6 +3,8 @@ package app.netlify.zaynplay.engine
 import android.content.Context
 import app.netlify.zaynplay.ThemePrefs
 import app.netlify.zaynplay.ui.home.HomeSettings
+import com.lagradost.cloudstream3.plugins.RepositoryManager
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -1453,6 +1455,44 @@ class EngineStore(context: Context) : HomeSettings {
         return removedAt > 0L && incomingAt <= removedAt
     }
 
+
+    /** (v2.10.1 export tombstone scrub) Repo-deletion
+     * tombstones keyed by canonical repo id: a deleted repo's
+     * provider rows must not ride the snapshot / a profile
+     * bundle either — the export filtered the repo row itself
+     * but its ON keys still exported, and the admin view (and
+     * the importing device) resurrected its providers. */
+    fun repoTombstoneRids(): Map<String, Long> {
+        val raw = readJsonMap(KEY_REPO_TOMBSTONES)
+        if (raw.length() == 0) return emptyMap()
+        val out = mutableMapOf<String, Long>()
+        for (k in raw.keys().asSequence().toList()) {
+            val at = raw.optLong(k, 0L)
+            if (at <= 0L) continue
+            val canonical = RepositoryManager.canonicalRepoUrl(k)
+            val hex = MessageDigest.getInstance("SHA-256")
+                .digest(canonical.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            val rid = "repo-" + hex.take(16)
+            if (at > (out[rid] ?: 0L)) out[rid] = at
+        }
+        return out
+    }
+
+    /** Tombstone time applying to one provider key: its own
+     * removed-provider tombstone, or its repo's deletion
+     * tombstone, whichever is newer. */
+    private fun tombstoneAtForKey(
+        key: String,
+        providerTombstones: JSONObject,
+        repoRids: Map<String, Long>,
+    ): Long {
+        val own = providerTombstones.optLong(key, 0L)
+        val rid = key.substringBefore("|", "")
+        val repo = if (rid.isBlank()) 0L else repoRids[rid] ?: 0L
+        return maxOf(own, repo)
+    }
+
     // ---- tombstone scrub helpers (export / bundle hygiene) ----
     // A key is scrubbed when a tombstone exists at/after its
     // decision time in [atMap] (missing decision = 0 = scrub).
@@ -1467,12 +1507,13 @@ class EngineStore(context: Context) : HomeSettings {
     ): Int {
         if (provOn == null && provOnAt == null) return 0
         val tombstones = providerTombstones()
-        if (tombstones.length() == 0) return 0
+        val repoRids = repoTombstoneRids()
+        if (tombstones.length() == 0 && repoRids.isEmpty()) return 0
         var removed = 0
         for (map in listOfNotNull(provOn, provOnAt)) {
             val keys = map.keys().asSequence().toList()
             for (k in keys) {
-                val tombAt = tombstones.optLong(k, 0L)
+                val tombAt = tombstoneAtForKey(k, tombstones, repoRids)
                 if (tombAt <= 0L) continue
                 val decisionAt = provOnAt?.optLong(k, 0L) ?: 0L
                 if (decisionAt <= tombAt) {
@@ -1493,10 +1534,11 @@ class EngineStore(context: Context) : HomeSettings {
         val out = JSONArray()
         if (order == null) return out
         val tombstones = providerTombstones()
+        val repoRids = repoTombstoneRids()
         for (i in 0 until order.length()) {
             val k = order.str(i)
             if (k.isBlank()) continue
-            val tombAt = tombstones.optLong(k, 0L)
+            val tombAt = tombstoneAtForKey(k, tombstones, repoRids)
             val decisionAt = atMap?.optLong(k, 0L) ?: 0L
             if (tombAt > 0L && decisionAt <= tombAt) continue
             out.put(k)
@@ -1510,7 +1552,9 @@ class EngineStore(context: Context) : HomeSettings {
         atMap: JSONObject? = null,
     ): String {
         if (saved.isBlank()) return saved
-        val tombAt = providerTombstoneAt(saved)
+        val tombAt = tombstoneAtForKey(
+            saved, providerTombstones(), repoTombstoneRids(),
+        )
         val decisionAt = atMap?.optLong(saved, 0L) ?: 0L
         return if (tombAt > 0L && decisionAt <= tombAt) "" else saved
     }
@@ -1547,8 +1591,9 @@ class EngineStore(context: Context) : HomeSettings {
         val pin = settings.optJSONObject("providerPin")
         if (pin != null) {
             val tombstones = providerTombstones()
+            val repoRids = repoTombstoneRids()
             for (k in pin.keys().asSequence().toList()) {
-                val tombAt = tombstones.optLong(k, 0L)
+                val tombAt = tombstoneAtForKey(k, tombstones, repoRids)
                 val decisionAt = atMap?.optLong(k, 0L) ?: 0L
                 if (tombAt > 0L && decisionAt <= tombAt) {
                     pin.remove(k)
