@@ -340,6 +340,23 @@ class AccountViewModel(
         }
     }
 
+    /** (v2.10.1 ack-after-push) Immediate snapshot push for
+     * the admin-control ack: writes the dirty flag first (so
+     * the unchanged fast path can never skip the export that
+     * carries the applied command), supersedes a pending
+     * debounced push, and returns the confirmed push result.
+     * The engine acks only when this returns true. */
+    suspend fun pushCloudBackupNowImmediate(): Boolean {
+        refreshSignedInAwait()
+        if (!_uiState.value.signedIn) return false
+        writeSetting(
+            "cloudSyncDirtyAt",
+            System.currentTimeMillis().toString(),
+        )
+        if (!cloudPushExecuting.get()) cloudPushJob?.cancel()
+        return cloudBackupNow(force = true, quiet = true)
+    }
+
     /** (v2.9.7 delete-stays-deleted) Offline queue retry: a
      * persisted dirty flag (e.g. a repo deleted while offline,
      * then the app killed inside the debounce) must push on the
