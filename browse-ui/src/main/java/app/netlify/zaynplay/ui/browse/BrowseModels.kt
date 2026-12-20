@@ -56,10 +56,24 @@ sealed class BrowseDestination {
     object ProviderSearch : BrowseDestination()
     data class Details(val item: HomeItem) : BrowseDestination()
     data class List(
-        val kind: String, // "trending" | "series" | "movies" | "cw" | "section|<sectionName>" (v2.1.29: by NAME, never raw index)
+        // "section" | "trending" | "series" | "movies" | "cw" |
+        // "filter" | "topic|<...>" (legacy "section|<name>" still
+        // decodes; see BrowseViewModel legacy handling).
+        val kind: String,
+        // Exact provider identity repoId|name of the tapped rail.
         val providerKey: String,
+        // Raw section index + name + occurrence: the exact rail.
         val sectionIndex: Int = -1,
         val sectionName: String = "",
+        val occurrence: Int = 0,
+        // Last page the tapped rail had loaded + its hasNext, so
+        // pagination continues instead of restarting/skipping.
+        val page: Int = 1,
+        val hasNext: Boolean? = null,
+        // Tapped items for instant paint (never a substitute
+        // section's items).
+        val items: List<HomeItem> = emptyList(),
+        val title: String = "",
     ) : BrowseDestination()
 
     object Library : BrowseDestination()
@@ -68,24 +82,55 @@ sealed class BrowseDestination {
         is Search -> JSONObject().put("t", "search")
         is ProviderSearch -> JSONObject().put("t", "psearch")
         is Details -> JSONObject().put("t", "details").put("item", itemToJson(item))
-        is List -> JSONObject().put("t", "list").put("kind", kind)
-            .put("providerKey", providerKey).put("sectionIndex", sectionIndex)
-            .put("sectionName", sectionName)
+        is List -> {
+            // Cap encoded tapped items so a saved-state bundle
+            // stays small; if truncation drops later pages'
+            // items, reset the encoded page to 1 so pagination
+            // refetches (deduped) instead of skipping pages.
+            val capped = items.take(MAX_ENCODED_LIST_ITEMS)
+            val encodedPage = if (capped.size < items.size && page > 1) 1 else page
+            val itemsArr = JSONArray()
+            capped.forEach { itemsArr.put(itemToJson(it)) }
+            JSONObject().put("t", "list").put("kind", kind)
+                .put("providerKey", providerKey).put("sectionIndex", sectionIndex)
+                .put("sectionName", sectionName)
+                .put("occurrence", occurrence)
+                .put("page", encodedPage)
+                .put("hasNext", when (hasNext) { true -> 1; false -> 0; null -> -1 })
+                .put("items", itemsArr)
+                .put("title", title)
+        }
 
         is Library -> JSONObject().put("t", "library")
     }
 
     companion object {
+        const val MAX_ENCODED_LIST_ITEMS = 300
+
         fun decode(o: JSONObject): BrowseDestination? = when (o.str("t", "")) {
             "search" -> Search
             "psearch" -> ProviderSearch
             "library" -> Library
             "details" -> o.optJSONObject("item")?.let { Details(itemFromJson(it)) }
             "list" -> List(
-                o.str("kind", ""),
-                o.str("providerKey", ""),
-                o.optInt("sectionIndex", -1),
-                o.str("sectionName", ""),
+                kind = o.str("kind", ""),
+                providerKey = o.str("providerKey", ""),
+                sectionIndex = o.optInt("sectionIndex", -1),
+                sectionName = o.str("sectionName", ""),
+                occurrence = o.optInt("occurrence", 0),
+                page = o.optInt("page", 1).coerceAtLeast(1),
+                hasNext = when (o.optInt("hasNext", -1)) {
+                    1 -> true
+                    0 -> false
+                    else -> null
+                },
+                items = o.optJSONArray("items")?.let { arr ->
+                    (0 until minOf(arr.length(), MAX_ENCODED_LIST_ITEMS))
+                        .mapNotNull { i ->
+                            arr.optJSONObject(i)?.let { itemFromJson(it) }
+                        }
+                } ?: emptyList(),
+                title = o.str("title", ""),
             )
 
             else -> null
