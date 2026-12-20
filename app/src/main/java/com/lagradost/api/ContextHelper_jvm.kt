@@ -1,6 +1,7 @@
 package com.lagradost.api
 
 import android.content.Context
+import com.lagradost.cloudstream3.PopupGuard
 import java.lang.ref.WeakReference
 
 /**
@@ -25,7 +26,14 @@ private var contextRef: WeakReference<Context>? = null
  * Helper function for Android specific context. Not usable in JVM.
  * Do not use this unless absolutely necessary.
  */
-fun getContext(): Any? = contextRef?.get()
+// Sanitized (PopupGuard): plugins reading the host context
+// here get the delegating dummy Application, so lifecycle
+// registration through this channel cannot steal the
+// Activity for a Donate/Telegram/Announcer popup from any
+// provider. The host WebViewResolver builds its captcha
+// WebView on this context exactly as on the application
+// context today (all operations delegate).
+fun getContext(): Any? = contextRef?.get()?.let { PopupGuard.sanitizedApplication(it) }
 
 fun setContext(context: Any?) {
     contextRef = (context as? Context)?.let { WeakReference(it) }
