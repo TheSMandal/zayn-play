@@ -3281,16 +3281,18 @@ class MainActivity : AppCompatActivity() {
                     // never delay the next ban poll. Applied
                     // silently: repaint only, no toast/notice.
                     engineScope.launch {
-                        val appliedKeys = zaynEngine.pollAdminControl()
+                        // (v2.10.1 ack-after-push) The engine
+                        // pushes the snapshot immediately and
+                        // acks only on a confirmed push — no
+                        // debounced schedule after the ack.
+                        val appliedKeys = zaynEngine.pollAdminControl {
+                            accountViewModel
+                                ?.pushCloudBackupNowImmediate() ?: false
+                        }
                         if (appliedKeys.isNotEmpty()) {
                             withContext(Dispatchers.Main) {
                                 refreshAdminAppliedUi(appliedKeys)
                             }
-                            // Carry the applied state into the
-                            // account snapshot so the admin view
-                            // and other devices see it as synced
-                            // (desired-state overlay then stops).
-                            accountViewModel?.scheduleCloudBackup()
                         }
                     }
                 }
