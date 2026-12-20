@@ -180,6 +180,13 @@ class ProvidersViewModel(
      * survive logout/login and app kills. */
     var onProviderToggled: (() -> Unit)? = null
 
+    /** Fired after a successful Settings write from this screen
+     * (plugAutoUpd, providerOrder): MainActivity schedules the
+     * coalesced account push. The store already marked dirty
+     * synchronously; without this the change only synced on an
+     * unrelated later trigger. */
+    var onSettingsChanged: (() -> Unit)? = null
+
     /** (v2.1.29 multi-API tabs) Fired when a provider load poll
      * finishes: per-API names are known now, Home tabs must expand
      * without manual refresh. */
@@ -397,6 +404,13 @@ class ProvidersViewModel(
                 // only after the write lands — pushing before
                 // exported the old order and cleared dirty.
                 onSuccess?.invoke()
+                val unchanged = previous.settings != null &&
+                    previous.settings.has(key) &&
+                    previous.settings.opt(key)?.toString() ==
+                    value?.toString()
+                if (!unchanged && !key.startsWith("cloud")) {
+                    onSettingsChanged?.invoke()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
