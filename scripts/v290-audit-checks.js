@@ -64,7 +64,7 @@ check('F8/F9 import canonical', ze.includes('Canonical identity on import'));
 check('F10 snapshot metadata merge', ze.includes('must\n                        // not erase known snapshot metadata') || ze.includes('not erase known snapshot metadata'));
 check('F10 icon repo-scoped', ze.includes('byRepoName') && ze.includes('Name-only only when unambiguous'));
 // F11 admin scope
-check('F11 set_provider repo scope', ze.includes('same-named provider\n                            // in a DIFFERENT repo does not') || ze.includes('DIFFERENT repo does not'));
+check('F11 set_provider repo scope', ze.includes('expansionNamesFor(rid, name)') && ze.includes('store.setProviderOnAt(rid, n, on, applyAtMs)'));
 check('F11 set_all off forget', ze.includes('forgetAdminRepo(email, scopeRid)') && ze.includes('clearAdminProviderConfig(email)'));
 // F12 reorder
 check('F12 home rollback', hvm.includes('roll the optimistic order'));
