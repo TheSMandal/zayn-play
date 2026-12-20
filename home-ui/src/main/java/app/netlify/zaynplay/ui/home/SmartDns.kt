@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -236,6 +238,38 @@ object SmartDns : Dns {
     const val WIN_STREAK_TO_SWITCH = 3
     const val FAMILY_PREF_TTL_MS = 30 * 60_000L
     const val NETWORK_DEBOUNCE_MS = 800L
+    // Saturation safeguards (bounded/conservative; owner
+    // order, manual exactness and WiFi bypass unchanged):
+    // at most MAX_LEGS_IN_FLIGHT hedged legs exist at once
+    // across ALL hosts, and legs past the first three of a
+    // flight may not consume the last LEG_RESERVE permits,
+    // so a burst of 8-leg flights cannot starve a new
+    // host's Google/Cloudflare/system legs or overflow the
+    // pool queue with stale work. A leg that cannot launch
+    // yet is deferred inside its flight deadline, never
+    // recorded as a candidate failure.
+    const val MAX_LEGS_IN_FLIGHT = 20
+    const val LEG_RESERVE = 6
+    // System-resolver isolation: its own bounded pool
+    // (6 core, 12 max, no queue) so OS-resolver hangs can
+    // neither occupy DoH threads nor pile up queued tasks.
+    // Admission is a pre-enqueue permit; exhaustion fails
+    // fast. After a proven hang, Automatic's system leg
+    // rests for SYSTEM_BREAKER_MS (pinned/demoted/manual
+    // system legs still attempt exactly as before), which
+    // preserves the remaining permits for them.
+    const val MAX_SYSTEM_IN_FLIGHT = 12
+    const val SYSTEM_BREAKER_MS = 30_000L
+    // Network-flap rate limit: a settled change still
+    // applies (cache clear + pool eviction, WiFi bypass),
+    // but applies are at most one per this interval; a
+    // change inside the interval is deferred and rechecked
+    // against the then-settled network, never dropped.
+    const val NETWORK_APPLY_MIN_INTERVAL_MS = 5_000L
+    // Bootstrap clients are created once per candidate
+    // (7 DoH + 1 alt) under atomic resolver creation;
+    // this cap is a hard retention bound, not a target.
+    const val MAX_BOOTSTRAP_CLIENTS = 16
 
     private val DOH = mapOf(
         "cloudflare" to ("https://cloudflare-dns.com/dns-query" to
@@ -332,6 +366,13 @@ object SmartDns : Dns {
      * reuses them instead of relearning or flip-flopping. */
     @Volatile private var networkKey: String = "unknown"
     @Volatile private var pendingNetworkKey: String? = null
+    // Flap control, guarded by networkLock: exactly one
+    // pending check (rescheduled on every event, so the
+    // debounce is a quiet period, not first-event + 800 ms)
+    // and the last apply time for the rate limit above.
+    private val networkLock = Any()
+    private var pendingNetworkCheck: ScheduledFuture<*>? = null
+    private var lastNetworkApplyAtMs = 0L
 
     /** Bumped on every applied network change. Manual-mode
      * DNS caches (engine CachedDns, poster cache) compare
@@ -357,21 +398,53 @@ object SmartDns : Dns {
     private val inFlight =
         ConcurrentHashMap<String, CompletableFuture<List<InetAddress>>>()
 
-    // Bounded pool for hedged candidate legs + bounded
-    // system lookups. Fixed threads + bounded queue: a
-    // 35-provider fan-out can queue or reject candidate
-    // legs, never spawn unbounded threads. Rejection is a
-    // fast candidate failure; the hedge moves on.
+    // Bounded pool for hedged DoH legs only. Admission is
+    // the legPermit semaphore below (20 < 24 threads), so
+    // legs run on arrival and the small queue is only a
+    // burst buffer: the old 24+160 shape let 8 legs/host
+    // from a 35-provider/poster fan-out fill the queue with
+    // work that was stale (past its flight deadline) before
+    // it started, then reject fresh hosts' Google legs as
+    // fake candidate failures. Saturation now defers a leg
+    // inside its own flight instead (see hedge()).
     private val dnsExecutor = ThreadPoolExecutor(
         24, 24, 60L, TimeUnit.SECONDS,
-        ArrayBlockingQueue(160),
+        ArrayBlockingQueue(32),
         { r -> Thread(r, "smart-dns").apply { isDaemon = true } },
         ThreadPoolExecutor.AbortPolicy(),
     )
+    private val legPermits = Semaphore(MAX_LEGS_IN_FLIGHT)
     // Dns.SYSTEM cannot be interrupted once inside the OS
-    // resolver; cap how many pool threads it may occupy so
-    // a dead ISP resolver cannot starve every DoH leg.
-    private val systemPermits = Semaphore(6)
+    // resolver, so it gets its OWN pool: 6 core threads,
+    // growing to 12 only while all core threads are busy,
+    // SynchronousQueue (no queued pile-up behind a dead
+    // ISP resolver), 60 s idle shrink. A hang therefore
+    // poisons at most this pool, never the DoH legs, and
+    // fresh threads remain available for other hosts while
+    // the first hangers sit in the OS resolver.
+    private val systemExecutor = ThreadPoolExecutor(
+        6, MAX_SYSTEM_IN_FLIGHT, 60L, TimeUnit.SECONDS,
+        SynchronousQueue(),
+        { r -> Thread(r, "smart-dns-system").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy(),
+    )
+    // Pre-enqueue admission for system lookups (permit is
+    // taken by the launcher, released by the task that ran
+    // the lookup — including after a caller timeout, so
+    // abandoned lookups stay counted until they return).
+    private val systemPermits = Semaphore(MAX_SYSTEM_IN_FLIGHT)
+    // Automatic-only system-leg breaker (see constants).
+    @Volatile private var systemBreakerUntilMs = 0L
+
+    private fun noteSystemHang() {
+        systemBreakerUntilMs =
+            System.currentTimeMillis() + SYSTEM_BREAKER_MS
+    }
+
+    /** Saturation is not a DNS answer: it must not enter
+     * the negative cache or candidate learning. */
+    private class DnsSaturatedException(hostname: String) :
+        UnknownHostException(hostname)
     private val persistExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "smart-dns-persist").apply { isDaemon = true }
     }
@@ -486,8 +559,11 @@ object SmartDns : Dns {
     private fun startNetworkMonitor(context: Context) {
         if (monitorStarted) return
         monitorStarted = true
-        // Baseline immediately; later changes debounce.
-        applyNetworkKey(fingerprint(context))
+        // Baseline immediately (not rate-limited, and it
+        // does not start the rate-limit clock, so a genuine
+        // switch seconds after boot still applies at once);
+        // later changes debounce + rate-limit.
+        applyNetworkKey(fingerprint(context), initial = true)
         try {
             val cm = context.getSystemService(
                 Context.CONNECTIVITY_SERVICE,
@@ -515,32 +591,80 @@ object SmartDns : Dns {
         }
     }
 
-    /** Debounced/coalesced: a WiFi<->mobile handover flap
-     * inside the window applies once, to the final
-     * network; returning to the same fingerprint is a
-     * no-op (no cache/pool churn). */
+    /** Debounced/coalesced + rate-limited: exactly one
+     * pending check exists; every callback reschedules it,
+     * so a WiFi<->mobile flap must be quiet for the full
+     * debounce before anything applies, and applies (cache
+     * clear + generation bump + pool evictions) happen at
+     * most once per NETWORK_APPLY_MIN_INTERVAL_MS. A
+     * settled change inside that interval is deferred to
+     * its end and rechecked then — the final network still
+     * applies, eviction storms do not. Returning to the
+     * current fingerprint cancels the pending check. */
     private fun scheduleNetworkCheck(context: Context) {
         val candidate = fingerprint(context)
-        if (candidate == networkKey) {
-            pendingNetworkKey = null
-            return
-        }
-        pendingNetworkKey = candidate
-        networkScheduler.schedule({
-            // Recompute at apply time: only the settled
-            // default network counts.
-            val settled = fingerprint(context)
-            if (settled == pendingNetworkKey) {
+        synchronized(networkLock) {
+            if (candidate == networkKey) {
                 pendingNetworkKey = null
-                applyNetworkKey(settled)
+                pendingNetworkCheck?.cancel(false)
+                pendingNetworkCheck = null
+                return
             }
-        }, NETWORK_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+            pendingNetworkKey = candidate
+            pendingNetworkCheck?.cancel(false)
+            pendingNetworkCheck = networkScheduler.schedule({
+                checkSettledNetwork(context)
+            }, NETWORK_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+        }
     }
 
-    private fun applyNetworkKey(newKey: String) {
+    private fun checkSettledNetwork(context: Context) {
+        // Recompute at apply time: only the settled
+        // default network counts.
+        val settled = fingerprint(context)
+        synchronized(networkLock) {
+            pendingNetworkCheck = null
+            if (settled == networkKey) {
+                pendingNetworkKey = null
+                return
+            }
+            if (settled != pendingNetworkKey) {
+                // Changed again without a callback reaching
+                // us first: treat as a fresh candidate and
+                // require a new quiet period.
+                pendingNetworkKey = settled
+                pendingNetworkCheck = networkScheduler.schedule({
+                    checkSettledNetwork(context)
+                }, NETWORK_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+                return
+            }
+            val waitMs = lastNetworkApplyAtMs +
+                NETWORK_APPLY_MIN_INTERVAL_MS -
+                System.currentTimeMillis()
+            if (waitMs > 0L) {
+                // Rate limit: defer, do not drop. The
+                // recheck recomputes the settled network,
+                // so flapping during the wait still lands
+                // on the final fingerprint exactly once.
+                pendingNetworkCheck = networkScheduler.schedule({
+                    checkSettledNetwork(context)
+                }, waitMs, TimeUnit.MILLISECONDS)
+                return
+            }
+            pendingNetworkKey = null
+            applyNetworkKey(settled)
+        }
+    }
+
+    private fun applyNetworkKey(newKey: String, initial: Boolean = false) {
         if (newKey == networkKey) return
         val old = networkKey
         networkKey = newKey
+        if (!initial) {
+            synchronized(networkLock) {
+                lastNetworkApplyAtMs = System.currentTimeMillis()
+            }
+        }
         // Short-lived state belongs to the old network.
         // Per-network incumbents/scores/demotions stay
         // stored under their own keys for the return trip.
@@ -638,7 +762,13 @@ object SmartDns : Dns {
             .writeTimeout(budgetMs, TimeUnit.MILLISECONDS)
             .callTimeout(budgetMs, TimeUnit.MILLISECONDS)
             .build()
-        bootstrapClients += client
+        // Retention is bounded: resolvers are created
+        // atomically once per candidate (7 DoH + 1 alt =
+        // 8 clients), and this cap stops any future caller
+        // from growing the eviction set without bound.
+        if (bootstrapClients.size < MAX_BOOTSTRAP_CLIENTS) {
+            bootstrapClients += client
+        }
         return DnsOverHttps.Builder()
             .client(client)
             .url(url.toHttpUrl())
@@ -648,8 +778,13 @@ object SmartDns : Dns {
             .build()
     }
 
+    // Atomic creation: ConcurrentHashMap.getOrPut is NOT
+    // atomic — racing first lookups each built a resolver
+    // (and bootstrap clients retained forever in
+    // bootstrapClients), with all but one discarded.
+    // computeIfAbsent builds exactly one per candidate.
     private fun resolver(name: String): Dns =
-        resolvers.getOrPut(name) {
+        resolvers.computeIfAbsent(name) {
             val doh = DOH[name]
             if (doh == null) {
                 Dns.SYSTEM
@@ -861,46 +996,65 @@ object SmartDns : Dns {
     /**
      * System-resolver lookup with a hard caller bound, for
      * the manual-mode fallback legs (chosen resolver first,
-     * system only when it cannot answer): the OS resolver
-     * itself cannot be interrupted, so it runs on the
-     * bounded pool and a stale queued task no-ops instead
-     * of piling up behind a dead ISP resolver.
+     * system only when it cannot answer) and the pinned /
+     * demoted system-first leg: the OS resolver itself
+     * cannot be interrupted, so it runs on its own bounded
+     * pool (see systemExecutor). Admission is taken BEFORE
+     * enqueue: when every system slot is held by hung OS
+     * lookups this fails fast instead of queueing stale
+     * work behind them (the old shape queued into the DoH
+     * pool first and only then discovered the permit was
+     * gone). The task owns the permit until the OS lookup
+     * actually returns — a caller timeout does not free a
+     * slot that is still occupied — and a timeout opens
+     * the Automatic-only breaker so hedged system legs stop
+     * consuming the remaining slots. Manual/pinned callers
+     * still attempt exactly as before; no resolver is ever
+     * substituted here.
      */
     fun boundedSystemLookup(
         hostname: String,
         budgetMs: Long,
     ): List<InetAddress> {
+        if (!systemPermits.tryAcquire()) {
+            throw DnsSaturatedException(hostname)
+        }
         val abandonAt = System.currentTimeMillis() + budgetMs
         val future = CompletableFuture<List<InetAddress>>()
         try {
-            dnsExecutor.execute {
+            systemExecutor.execute {
                 Thread.interrupted()
                 try {
                     if (System.currentTimeMillis() > abandonAt) {
                         throw UnknownHostException(hostname)
                     }
-                    if (!systemPermits.tryAcquire()) {
+                    val ips = Dns.SYSTEM.lookup(hostname)
+                    // The OS resolver responded (answer or
+                    // error below): it is not wedged.
+                    systemBreakerUntilMs = 0L
+                    if (ips.isEmpty()) {
                         throw UnknownHostException(hostname)
                     }
-                    try {
-                        val ips = Dns.SYSTEM.lookup(hostname)
-                        if (ips.isEmpty()) {
-                            throw UnknownHostException(hostname)
-                        }
-                        future.complete(ips)
-                    } finally {
-                        systemPermits.release()
-                    }
+                    future.complete(ips)
                 } catch (t: Throwable) {
+                    if (t is UnknownHostException &&
+                        System.currentTimeMillis() <= abandonAt
+                    ) {
+                        systemBreakerUntilMs = 0L
+                    }
                     future.completeExceptionally(t)
+                } finally {
+                    systemPermits.release()
                 }
             }
         } catch (e: RejectedExecutionException) {
-            throw UnknownHostException(hostname).initCause(e)
+            systemPermits.release()
+            throw DnsSaturatedException(hostname).apply { initCause(e) }
         }
         return try {
             future.get(budgetMs, TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
+            noteSystemHang()
             throw UnknownHostException(hostname).initCause(e)
         } catch (e: ExecutionException) {
             throw (e.cause as? UnknownHostException)
@@ -919,17 +1073,91 @@ object SmartDns : Dns {
         @Volatile var doneAtMs: Long = 0L
         @Volatile var ips: List<InetAddress>? = null
         @Volatile var error: Throwable? = null
+        // True when the leg never ran (system slots full /
+        // breaker open): not evidence about the candidate,
+        // so no score, no endpoint-dead mark, and learning
+        // treats it like a still-pending earlier leg.
+        @Volatile var saturatedSkip: Boolean = false
         val done: Boolean get() = doneAtMs > 0L
         val succeeded: Boolean get() = ips != null
     }
 
+    /**
+     * Launch one hedged leg, or return null to DEFER it
+     * (candidate not consumed, hedge retries inside its
+     * deadline). Deferral is the saturation safeguard: a
+     * leg beyond the first three may not take the last
+     * [LEG_RESERVE] leg permits while earlier legs of its
+     * own flight are still running, so new hosts' Google
+     * legs always find capacity. The system leg runs on
+     * the isolated system pool under pre-enqueue admission;
+     * full slots / an open hang breaker produce a
+     * saturated-skip task (never scored, never learned
+     * from) and the hedge moves to the next candidate in
+     * owner order. Permits are released by the task when
+     * the leg actually finishes — losing legs that outlive
+     * their flight keep counting until their bounded
+     * timeout, which is their real pool occupancy.
+     */
     private fun launchTask(
         host: String,
         hostname: String,
         candidate: String,
+        legIndex: Int,
+        allLaunchedDone: Boolean,
         abandonAtMs: Long,
-    ): HedgeTask {
+    ): HedgeTask? {
         val task = HedgeTask(candidate, System.currentTimeMillis())
+        if (candidate == "system") {
+            if (System.currentTimeMillis() < systemBreakerUntilMs ||
+                !systemPermits.tryAcquire()
+            ) {
+                task.saturatedSkip = true
+                task.error = DnsSaturatedException(hostname)
+                task.doneAtMs = System.currentTimeMillis()
+                return task
+            }
+            try {
+                systemExecutor.execute {
+                    Thread.interrupted()
+                    task.startedAtMs = System.currentTimeMillis()
+                    try {
+                        if (task.startedAtMs > abandonAtMs) {
+                            throw UnknownHostException(hostname)
+                        }
+                        val ips = Dns.SYSTEM.lookup(hostname)
+                        systemBreakerUntilMs = 0L
+                        if (ips.isEmpty()) {
+                            throw UnknownHostException(hostname)
+                        }
+                        task.ips = ips
+                    } catch (t: Throwable) {
+                        if (t is UnknownHostException &&
+                            task.startedAtMs <= abandonAtMs
+                        ) {
+                            systemBreakerUntilMs = 0L
+                        }
+                        task.error = t
+                    } finally {
+                        task.doneAtMs = System.currentTimeMillis()
+                        systemPermits.release()
+                    }
+                }
+            } catch (e: RejectedExecutionException) {
+                systemPermits.release()
+                task.saturatedSkip = true
+                task.error = DnsSaturatedException(hostname)
+                task.doneAtMs = System.currentTimeMillis()
+            }
+            return task
+        }
+        if (!legPermits.tryAcquire()) return null
+        if (legIndex >= 3 && !allLaunchedDone &&
+            legPermits.availablePermits() < LEG_RESERVE
+        ) {
+            legPermits.release()
+            return null
+        }
         try {
             dnsExecutor.execute {
                 Thread.interrupted()
@@ -938,18 +1166,7 @@ object SmartDns : Dns {
                     if (task.startedAtMs > abandonAtMs) {
                         throw UnknownHostException(hostname)
                     }
-                    val ips = if (candidate == "system") {
-                        if (!systemPermits.tryAcquire()) {
-                            throw UnknownHostException(hostname)
-                        }
-                        try {
-                            Dns.SYSTEM.lookup(hostname)
-                        } finally {
-                            systemPermits.release()
-                        }
-                    } else {
-                        resolver(candidate).lookup(hostname)
-                    }
+                    val ips = resolver(candidate).lookup(hostname)
                     if (ips.isEmpty()) {
                         throw UnknownHostException(hostname)
                     }
@@ -958,11 +1175,14 @@ object SmartDns : Dns {
                     task.error = t
                 } finally {
                     task.doneAtMs = System.currentTimeMillis()
+                    legPermits.release()
                 }
             }
         } catch (e: RejectedExecutionException) {
-            task.error = e
-            task.doneAtMs = System.currentTimeMillis()
+            // Not a candidate failure: defer and retry
+            // inside the flight deadline.
+            legPermits.release()
+            return null
         }
         return task
     }
@@ -973,7 +1193,7 @@ object SmartDns : Dns {
      * removes the stagger before the next candidate — the
      * candidate is still tried, in order. */
     private fun recordLeg(host: String, task: HedgeTask) {
-        if (task.startedAtMs == 0L) return
+        if (task.startedAtMs == 0L || task.saturatedSkip) return
         val latency = (task.doneAtMs - task.startedAtMs)
             .coerceAtLeast(1L)
         recordScore(host, task.candidate, latency, task.succeeded)
@@ -1017,12 +1237,26 @@ object SmartDns : Dns {
                 (now >= nextLaunchAtMs || allLaunchedDone) &&
                 now < deadlineAtMs
             ) {
-                val candidate = order[nextIndex++]
-                tasks += launchTask(host, hostname, candidate, deadlineAtMs)
-                val knownDead =
-                    (endpointDeadUntil[candidate] ?: 0L) > now
-                nextLaunchAtMs = now + if (knownDead) 0L else STAGGER_MS
-                continue
+                val candidate = order[nextIndex]
+                val task = launchTask(
+                    host, hostname, candidate, nextIndex,
+                    allLaunchedDone, deadlineAtMs,
+                )
+                if (task != null) {
+                    tasks += task
+                    nextIndex++
+                    val knownDead =
+                        (endpointDeadUntil[candidate] ?: 0L) > now
+                    nextLaunchAtMs =
+                        now + if (knownDead) 0L else STAGGER_MS
+                    continue
+                }
+                // Saturated: candidate NOT consumed. Fall
+                // through to the winner/deadline checks and
+                // the 15 ms sleep, then retry the same leg
+                // in owner order. A winner among launched
+                // legs still returns without waiting for
+                // capacity for legs it no longer needs.
             }
 
             val successes = tasks.filter { it.succeeded }
@@ -1031,16 +1265,24 @@ object SmartDns : Dns {
                     firstSuccessAtMs = successes.minOf { it.doneAtMs }
                 }
                 val best = successes.first() // earliest in order
-                val earlierPending = tasks
-                    .takeWhile { it !== best }
-                    .any { !it.done }
+                val earlier = tasks.takeWhile { it !== best }
+                val earlierPending = earlier.any { !it.done }
+                // A saturated-skipped earlier leg never ran:
+                // like a pending leg, it must not let the
+                // winner displace the incumbent on no
+                // evidence (win-streak path instead). Grace
+                // timing still uses real pending only, so a
+                // skip never delays the winner.
+                val earlierUnproven = earlierPending ||
+                    earlier.any { it.saturatedSkip }
                 if (!earlierPending ||
                     now - firstSuccessAtMs >= GRACE_MS ||
                     now >= deadlineAtMs
                 ) {
                     tasks.filter { it.done }.forEach { recordLeg(host, it) }
+                    notePendingSystemHang(tasks)
                     if (learnIncumbent) {
-                        learnFromWin(host, order, best, earlierPending)
+                        learnFromWin(host, order, best, earlierUnproven)
                     }
                     return best.candidate to best.ips!!
                 }
@@ -1061,8 +1303,33 @@ object SmartDns : Dns {
             recordLeg(host, it)
             if (it.error != null) lastError = it.error
         }
+        notePendingSystemHang(tasks)
+        // No leg ever ran (saturation until the deadline,
+        // or every leg saturated-skipped): that is not a
+        // DNS failure for this host, so it must not enter
+        // the negative cache in lookup().
+        if (tasks.none { it.startedAtMs > 0L }) {
+            throw DnsSaturatedException(hostname)
+        }
         throw (lastError as? UnknownHostException)
             ?: UnknownHostException(hostname).initCause(lastError)
+    }
+
+    /** A system leg still inside the OS resolver past its
+     * budget when its flight ends is a proven hang: open
+     * the Automatic-only breaker so later hedges stop
+     * feeding slots to the wedged resolver. The leg itself
+     * keeps its permit until it returns. */
+    private fun notePendingSystemHang(tasks: List<HedgeTask>) {
+        val now = System.currentTimeMillis()
+        if (tasks.any {
+                it.candidate == "system" && !it.done &&
+                    it.startedAtMs > 0L &&
+                    now - it.startedAtMs > SYSTEM_BUDGET_MS
+            }
+        ) {
+            noteSystemHang()
+        }
     }
 
     private fun learnFromWin(
@@ -1144,6 +1411,7 @@ object SmartDns : Dns {
         if (pinned || demoted) {
             // System alone first, bounded: clearance pin and
             // dead-host demotion keep their exact meaning.
+            var systemSaturated = false
             try {
                 val ips = boundedSystemLookup(
                     hostname,
@@ -1160,13 +1428,20 @@ object SmartDns : Dns {
                 endpointDeadUntil.remove("system")
                 return cacheAnswer(host, "system", ips)
             } catch (e: Exception) {
-                recordScore(
-                    host, "system",
-                    System.currentTimeMillis() - startMs, false,
-                )
-                if (System.currentTimeMillis() - startMs >= 1_200L) {
-                    endpointDeadUntil["system"] =
-                        System.currentTimeMillis() + ENDPOINT_DEAD_MS
+                // Saturation (all system slots held by hung
+                // lookups) is not a system-resolver failure:
+                // no score, no dead mark, and below it does
+                // not end a demotion or teach an incumbent.
+                systemSaturated = e is DnsSaturatedException
+                if (!systemSaturated) {
+                    recordScore(
+                        host, "system",
+                        System.currentTimeMillis() - startMs, false,
+                    )
+                    if (System.currentTimeMillis() - startMs >= 1_200L) {
+                        endpointDeadUntil["system"] =
+                            System.currentTimeMillis() + ENDPOINT_DEAD_MS
+                    }
                 }
             }
             val rest = CANDIDATES.filter { it != "system" }
@@ -1174,10 +1449,12 @@ object SmartDns : Dns {
                 host, hostname, rest, deadlineAtMs,
                 // Pinned: system stays first next time too.
                 // Demoted: system just failed, so the winner
-                // becomes the learned incumbent.
-                learnIncumbent = !pinned,
+                // becomes the learned incumbent. Saturated:
+                // system never ran, so nothing is learned
+                // and the demotion stays for the next lookup.
+                learnIncumbent = !pinned && !systemSaturated,
             )
-            if (demoted && !pinned) {
+            if (demoted && !pinned && !systemSaturated) {
                 demotedUntil.remove(hostKey(host))
                 switchIncumbent(host, winner)
             }
@@ -1254,13 +1531,18 @@ object SmartDns : Dns {
         } catch (t: Throwable) {
             // Short negative cache only: total failure rests
             // briefly (no retry amplification), never sticks.
-            negativeUntil[host] =
-                System.currentTimeMillis() + NEGATIVE_TTL_MS
-            if (negativeUntil.size > 512) {
-                negativeUntil.entries
-                    .sortedBy { it.value }
-                    .take(negativeUntil.size - 448)
-                    .forEach { negativeUntil.remove(it.key) }
+            // Saturation is not a host failure: no negative
+            // entry, so the next lookup retries at once
+            // instead of resting on a fake DNS verdict.
+            if (t !is DnsSaturatedException) {
+                negativeUntil[host] =
+                    System.currentTimeMillis() + NEGATIVE_TTL_MS
+                if (negativeUntil.size > 512) {
+                    negativeUntil.entries
+                        .sortedBy { it.value }
+                        .take(negativeUntil.size - 448)
+                        .forEach { negativeUntil.remove(it.key) }
+                }
             }
             mine.completeExceptionally(t)
             throw t
