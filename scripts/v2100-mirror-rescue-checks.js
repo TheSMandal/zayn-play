@@ -25,17 +25,17 @@ const worker = read('cloud/worker.js');
 // ---- version: derived scheme major*1000+minor*100+patch ----
 const { derivedVersionCode } = require('./generate-update-manifest.js');
 check('derived 2.10.0 = 3000', derivedVersionCode('2.10.0') === 3000);
-check('derived 2.10.1 = 3001', derivedVersionCode('2.10.1') === 3001);
+check('derived 2.10.2 = 3002', derivedVersionCode('2.10.2') === 3002);
 check('derived 2.9.9 = 2909 (scheme proof)', derivedVersionCode('2.9.9') === 2909);
-check('version 2.10.1/3001',
-  gradle.includes('versionCode = 3001') &&
-  gradle.includes('versionName = "2.10.1"'));
-check('readme badge 2.10.0', readme.includes('badge/version-2.10.1'));
-check('worker version marker', worker.includes('version: "2.10.1"'));
+check('version 2.10.2/3002',
+  gradle.includes('versionCode = 3002') &&
+  gradle.includes('versionName = "2.10.2"'));
+check('readme badge 2.10.2', readme.includes('badge/version-2.10.2'));
+check('worker version marker', worker.includes('version: "2.10.2"'));
 check('changelog no admin/ban mention',
   !/admin|ban/i.test(readme.slice(
-    readme.indexOf("## What's new in v2.10.1"),
-    readme.indexOf("## What's new in v2.10.0"))));
+    readme.indexOf("## What's new in v2.10.2"),
+    readme.indexOf("## What's new in v2.10.1"))));
 
 // ---- all CNC inners covered, no Netflix-only path ----
 const INNERS = ['Netflix', 'Prime Video', 'Hotstar', 'Disney',
@@ -161,15 +161,22 @@ check('hd=on merged, provider cookie kept',
   withHd({ Cookie: 'session=abc' }).Cookie === 'session=abc; hd=on');
 check('provider hd value never clobbered',
   withHd({ Cookie: 'hd=off; x=1' }).Cookie === 'hd=off; x=1');
-check('hd merge in headersFor + headersForPlayLink',
-  (headers.match(/withMirrorHdCookie\(/g) || []).length >= 3);
-check('hd merge shape-triggered too',
-  headers.includes('ZaynMirrorRescue.isMirrorShapeUrl(link.url)'));
+// CloudStream parity: hd=on is rescue-only now. First
+// play/probe identity is provider headers only (CS sends
+// no hd=on and plays the same CNC title); the ladder's
+// original transform is CS-exact, original+hd is next.
+check('hd merge rescue-only, not in headersFor/PlayLink',
+  headers.includes('fun withMirrorHdCookie') &&
+  !/fun headersFor\(link:[\s\S]{0,400}withMirrorHdCookie\(base\)/.test(headers) &&
+  eng.includes('transform.addHdCookie'));
+check('original transform CS-exact, original+hd rescue variant',
+  rescue.includes('Transform("original", addHdCookie = false)') &&
+  rescue.includes('Transform("original+hd")'));
 
 // ---- ladder wiring: validated only, winner plays rewritten ----
-check('rescue fetches master once with hd headers',
+check('rescue fetches master once with provider headers',
   eng.includes('mirrorChildRescue') &&
-  eng.includes('withMirrorHdCookie(\n            ZaynHeaderManager.headersFor(link),'));
+  eng.includes('val baseHeaders = ZaynHeaderManager.headersFor(link)'));
 check('candidate probe requires 200 + #EXTM3U',
   eng.includes('fetch.status == 200 && !fetch.tooLarge') &&
   eng.includes('head.startsWith("#EXTM3U")'));
@@ -189,9 +196,9 @@ check('validateMirrorChildren checks every variant',
   eng.includes('for (variant in variants.take(8))') &&
   eng.includes('sawDead'));
 check('HTML 200 child is dead, not fail-open',
-  eng.includes('fetch.status == 200 -> sawDead = true'));
-check('child host/status logged',
-  eng.includes('mirror-child host=${hostOf(variant)} status=${fetch.status}'));
+  eng.includes('probe.status == 200 -> sawDead = true'));
+check('child host/status/body logged',
+  eng.includes('mirror-child host=${hostOf(variant)} status=${probe.status} body=${probe.bodyClass}'));
 
 // ---- malformed replay: forceOkHttp + children validated ----
 check('malformed variant children validated before replay',
