@@ -1546,6 +1546,10 @@ class MainActivity : AppCompatActivity() {
             zaynEngine.scheduleAutoPluginUpdate("resume")
             zaynEngine.scheduleAutoRepoRefresh("resume")
         }
+        // (v2.9.7) Offline queue: a persisted dirty flag (repo
+        // deleted offline, app killed in the debounce) retries
+        // its account push on resume.
+        accountViewModel?.retryDirtySync()
         // (v2.7.1 ban popup) Ban watcher: immediate poll now, then
         // every 15 s while resumed (signed-in accounts only).
         startBanPolling()
