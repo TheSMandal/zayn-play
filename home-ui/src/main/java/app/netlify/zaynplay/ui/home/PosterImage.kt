@@ -4,7 +4,9 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.util.Base64
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,14 +45,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import okhttp3.CacheControl
+import okhttp3.Cookie
+import okhttp3.Interceptor
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -222,6 +228,66 @@ object PosterLoader {
      * for the live client; the old cacheClear deleted the
      * compose-posters folder recursively under this still-open
      * Cache, corrupting its journal until process restart. */
+    /** (poster audit) Cookie capture/replay for poster hosts.
+     * The poster client had NO cookie handling at all: a CDN/WAF
+     * (Cloudflare __cf_bm / cf_clearance, session-gated image
+     * hosts) that sets a cookie on the first poster response and
+     * demands it on the next 403'd every card from that host
+     * while the provider feed (engine client) loaded fine —
+     * titles present, posters grey (ZDK Serials shape). Same
+     * interceptor shape as the engine's cookie store, NOT
+     * OkHttp's CookieJar: a provider-supplied Cookie header
+     * always stays, stored cookies only fill names it did not
+     * send. In-memory only, bounded, matched with OkHttp's own
+     * Cookie.matches (domain/path/secure/expiry). */
+    private val posterCookies = ConcurrentHashMap<String, Cookie>()
+
+    private val cookieInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        val url = request.url
+        val now = System.currentTimeMillis()
+        val matching = posterCookies.values.filter {
+            it.expiresAt > now && it.matches(url)
+        }
+        val outgoing = if (matching.isEmpty()) {
+            request
+        } else {
+            val existing = request.header("Cookie") ?: ""
+            val existingNames = existing.split(';')
+                .map { it.substringBefore('=').trim().lowercase() }
+                .filter { it.isNotEmpty() }.toSet()
+            val extra = matching
+                .filter { it.name.lowercase() !in existingNames }
+                .joinToString("; ") { "${it.name}=${it.value}" }
+            if (extra.isEmpty()) request else request.newBuilder()
+                .header(
+                    "Cookie",
+                    if (existing.isBlank()) extra else "$existing; $extra",
+                )
+                .build()
+        }
+        val response = chain.proceed(outgoing)
+        try {
+            val setCookies = response.headers("Set-Cookie")
+            if (setCookies.isNotEmpty()) {
+                if (posterCookies.size > 128) posterCookies.clear()
+                for (header in setCookies) {
+                    val cookie = Cookie.parse(url, header) ?: continue
+                    posterCookies["${cookie.domain}|${cookie.path}|${cookie.name}"] =
+                        cookie
+                }
+            }
+        } catch (t: Throwable) {
+            // Cookie capture must never break a poster fetch.
+        }
+        response
+    }
+
+    /** AVIF decodes in BitmapFactory only on API 34+; below
+     * that it stays rejected exactly as before. */
+    private val avifDecodable: Boolean
+        get() = Build.VERSION.SDK_INT >= 34
+
     fun clearDiskCache() {
         clearMemCache()
         try {
@@ -337,6 +403,9 @@ object PosterLoader {
      * No custom fallback to another resolver — the setting is
      * honoured exactly, like CloudStream. */
     private class PosterCachedDns(private val primary: Dns) : Dns {
+        // (WiFi/mobile audit) Drop old-network answers on
+        // SmartDns generation change; resolver exact.
+        @Volatile private var seenGeneration: Long = -1L
         private val cache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
         // Per-host single-flight without holding a lock across
         // the lookup: one poster host pays one DoH round-trip,
@@ -347,6 +416,11 @@ object PosterLoader {
             String, java.util.concurrent.CompletableFuture<List<InetAddress>>>()
 
         override fun lookup(hostname: String): List<InetAddress> {
+            val generation = SmartDns.networkGeneration.get()
+            if (generation != seenGeneration) {
+                seenGeneration = generation
+                cache.clear()
+            }
             cache[hostname]?.let { (ips, ts) ->
                 if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
             }
@@ -354,7 +428,16 @@ object PosterLoader {
             val existing = inFlight.putIfAbsent(hostname, mine)
             if (existing != null) {
                 return try {
-                    existing.get()
+                    // (DNS audit) Bounded wait, like the
+                    // engine CachedDns: a wedged first lookup
+                    // must not park every poster waiter (and
+                    // its fetch permit) on this host forever.
+                    existing.get(10, TimeUnit.SECONDS)
+                } catch (e: java.util.concurrent.TimeoutException) {
+                    throw UnknownHostException(hostname).initCause(e)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw UnknownHostException(hostname).initCause(e)
                 } catch (e: java.util.concurrent.ExecutionException) {
                     throw (e.cause as? UnknownHostException)
                         ?: UnknownHostException(hostname).initCause(e.cause)
@@ -401,7 +484,13 @@ object PosterLoader {
             else -> null // None = system DNS, CloudStream mode 0
         }
         val primary: Dns = if (provider == null) {
-            Dns.SYSTEM
+            // None/system exact, but caller-bounded: a
+            // hanging ISP resolver must not park the
+            // single-flight leader (and every waiter).
+            object : Dns {
+                override fun lookup(hostname: String) =
+                    SmartDns.boundedSystemLookup(hostname, 5_000L)
+            }
         } else {
             // Bootstrap client with hard 3 s timeouts so one dead
             // DoH endpoint cannot stall every poster lookup for
@@ -418,8 +507,11 @@ object PosterLoader {
                 .bootstrapDnsHosts(provider.second.map { InetAddress.getByName(it) })
                 .build()
         }
-        // (DNS audit) Manual DoH bounded fallback to system
-        // only when the chosen resolver cannot answer.
+        // (DNS audit) Manual DoH fallback to system only
+        // when the chosen resolver cannot answer at all;
+        // the system leg is now actually bounded (3 s) —
+        // a hanging ISP resolver previously stalled every
+        // poster lookup behind the manual choice.
         val effective: Dns = if (provider == null) primary else object : Dns {
             override fun lookup(hostname: String): List<InetAddress> =
                 try {
@@ -427,16 +519,19 @@ object PosterLoader {
                         throw UnknownHostException(hostname)
                     }
                 } catch (e: Exception) {
-                    Dns.SYSTEM.lookup(hostname).ifEmpty {
-                        throw UnknownHostException(hostname)
-                    }
+                    SmartDns.boundedSystemLookup(hostname, 3_000L)
                 }
         }
         return PosterCachedDns(effective).also { posterDns = it }
     }
 
+    private val poolEvictListener: () -> Unit = {
+        try { client?.connectionPool?.evictAll() } catch (t: Throwable) { }
+    }
+
     private fun clientFor(context: Context): OkHttpClient {
-        if (dnsMode == 9) SmartDns.init(context.applicationContext)
+        SmartDns.init(context.applicationContext)
+        SmartDns.addNetworkChangeListener(poolEvictListener)
         client?.let { if (clientDnsMode == dnsMode) return it }
         return synchronized(this) {
             val existing = client
@@ -470,6 +565,8 @@ object PosterLoader {
                             try { if (it.size() > it.maxSize()) it.evictAll() } catch (e: Exception) { }
                         },
                 )
+                // (poster audit) WAF/session cookies replay (above).
+                .addInterceptor(cookieInterceptor)
                 // (v2.1.38 perf) OkHttp defaults allow only 5 requests
                 // per host — a rail of posters from one CDN queued
                 // 5-at-a-time (owner: photos load slowly). Posters are
@@ -502,7 +599,8 @@ object PosterLoader {
                         ?.substringBefore(';')?.trim()?.lowercase()
                     val cacheableImage = type != null &&
                         type.startsWith("image/") &&
-                        type != "image/avif" && type != "image/svg+xml"
+                        type != "image/svg+xml" &&
+                        (type != "image/avif" || avifDecodable)
                     if (resp.isSuccessful && cacheableImage) {
                         resp.newBuilder()
                             .header("Cache-Control", "public, max-age=604800, immutable")
@@ -529,8 +627,12 @@ object PosterLoader {
      * round-trip every time the card re-enters composition. */
     private fun cacheKey(url: String, maxPx: Int): String = "$url@$maxPx"
 
-    fun peek(url: String, maxPx: Int = CARD_MAX_PX): ImageBitmap? {
-        val u = normalizeUrl(url) ?: return null
+    fun peek(
+        url: String,
+        maxPx: Int = CARD_MAX_PX,
+        headers: Map<String, String> = emptyMap(),
+    ): ImageBitmap? {
+        val u = normalizeUrl(url, refererBase(headers)) ?: return null
         return synchronized(memCache) {
             // (v2.2.3) Reuse a larger cached decode for a smaller
             // request (hero 1200 -> card 512, card -> icon): the
@@ -567,7 +669,25 @@ object PosterLoader {
      * icon for days. Concurrent lookups for the same provider
      * share one search, at most 2 searches at once (3 parallel
      * searches tripped DuckDuckGo's rate limit on device). */
+    // Bounded: 512 provider names is far beyond any real
+    // catalog; expired entries prune first, then oldest.
+    private const val ICON_CACHE_MAX = 512
     private val iconSearchCache = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    private fun pruneIconCache() {
+        if (iconSearchCache.size <= ICON_CACHE_MAX) return
+        val now = System.currentTimeMillis()
+        iconSearchCache.entries.removeAll { (_, v) ->
+            val maxAge = if (v.first.isBlank()) 3L * 24 * 3600_000
+            else 30L * 24 * 3600_000
+            now - v.second >= maxAge
+        }
+        if (iconSearchCache.size > ICON_CACHE_MAX) {
+            iconSearchCache.entries.sortedBy { it.value.second }
+                .take(iconSearchCache.size - ICON_CACHE_MAX)
+                .forEach { iconSearchCache.remove(it.key) }
+        }
+    }
     private val iconSearchInFlight = ConcurrentHashMap<String, Deferred<String?>>()
     private val iconSearchBlockedUntil = ConcurrentHashMap<String, Long>()
     private val iconSearchSemaphore = Semaphore(2)
@@ -596,16 +716,29 @@ object PosterLoader {
                     }
                 }
             } catch (t: Throwable) { }
+            pruneIconCache()
         }
     }
 
+    // Coalesced save: every search result used to rewrite the
+    // whole TSV (quadratic over providers on first catalog
+    // load). One delayed write per burst now.
+    @Volatile private var iconSaveJob: Job? = null
+
     private fun saveIconCache(appContext: Context) {
-        try {
-            val text = iconSearchCache.entries.joinToString("\n") {
-                "${it.key}\t${it.value.first}\t${it.value.second}"
+        synchronized(iconSearchCache) {
+            if (iconSaveJob?.isActive == true) return
+            iconSaveJob = fetchScope.launch {
+                delay(2_000L)
+                try {
+                    pruneIconCache()
+                    val text = iconSearchCache.entries.joinToString("\n") {
+                        "${it.key}\t${it.value.first}\t${it.value.second}"
+                    }
+                    iconCacheFile(appContext).writeText(text)
+                } catch (t: Throwable) { }
             }
-            iconCacheFile(appContext).writeText(text)
-        } catch (t: Throwable) { }
+        }
     }
 
     /** url = found icon; answered = a search engine really
@@ -661,6 +794,11 @@ object PosterLoader {
                         saveIconCache(appContext)
                         iconSearchBlockedUntil.remove(key)
                     } else {
+                        if (iconSearchBlockedUntil.size > ICON_CACHE_MAX) {
+                            val nowMs = System.currentTimeMillis()
+                            iconSearchBlockedUntil.entries
+                                .removeAll { it.value <= nowMs }
+                        }
                         iconSearchBlockedUntil[key] =
                             System.currentTimeMillis() + 5 * 60_000L
                     }
@@ -868,25 +1006,53 @@ object PosterLoader {
         }
     }
 
-    /** (v2.1.34) Protocol-relative poster URLs become https;
-     * anything non-absolute is unfetchable here (the engine now
-     * resolves relative posters against the provider mainUrl).
+    /** Base for resolving a relative poster: the Referer the
+     * caller already carries (effectivePosterHeaders puts the
+     * provider mainUrl there; a provider-supplied Referer is
+     * the page that linked the poster). No base = no guess. */
+    private fun refererBase(headers: Map<String, String>): String? =
+        headers.entries
+            .firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+            ?.value?.trim()?.takeIf { it.startsWith("http") }
+
+    /** (v2.1.34) Protocol-relative poster URLs become https.
      * (v2.1.43) http:// upgrades to https:// BEFORE the fetch:
      * cleartext is blocked, so the old flow threw on the http
      * attempt and never reached its https retry (that retry only
      * ran on a non-success RESPONSE). https-only — no cleartext
-     * fallback exists to attempt. */
-    private fun normalizeUrl(url: String): String? {
+     * fallback exists to attempt.
+     * (poster audit) Relative posters ("/img/x.jpg", "img/x.jpg")
+     * used to return null here and paint grey forever. The
+     * engine resolves them for main-page/search, but episode
+     * posterUrl, cast photos and stored library/download rows
+     * bypass that normaliser. Resolve against [base] (the
+     * provider mainUrl via Referer) with real URL resolution —
+     * the provider's own poster, never a guessed CDN path.
+     * Without a base a relative URL stays unfetchable. */
+    private fun normalizeUrl(url: String, base: String? = null): String? {
         // (v2.1.75) Stored/provider poster URLs also arrive
         // HTML-escaped, quoted or space-bearing (library/download
         // rows bypass the engine normaliser).
         val u = url.trim().trim('"', '\'')
             .replace("&amp;", "&").replace(" ", "%20")
-        if (u.isBlank() || u == "null") return null
+        if (u.isBlank() || u.equals("null", ignoreCase = true)) return null
         if (u.startsWith("//")) return "https:$u"
         if (u.startsWith("http://")) return "https://" + u.removePrefix("http://")
         if (u.startsWith("https://") || u.startsWith("data:")) return u
-        return null
+        val b = base?.trim()?.takeIf { it.startsWith("http") } ?: return null
+        return try {
+            val resolved = java.net.URI(
+                if (b.endsWith("/")) b else "$b/",
+            ).resolve(u).toString()
+            when {
+                resolved.startsWith("https://") -> resolved
+                resolved.startsWith("http://") ->
+                    "https://" + resolved.removePrefix("http://")
+                else -> null
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /** (v2.6.5 perf) Ask known size-segment CDNs for the
@@ -987,10 +1153,10 @@ object PosterLoader {
         headers: Map<String, String> = emptyMap(),
         priority: Boolean = false,
     ): ImageBitmap? {
-        val url = normalizeUrl(url) ?: return null
+        val url = normalizeUrl(url, refererBase(headers)) ?: return null
         ensureTrimHook(context.applicationContext)
         val key = cacheKey(url, maxPx)
-        peek(url, maxPx)?.let { return it }
+        peek(url, maxPx, headers)?.let { return it }
         // (v2.1.42 perf) In-flight dedupe must not merge a
         // headerless fetch with a headered one (hotlink CDNs answer
         // them differently); the memory key stays URL+size.
@@ -1049,29 +1215,84 @@ object PosterLoader {
                 return withContext(Dispatchers.Default) {
                     val comma = url.indexOf(',')
                     if (comma < 0) return@withContext null
-                    val bytes = Base64.decode(url.substring(comma + 1), Base64.DEFAULT)
+                    val meta = url.substring(5, comma).lowercase()
+                    val payload = url.substring(comma + 1)
+                    // (poster audit) data:image/svg+xml (base64 or
+                    // URL-encoded) fed Base64.decode + BitmapFactory
+                    // and always failed. An SVG wrapper around a
+                    // real raster poster decodes via its embedded
+                    // image; a pure-vector SVG has no raster poster
+                    // to show and stays placeholder (never invented).
+                    val bytes = if (meta.contains("svg")) {
+                        val svgText = if (meta.contains("base64")) {
+                            String(
+                                Base64.decode(payload, Base64.DEFAULT),
+                                Charsets.UTF_8,
+                            )
+                        } else {
+                            java.net.URLDecoder.decode(payload, "UTF-8")
+                        }
+                        embeddedRasterBytes(svgText) ?: return@withContext null
+                    } else if (meta.contains("base64")) {
+                        Base64.decode(payload, Base64.DEFAULT)
+                    } else {
+                        java.net.URLDecoder.decode(payload, "UTF-8")
+                            .toByteArray(Charsets.ISO_8859_1)
+                    }
                     val image = decodeDownsampled(bytes, maxPx) ?: return@withContext null
                     memPut(cacheKey(url, maxPx), image)
                     image
                 }
             }
             val sizedUrl = cdnSizedUrl(url, maxPx)
-            val first = fetchAndDecode(
+            var lastFetchUrl = sizedUrl
+            var outcome = fetchAndDecode(
                 appContext, sizedUrl, url, maxPx, headers, priority, flight,
             )
-            if (first.image != null) return first.image
+            if (outcome.image != null) return outcome.image
             // (v2.6.5 perf) The sized CDN variant is not served
             // for this file: fall back to the provider's own URL
             // once. Only a definitive not-served answer earns
             // this — a transient failure keeps the existing
-            // one-retry-after-700ms behaviour in PosterImage,
-            // and a cancelled flight stays cancelled.
+            // retry behaviour in PosterImage, and a cancelled
+            // flight stays cancelled.
             if (sizedUrl != url && !flight.cancelled &&
-                first.httpCode in intArrayOf(400, 404, 410)
+                outcome.httpCode in intArrayOf(400, 404, 410)
             ) {
-                return fetchAndDecode(
+                lastFetchUrl = url
+                outcome = fetchAndDecode(
                     appContext, url, url, maxPx, headers, priority, flight,
-                ).image
+                )
+                if (outcome.image != null) return outcome.image
+            }
+            // (poster audit) WAF/hotlink block (401/403/406/429/
+            // 503): ONE retry of the SAME real poster URL with a
+            // full browser image-request identity. Live-proven
+            // shape (ZDK Serials, Cloudflare): the poster host
+            // 403s a bare/non-browser request and 200s a browser
+            // one; several WAFs also key on the missing
+            // sec-fetch-*/sec-ch-ua headers a real <img> sends,
+            // which the plain UA+Accept request lacked — every
+            // card from that host stayed grey while titles (feed
+            // fetch) arrived. Bounded: blocked codes only, once,
+            // same URL, provider Cookie/Referer preserved.
+            if (!flight.cancelled &&
+                outcome.httpCode in intArrayOf(401, 403, 406, 429, 503)
+            ) {
+                outcome = fetchAndDecode(
+                    appContext, lastFetchUrl, url, maxPx,
+                    browserImageHeaders(headers, lastFetchUrl), priority, flight,
+                )
+                if (outcome.image != null) return outcome.image
+            }
+            if (!flight.cancelled) {
+                // Host + code only (no URL/query): the next
+                // missing-poster report is diagnosable from logcat
+                // instead of guessed.
+                Log.i(
+                    "Poster",
+                    "fail host=${hostOf(url)} code=${outcome.httpCode}",
+                )
             }
             null
         } catch (e: CancellationException) {
@@ -1086,6 +1307,64 @@ object PosterLoader {
     }
 
     private class FetchOutcome(val image: ImageBitmap?, val httpCode: Int)
+
+    private fun hostOf(url: String): String =
+        try {
+            java.net.URI(url).host ?: "?"
+        } catch (e: Exception) {
+            "?"
+        }
+
+    /** (poster audit) Full browser <img> identity for the one
+     * blocked-code retry: sec-ch-ua / sec-fetch-* / language a
+     * real browser image request carries. Provider headers win
+     * per-key (their Cookie/Referer/UA are never replaced);
+     * Referer fills from the poster origin only when absent. */
+    private fun browserImageHeaders(
+        headers: Map<String, String>,
+        posterUrl: String,
+    ): Map<String, String> {
+        val out = LinkedHashMap(headers)
+        fun putIfAbsent(name: String, value: String) {
+            if (out.keys.none { it.equals(name, ignoreCase = true) }) {
+                out[name] = value
+            }
+        }
+        putIfAbsent(
+            "sec-ch-ua",
+            "\"Chromium\";v=\"120\", \"Google Chrome\";v=\"120\", " +
+                "\"Not-A.Brand\";v=\"99\"",
+        )
+        putIfAbsent("sec-ch-ua-mobile", "?1")
+        putIfAbsent("sec-ch-ua-platform", "\"Android\"")
+        putIfAbsent("Sec-Fetch-Dest", "image")
+        putIfAbsent("Sec-Fetch-Mode", "no-cors")
+        putIfAbsent("Sec-Fetch-Site", "cross-site")
+        putIfAbsent("Accept-Language", "en-US,en;q=0.9")
+        try {
+            val uri = java.net.URI(posterUrl)
+            if (uri.host != null) {
+                putIfAbsent("Referer", "${uri.scheme}://${uri.host}/")
+            }
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    /** (poster audit) Real raster embedded in an SVG poster
+     * (<image href="data:image/...;base64,...">), or null when
+     * the SVG is pure vector (no raster poster exists — the
+     * placeholder stays, nothing is invented). */
+    private fun embeddedRasterBytes(svgText: String): ByteArray? {
+        val match = Regex(
+            """(?:href|xlink:href)\s*=\s*["']data:image/[^"']*?;base64,([A-Za-z0-9+/=\s]+)["']""",
+        ).find(svgText) ?: return null
+        return try {
+            Base64.decode(match.groupValues[1], Base64.DEFAULT)
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     /** Fetch [fetchUrl] and decode it; the bitmap is cached
      * under [memUrl] (the provider URL) so peek() reuse across
@@ -1181,7 +1460,16 @@ object PosterLoader {
             // (v2.1.43) Explicit decodable types only — no
             // image/* tail: it let CDNs serve AVIF/SVG, which
             // BitmapFactory cannot decode (grey forever).
-            .header("Accept", "image/webp,image/jpeg,image/png,image/gif")
+            // (poster audit) AVIF joins Accept only where the
+            // platform decoder really supports it (API 34+).
+            .header(
+                "Accept",
+                if (avifDecodable) {
+                    "image/avif,image/webp,image/jpeg,image/png,image/gif"
+                } else {
+                    "image/webp,image/jpeg,image/png,image/gif"
+                },
+            )
         if (forceNetwork) b.cacheControl(CacheControl.FORCE_NETWORK)
         for ((k, v) in headers) {
             if (k.isBlank() || v.isBlank()) continue
@@ -1202,14 +1490,17 @@ object PosterLoader {
             val fromCache = resp.cacheResponse != null
             val type = resp.header("Content-Type")
                 ?.substringBefore(';')?.trim()?.lowercase()
-            if (type == "image/svg+xml" || type == "image/avif") {
+            if (type == "image/avif" && !avifDecodable) {
                 // (v2.6.5 perf) BitmapFactory cannot decode
-                // these: do not download the body at all. Empty
-                // bytes route through the undecodable path, so
-                // a cached entry is still evicted/healed exactly
-                // as before.
+                // AVIF below API 34: do not download the body
+                // at all. Empty bytes route through the
+                // undecodable path, so a cached entry is still
+                // evicted/healed exactly as before.
                 return@use FetchedBytes(ByteArray(0), fromCache, resp.code)
             }
+            // (poster audit) image/svg+xml downloads (bounded
+            // below): decodeDownsampled extracts a real raster
+            // embedded in the SVG; pure vector stays grey.
             val body = resp.body
                 ?: return@use FetchedBytes(null, fromCache, resp.code)
             val declared = body.contentLength()
@@ -1257,6 +1548,21 @@ object PosterLoader {
             call.execute()
         } catch (e: Exception) {
             if (e is UnknownHostException) posterDns?.evict(request.url.host)
+            // (DNS audit) Automatic: an answer that resolves
+            // but cannot connect rotates the host to the
+            // next resolver (posterDns is null in mode 9, so
+            // the evict above never reached SmartDns).
+            // Cancellations and lookup failures excluded.
+            val dnsSignal = e is java.net.ConnectException ||
+                e is javax.net.ssl.SSLException ||
+                (e is java.net.SocketTimeoutException &&
+                    e.message?.contains("connect", ignoreCase = true) == true)
+            if (dnsSignal && dnsMode == 9 && !flight.cancelled) {
+                SmartDns.noteConnectionFailure(
+                    request.url.host,
+                    sslFailure = e is javax.net.ssl.SSLException,
+                )
+            }
             throw e
         } finally {
             if (flight.call === call) flight.call = null
@@ -1297,6 +1603,21 @@ object PosterLoader {
      * density scale the bitmap would simply be under 2x cap —
      * still correct, just larger in the LRU. */
     private fun decodeDownsampled(bytes: ByteArray, maxPx: Int): ImageBitmap? {
+        // (poster audit) SVG wrapper: decode its embedded real
+        // raster poster; pure vector returns null (placeholder).
+        if (bytes.size > 4) {
+            val head = String(
+                bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8,
+            ).trimStart('﻿', ' ', '\t', '\r', '\n')
+            if (head.startsWith("<") &&
+                (head.contains("<svg") || head.startsWith("<?xml"))
+            ) {
+                val embedded = embeddedRasterBytes(
+                    String(bytes, Charsets.UTF_8),
+                ) ?: return null
+                return decodeDownsampled(embedded, maxPx)
+            }
+        }
         val cap = maxPx.coerceIn(64, MAX_DIMENSION_PX)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -1403,8 +1724,10 @@ fun PosterImage(
     // first composed headerless (403 on a hotlink CDN) must reload
     // when the real posterHeaders arrive, not stay grey.
     val headersKey = headers.hashCode()
-    var bitmap by remember(url, targetMaxPx) { mutableStateOf(PosterLoader.peek(url, targetMaxPx)) }
-    // D10: one retry after ~0.7 s (transient network/CDN hiccup;
+    var bitmap by remember(url, targetMaxPx, headersKey) {
+        mutableStateOf(PosterLoader.peek(url, targetMaxPx, headers))
+    }
+    // D10: bounded retries (transient network/CDN hiccup;
     // the old 3 s wait left a grey card long after the CDN healed).
     var retryTick by remember(url, headersKey) { mutableStateOf(0) }
     LaunchedEffect(url, retryTick, headersKey, targetMaxPx, priority) {
@@ -1416,8 +1739,14 @@ fun PosterImage(
             // (v2.8.9) Two bounded retries for a visible card
             // (0.7 s, then 1.4 s): one retry left grey posters
             // on a transient CDN hiccup for the whole visit.
-            if (loaded == null && retryTick < 2) {
-                delay(700L * (retryTick + 1))
+            // (poster audit) One last retry after 6 s: a WAF
+            // cookie set by the blocked attempt, a DNS demotion
+            // or a slow first connection heals on that scale,
+            // and the old schedule then stayed grey until the
+            // card left composition. Still bounded (3 retries,
+            // visible card only), titles/feed never wait on it.
+            if (loaded == null && retryTick < 3) {
+                delay(if (retryTick < 2) 700L * (retryTick + 1) else 6_000L)
                 retryTick += 1
             } else {
                 bitmap = loaded
