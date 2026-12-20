@@ -18,6 +18,16 @@ import kotlin.math.roundToLong
  * PlayerRightGestureBoundary, PlayerScreenSupport.kt); centre = seek
  * (horizontal drag) / tap (toggle controls); double-tap left/right =
  * ±10 s seek; long-press = hold-to-speed 2x.
+ *
+ * Zayn addition: portrait-only centre episode swipe — a vertical
+ * drag starting in the centre 40-60% dead zone (never the
+ * brightness/volume sides) switches episode (up = next, down =
+ * previous) when the runtime enables it (portrait layout AND
+ * portrait video, series with episodes, no panel/opening/error/
+ * lock/PiP). Same activation slop and dominance ratio as the
+ * side vertical gestures; release commits only past the commit
+ * threshold, so dragging back under it cancels. Pinch and
+ * hold-to-speed abandon it exactly as they abandon seek/BV.
  */
 internal fun Modifier.playerSurfaceTapGestures(
     layoutSize: IntSize,
@@ -72,6 +82,10 @@ internal fun Modifier.playerSurfaceDragGestures(
     // (v2.1.53 pinch zoom) Two-finger pinch steps + final commit.
     onPinchZoomState: State<(Float) -> Unit>,
     commitPinchZoomState: State<() -> Unit>,
+    // Portrait centre episode swipe (runtime-guarded).
+    centreEpisodeSwipeEnabledState: State<Boolean>,
+    showCentreEpisodeSwipePreviewState: State<(Int, Float) -> Unit>,
+    commitCentreEpisodeSwipeState: State<(Int) -> Unit>,
 ): Modifier =
     pointerInput(
         gestureController,
@@ -110,6 +124,21 @@ internal fun Modifier.playerSurfaceDragGestures(
                 down.position.x > width * PlayerRightGestureBoundary -> PlayerSideGesture.Volume
                 else -> null
             }
+            // Centre dead zone (40-60% width): the ONLY start
+            // zone for the portrait episode swipe. System edges
+            // (top/bottom shade, side back gesture) never start
+            // it, and the runtime guard decides portrait/series/
+            // panel/opening/error/lock/PiP eligibility.
+            val centreEpisodeSwipeCandidate =
+                centreEpisodeSwipeEnabledState.value &&
+                    !isInSideGestureSystemEdge &&
+                    !isInBackGestureEdge &&
+                    down.position.x >= width * PlayerLeftGestureBoundary &&
+                    down.position.x <= width * PlayerRightGestureBoundary
+            val centreEpisodeSwipeCommitPx = maxOf(
+                height * PlayerCentreEpisodeSwipeCommitHeightFraction,
+                viewConfiguration.touchSlop * PlayerVerticalGestureTouchSlopMultiplier,
+            )
 
             val initialBrightness = if (region == PlayerSideGesture.Brightness) {
                 controller?.currentBrightness()
@@ -190,11 +219,26 @@ internal fun Modifier.playerSurfaceDragGestures(
                             !holdToSpeedActive &&
                             abs(totalDy) > verticalGestureActivationSlop &&
                             abs(totalDy) > abs(totalDx) * PlayerVerticalGestureDominanceRatio
+                    // Centre episode swipe is its own gesture (not
+                    // seek, not brightness/volume), so the swipe
+                    // toggles do not gate it; the runtime guard
+                    // above does. Hold-to-speed already active
+                    // (long-press first) blocks it, as for seek/BV.
+                    val centreVerticalDominant =
+                        centreEpisodeSwipeCandidate &&
+                            !holdToSpeedActive &&
+                            abs(totalDy) > verticalGestureActivationSlop &&
+                            abs(totalDy) > abs(totalDx) * PlayerVerticalGestureDominanceRatio
 
                     gestureMode = when {
                         horizontalDominant -> {
                             deactivateHoldToSpeedState.value()
                             PlayerGestureMode.HorizontalSeek
+                        }
+
+                        centreVerticalDominant -> {
+                            deactivateHoldToSpeedState.value()
+                            PlayerGestureMode.CentreEpisodeSwipe
                         }
 
                         verticalDominant && region == PlayerSideGesture.Brightness && initialBrightness != null -> {
@@ -215,7 +259,8 @@ internal fun Modifier.playerSurfaceDragGestures(
                         // cancels the pending long press in playerSurfaceTapGestures, so a
                         // slow system back swipe from the edge does not trigger 2x speed.
                         val touchSlop = viewConfiguration.touchSlop
-                        if (singleFingerEnabled && !holdToSpeedActive &&
+                        if ((singleFingerEnabled || centreEpisodeSwipeCandidate) &&
+                            !holdToSpeedActive &&
                             totalDx * totalDx + totalDy * totalDy > touchSlop * touchSlop
                         ) {
                             change.consume()
@@ -261,6 +306,17 @@ internal fun Modifier.playerSurfaceDragGestures(
                         controller?.setVolume((initialVolume?.fraction ?: 0f) + gestureDeltaFraction)
                             ?.let(showVolumeFeedbackState.value)
                     }
+
+                    PlayerGestureMode.CentreEpisodeSwipe -> {
+                        // Up (dy < 0) = next, down = previous.
+                        // Preview follows the CURRENT drag, so
+                        // dragging back (or reversing) updates /
+                        // un-arms it before release.
+                        showCentreEpisodeSwipePreviewState.value(
+                            if (totalDy < 0f) 1 else -1,
+                            abs(totalDy) / centreEpisodeSwipeCommitPx,
+                        )
+                    }
                 }
                 change.consume()
             }
@@ -270,6 +326,17 @@ internal fun Modifier.playerSurfaceDragGestures(
             } else if (gestureMode == PlayerGestureMode.HorizontalSeek && !isHoldToSpeedGestureActiveState.value) {
                 commitHorizontalSeekState.value(horizontalSeekPreviewMs)
                 clearLiveGestureFeedbackState.value()
+            } else if (gestureMode == PlayerGestureMode.CentreEpisodeSwipe &&
+                !isHoldToSpeedGestureActiveState.value
+            ) {
+                // Commit only past the threshold at RELEASE:
+                // dragging back under it cancels (preview just
+                // clears), however far the drag once went.
+                if (abs(totalDy) >= centreEpisodeSwipeCommitPx) {
+                    commitCentreEpisodeSwipeState.value(if (totalDy < 0f) 1 else -1)
+                } else {
+                    clearLiveGestureFeedbackState.value()
+                }
             }
         }
     }
