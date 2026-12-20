@@ -763,6 +763,12 @@ object RepositoryManager {
         // no-cache below); jsDelivr @main is never used for a
         // manifest/plugin list. The GitHub Proxy setting
         // still applies to plugin files.
+        // A pluginLists URL may carry a content-hash query
+        // (plugins.json?v=<hash>): preserve it exactly. The
+        // raw<->jsDelivr spelling conversions keep the query
+        // in the path segment, and the cache-bust below
+        // appends with & when a query already exists. Never
+        // strip it and never fetch the jsDelivr spelling.
         val converted = convertRawGitUrl(url)
         val primary = rawFormOfJsDelivr(converted) ?: converted
         if (!primary.startsWith("https://", ignoreCase = true)) {
