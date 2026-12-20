@@ -7,7 +7,7 @@ check('manual retry budget 15',avm.includes('MAX_MANUAL_SYNC_CONFLICT_RETRIES = 
 check('background retry budget 6',avm.includes('MAX_SYNC_CONFLICT_RETRIES = 6'));
 check('jittered backoff',avm.includes('backoffMs')&&avm.includes('(25L..150L).random()')&&avm.includes('conflictAttempt < 5 -> 0L'));
 check('pull serialized with push',avm.includes('cloudBackupMutex.withLock { pullSyncLocked(fromPush = false) }'));
-check('etag normalized client',avm.includes('fun normalizeSyncEtag')&&avm.includes('normalizeSyncEtag(etag)'));
+check('etag normalized client',avm.includes('fun normalizeSyncEtag')&&avm.includes('normalizeSyncEtag(conflictEtag)'));
 check('etag normalized worker',worker.includes('normalizeEtagValue(ifMatch)'));
 check('worker atomic CAS update',worker.includes('WHERE user_id = ? AND snapshot = ?'));
 check('worker atomic first insert',worker.includes('INSERT OR IGNORE INTO backups'));
@@ -27,4 +27,8 @@ check('model CAS one winner',cas('E0','A')===1&&cas('E0','B')===0&&stored==='A')
 check('refresh manifest raw only no jsdelivr fallback',!repoMgr.includes('alternateFetchUrl')&&repoMgr.includes('rawFormOfJsDelivr(converted)'));
 check('refresh manifest always cache-bust',repoMgr.includes('Always cache-bust')&&repoMgr.includes('"zp=" + System.currentTimeMillis()'));
 check('pluginLists hash query preserved',repoMgr.includes('plugins.json?v=<hash>')&&repoMgr.includes('if (fetchUrl.contains("?")) "&" else "?"'));
+check('etag derived from hash',avm.includes('Derive ETag from hash'));
+check('412 fast path no reimport',avm.includes('412 ETag equals snapshot already'));
+check('unchanged no-op fast sync',avm.includes('Fast no-op: pull proved unchanged'));
+check('restore serialized',avm.includes('restoreOrUploadLocked'));
 console.log(`v299 sync-conflict checks: ${ok} PASS / ${fail} FAIL`);process.exit(fail?1:0);
