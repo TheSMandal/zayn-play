@@ -279,6 +279,8 @@ class BrowseViewModel(
     // server search never competes with the page loading.
     private var pendingWarm: DetailsData? = null
     private var warmScheduleJob: Job? = null
+    private var warmFireJob: Job? = null
+    private var warmFireItemId: String? = null
     @Volatile private var revealedDetailsId: String? = null
     // (v2.1.29 Bug 30) Per-item in-flight guards (Home's twin pattern):
     // a rapid second Plan-to-Watch / Download tap is ignored until the
