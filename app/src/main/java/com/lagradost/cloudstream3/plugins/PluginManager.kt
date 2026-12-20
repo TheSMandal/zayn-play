@@ -50,8 +50,13 @@ import com.lagradost.cloudstream3.utils.txt
 import dalvik.system.InMemoryDexClassLoader
 import dalvik.system.PathClassLoader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -66,6 +71,8 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.util.Collections
 import java.util.WeakHashMap
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
 
@@ -129,9 +136,169 @@ object PluginManager {
     // acquired under `lock` ever takes pluginFileLocks, so no cycle.
     private val pluginFileLocks = ConcurrentHashMap<String, Mutex>()
 
-    private suspend fun <T> withPluginFileLock(file: File, block: suspend () -> T): T {
+    // (seeall-hang) Gate acquisition/use bounds. Proven hang:
+    // a plugin load() spinning in a context unwrap held its
+    // boot-semaphore, per-file and dex-gate permits forever;
+    // four such loads exhausted every permit and boot never
+    // reached markReady. PopupGuard removes that spin, and
+    // these bounds are the safety net for any future hung
+    // load/download: acquisition waits are capped (queued
+    // callers fail honestly with "timeout" instead of queueing
+    // behind leaked permits forever) and gate USE is capped
+    // by abandonment (below), so the permit is released even
+    // when the work itself never returns. Acquisition caps
+    // are deliberately generous — a legitimate queue of 15+
+    // plugins over 4 permits, each use bounded as below, can
+    // wait minutes on a slow phone/network; the use caps are
+    // what normally drain the queue. Use caps sit above the
+    // inner bounds they contain: dex use covers manifest/dex
+    // read + class load + beforeUnload (~30 s) + load()
+    // (~30 s) + init/persist; download use covers two
+    // download attempts (~45 s each) + dex queue/use.
+    private const val DEX_GATE_ACQUIRE_TIMEOUT_MS = 360_000L
+    private const val DEX_GATE_USE_TIMEOUT_MS = 75_000L
+    private const val DOWNLOAD_GATE_ACQUIRE_TIMEOUT_MS = 360_000L
+    private const val DOWNLOAD_GATE_USE_TIMEOUT_MS = 300_000L
+    private const val FILE_LOCK_ACQUIRE_TIMEOUT_MS = 480_000L
+    private const val BOOT_GATE_ACQUIRE_TIMEOUT_MS = 600_000L
+
+    // Gate work runs detached so a use timeout can release
+    // the permit while the work is still running: a coroutine
+    // timeout cannot pre-empt a blocking, non-cooperative
+    // plugin load() (busy-spin / stuck native call), and
+    // withTimeoutOrNull/withPermit only release after the
+    // block returns — exactly the permit leak above. The
+    // abandoned work is NOT cancelled: it runs to its natural
+    // end (registering + persisting on success, cleaning up
+    // on failure), and the same file is quarantined until it
+    // finishes, so a retry cannot race its registrations or
+    // its .part writes. The token identifies the abandoned
+    // operation to itself: an abandoned download that later
+    // reaches its loadPlugin call is allowed through, while
+    // every other caller for that file fails fast. Caller
+    // cancellation while awaiting also quarantines (the work
+    // continues detached; registration is not ON/OFF state).
+    private val detachedLoadScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private class GateOpToken(val filePath: String) :
+        AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<GateOpToken>
+    }
+
+    private class AbandonedOp(
+        val token: GateOpToken,
+        val deferred: Deferred<*>,
+    )
+
+    private val abandonedOps = ConcurrentHashMap<String, AbandonedOp>()
+
+    private fun quarantineAbandoned(
+        filePath: String,
+        token: GateOpToken,
+        deferred: Deferred<*>,
+    ) {
+        val op = AbandonedOp(token, deferred)
+        abandonedOps.putIfAbsent(filePath, op)
+        deferred.invokeOnCompletion { abandonedOps.remove(filePath, op) }
+    }
+
+    /** True when an abandoned op for [filePath] is still
+     * running and the caller is not that op itself. */
+    private suspend fun isQuarantined(filePath: String): Boolean {
+        val op = abandonedOps[filePath] ?: return false
+        if (!op.deferred.isActive) return false
+        val current = currentCoroutineContext()[GateOpToken]
+        return current == null || current.filePath != filePath ||
+            current !== op.token
+    }
+
+    private class GateResult<T>(val value: T)
+
+    /** Acquire with a bound; false on acquisition timeout.
+     * Cancellation while queued propagates and takes no
+     * permit (Semaphore.acquire is cancellation-safe). */
+    private suspend fun Semaphore.acquireWithTimeout(timeoutMs: Long): Boolean =
+        withTimeoutOrNull(timeoutMs) { acquire(); true } ?: false
+
+    /**
+     * Run [block] under this gate with bounded acquisition
+     * and bounded use. On either timeout [onTimeout] supplies
+     * the result ("acquisition" / "use"); on use timeout the
+     * permit is released and the still-running work is
+     * quarantined per file (see above). Block exceptions and
+     * caller cancellation propagate unchanged.
+     */
+    private suspend fun <T> Semaphore.withPermitTimeout(
+        label: String,
+        filePath: String,
+        acquireTimeoutMs: Long,
+        useTimeoutMs: Long,
+        onTimeout: (phase: String) -> T,
+        block: suspend () -> T,
+    ): T {
+        if (!acquireWithTimeout(acquireTimeoutMs)) {
+            EngineLogger.log(
+                "load",
+                "$label gate acquisition timed out after ${acquireTimeoutMs}ms " +
+                    "file=${File(filePath).name} (failing honestly, no permit taken)",
+            )
+            return onTimeout("acquisition")
+        }
+        try {
+            val token = GateOpToken(filePath)
+            val deferred = detachedLoadScope.async(token) { GateResult(block()) }
+            val result = try {
+                withTimeoutOrNull(useTimeoutMs) { deferred.await() }
+            } catch (e: CancellationException) {
+                quarantineAbandoned(filePath, token, deferred)
+                throw e
+            }
+            if (result == null) {
+                quarantineAbandoned(filePath, token, deferred)
+                EngineLogger.log(
+                    "load",
+                    "$label gate use timed out after ${useTimeoutMs}ms " +
+                        "file=${File(filePath).name}: permit released, hung work " +
+                        "abandoned, same-file retry quarantined until it finishes",
+                )
+                return onTimeout("use")
+            }
+            return result.value
+        } finally {
+            release()
+        }
+    }
+
+    /**
+     * Per-file lock with bounded acquisition: a holder is
+     * itself bounded by the gate use caps above, so this is
+     * the backstop that keeps a queued boot/toggle caller
+     * from waiting forever behind a leaked holder. On
+     * timeout [onTimeout] supplies the caller's result.
+     */
+    private suspend fun <T> withPluginFileLock(
+        file: File,
+        onTimeout: () -> T,
+        block: suspend () -> T,
+    ): T {
         val fileLock = pluginFileLocks.getOrPut(file.absolutePath) { Mutex() }
-        return fileLock.withLock { block() }
+        withTimeoutOrNull(FILE_LOCK_ACQUIRE_TIMEOUT_MS) {
+            fileLock.lock()
+            true
+        } ?: run {
+            EngineLogger.log(
+                "load",
+                "plugin file lock acquisition timed out after " +
+                    "${FILE_LOCK_ACQUIRE_TIMEOUT_MS}ms file=${file.name}",
+            )
+            return onTimeout()
+        }
+        try {
+            return block()
+        } finally {
+            fileLock.unlock()
+        }
     }
 
     // (scaling) Process-wide bounds for plugin download + dex
@@ -149,7 +316,11 @@ object PluginManager {
     // Nothing holding dexGate takes downloadGate/file locks
     // (loadPlugin only unloads + registers + persists), so no
     // cycle. Cancellation while queued releases the queue slot
-    // (Semaphore.withPermit), superseded toggles stay cheap.
+    // and takes no permit, superseded toggles stay cheap.
+    // (seeall-hang) Both gates run through withPermitTimeout:
+    // bounded acquisition + abandonment-bounded use, so a
+    // hung load/download can no longer leak permits and
+    // deadlock boot or the toggle/update paths.
     private val pluginDownloadGate = Semaphore(4)
     private val pluginDexGate = Semaphore(4)
 
@@ -164,23 +335,46 @@ object PluginManager {
             Collections.newSetFromMap(WeakHashMap<MainAPI, Boolean>()),
         )
 
+    // (seeall-hang) Serialises initNewApis: parallel loads
+    // each call it at the end of loadPlugin, and the bare
+    // initDoneApis.add() claim let a second caller return
+    // (and its caller start using the API) while the first
+    // was still inside api.init(); concurrent init() calls
+    // and apiMap resets also raced. The monitor is re-entrant
+    // (an init() that loads another plugin on the same thread
+    // cannot self-deadlock), the provider list is snapshotted
+    // under its own lock, and init() runs WITHOUT the
+    // allProviders lock so registration during init cannot
+    // deadlock against add/removePluginMapping. init() is
+    // the upstream clone-site override — trivial work that
+    // initAll() already ran serially — so serialising costs
+    // nothing measurable; a hung init() is contained by the
+    // dex-gate use timeout of the load that called this.
+    private val initNewApisLock = Any()
+
     /** init() only APIs not yet initialised (optionally only
      * one plugin file's). Preserves initAll's apiMap reset so
-     * a name changed by an override is re-indexed lazily. */
+     * a name changed by an override is re-indexed lazily.
+     * Returns only after every claimed init() has finished. */
     private fun initNewApis(filePath: String? = null) {
-        var changed = false
-        for (api in APIHolder.allProviders) {
-            if (filePath != null && api.sourcePlugin != filePath) continue
-            if (initDoneApis.add(api)) {
-                try {
-                    api.init()
-                } catch (t: Throwable) {
-                    EngineLogger.log("load", "api init threw ${api.name} ${t.javaClass.simpleName}")
-                }
-                changed = true
+        synchronized(initNewApisLock) {
+            var changed = false
+            val snapshot = APIHolder.allProviders.withLock {
+                APIHolder.allProviders.toList()
             }
+            for (api in snapshot) {
+                if (filePath != null && api.sourcePlugin != filePath) continue
+                if (initDoneApis.add(api)) {
+                    try {
+                        api.init()
+                    } catch (t: Throwable) {
+                        EngineLogger.log("load", "api init threw ${api.name} ${t.javaClass.simpleName}")
+                    }
+                    changed = true
+                }
+            }
+            if (changed) APIHolder.apiMap = null
         }
-        if (changed) APIHolder.apiMap = null
     }
 
     // (v0.2.2) Last download / load failure, as a stable code the bridge
@@ -517,7 +711,12 @@ object PluginManager {
     private suspend fun maybeLoadPlugin(context: Context, file: File) {
         val name = file.name
         if (file.extension == "zip" || file.extension == "cs3") {
-            withPluginFileLock(file) {
+            withPluginFileLock(
+                file,
+                onTimeout = {
+                    Triple(false, "timeout", "plugin file lock acquisition timed out")
+                },
+            ) {
                 loadPlugin(
                     context,
                     file,
@@ -559,7 +758,7 @@ object PluginManager {
                 it.internalName.replace("provider", "", ignoreCase = true) == apiName
             })?.let { savedData ->
             // OnlinePluginData(savedData, onlineData)
-            withPluginFileLock(File(savedData.filePath)) {
+            withPluginFileLock(File(savedData.filePath), onTimeout = { false }) {
                 val ok = loadPlugin(
                     context,
                     File(savedData.filePath),
@@ -591,9 +790,11 @@ object PluginManager {
      * concurrent boot load of the same file finishes first and this
      * becomes a no-op instead of a second load (and its load() +
      * APIHolder registration are complete before the lock releases,
-     * so the caller can resolve the API right after). The caller
-     * bounds the wait (load() itself is bounded at ~30 s inside
-     * loadPlugin).
+     * so the caller can resolve the API right after). Every wait
+     * here is bounded (file-lock acquisition, dex-gate
+     * acquisition/use with abandonment — see the gate bounds
+     * above), so a hung load cannot deadlock the boot caller
+     * holding its boot permit.
      *
      * (v2.6.2 StreamPlay) [expectApis]: the caller knows this
      * plugin should register MainAPIs (remembered API names /
@@ -617,7 +818,23 @@ object PluginManager {
         expectApis: Boolean = false,
         fireEvent: Boolean = true,
     ): Boolean {
-        return withPluginFileLock(File(data.filePath)) {
+        return withPluginFileLock(File(data.filePath), onTimeout = { false }) {
+            // (seeall-hang) An abandoned hung load/download of
+            // this file is still running detached: never race
+            // it with a zero-API unload+reload or a second
+            // load. If it already registered what the caller
+            // needs, that is a success; otherwise fail fast
+            // (boot/toggle proceeds, retry after it finishes).
+            if (isQuarantined(data.filePath)) {
+                val ready = plugins.containsKey(data.filePath) &&
+                    (!expectApis || apiCountFor(data.filePath) > 0)
+                EngineLogger.log(
+                    "load",
+                    "stored plugin ${data.internalName} quarantined " +
+                        "(abandoned hung load/download still running) ready=$ready",
+                )
+                return@withPluginFileLock ready
+            }
             if (plugins.containsKey(data.filePath)) {
                 if (!expectApis || apiCountFor(data.filePath) > 0) {
                     return@withPluginFileLock true
@@ -719,14 +936,36 @@ object PluginManager {
         // memory/CPU at boot and starves the first feed.
         val loadGate = Semaphore(4)
         (getPluginsOnline()).toList().amap { pluginData ->
-          loadGate.withPermit {
-            withPluginFileLock(File(pluginData.filePath)) {
+          // (seeall-hang) Bounded boot-gate acquisition: the
+          // load itself is bounded by the dex-gate use cap,
+          // so this only fires if permits leak some other
+          // way — then skip this plugin instead of deadlocking
+          // the whole boot batch behind it.
+          if (!loadGate.acquireWithTimeout(BOOT_GATE_ACQUIRE_TIMEOUT_MS)) {
+              EngineLogger.log(
+                  "load",
+                  "boot online load gate acquisition timed out, " +
+                      "skipping ${pluginData.internalName}",
+              )
+              return@amap Triple(
+                  false, "timeout", "boot load gate acquisition timed out",
+              )
+          }
+          try {
+            withPluginFileLock(
+                File(pluginData.filePath),
+                onTimeout = {
+                    Triple(false, "timeout", "plugin file lock acquisition timed out")
+                },
+            ) {
                 loadPlugin(
                     context,
                     File(pluginData.filePath),
                     pluginData
                 )
             }
+          } finally {
+            loadGate.release()
           }
         }
         loadedOnlinePlugins = true
@@ -781,7 +1020,19 @@ object PluginManager {
         // plugins amap'd unbounded (every dex in RAM at once).
         val localLoadGate = Semaphore(4)
         sortedPlugins?.sortedBy { it.name }?.amap { file ->
-          localLoadGate.withPermit {
+          // (seeall-hang) Bounded boot-gate acquisition, as
+          // the online boot scan: a hung copy/load holds its
+          // permit only until the inner bounds fire, and a
+          // leaked permit skips later files instead of
+          // deadlocking boot.
+          if (!localLoadGate.acquireWithTimeout(BOOT_GATE_ACQUIRE_TIMEOUT_MS)) {
+              EngineLogger.log(
+                  "load",
+                  "boot local load gate acquisition timed out, skipping ${file.name}",
+              )
+              return@amap
+          }
+          try {
             try {
                 val destinationFile = File(pluginDirectory, file.name)
 
@@ -807,6 +1058,8 @@ object PluginManager {
                 Log.e(TAG, "Failed to copy the file")
                 logError(t)
             }
+          } finally {
+            localLoadGate.release()
           }
         }
 
@@ -1007,12 +1260,44 @@ object PluginManager {
     // this call (see the lock above); loadPlugin does not take it
     // itself. The slots are still written (forensics/logging) but no
     // caller reads them for a result any more.
-    internal suspend fun loadPlugin(context: Context, file: File, data: PluginData): Triple<Boolean, String?, String?> =
+    internal suspend fun loadPlugin(
+        context: Context,
+        file: File,
+        data: PluginData,
+    ): Triple<Boolean, String?, String?> {
+        // (seeall-hang) A previous hung load/download of this
+        // file was abandoned and is still running detached:
+        // fail fast instead of racing its registrations (the
+        // abandoned op itself is allowed through, so an
+        // abandoned download can still finish its load).
+        if (isQuarantined(file.absolutePath)) {
+            val detail =
+                "previous load/download of ${data.internalName} still running " +
+                    "after timeout; retry quarantined until it finishes"
+            recordLoadFailure(file.absolutePath, "timeout", detail)
+            EngineLogger.log("load", "load quarantined ${data.internalName}: $detail")
+            return Triple(false, "timeout", detail)
+        }
         // (scaling) One dex-load permit per load, whoever the
         // caller is (see pluginDexGate). Already-loaded no-op
         // paths never reach here (loadStoredPluginIfNeeded
         // checks the map first), so instant ON stays instant.
-        pluginDexGate.withPermit { loadPluginGated(context, file, data) }
+        // (seeall-hang) Bounded acquisition + abandonment-
+        // bounded use: a hung load() releases its dex permit
+        // (and its caller releases the file/boot permits)
+        // instead of deadlocking every later load.
+        return pluginDexGate.withPermitTimeout(
+            label = "dex",
+            filePath = file.absolutePath,
+            acquireTimeoutMs = DEX_GATE_ACQUIRE_TIMEOUT_MS,
+            useTimeoutMs = DEX_GATE_USE_TIMEOUT_MS,
+            onTimeout = { phase ->
+                val detail = "plugin dex gate $phase timed out for ${data.internalName}"
+                recordLoadFailure(file.absolutePath, "timeout", detail)
+                Triple(false, "timeout", detail)
+            },
+        ) { loadPluginGated(context, file, data) }
+    }
 
     private suspend fun loadPluginGated(context: Context, file: File, data: PluginData): Triple<Boolean, String?, String?> {
         val fileName = file.nameWithoutExtension
@@ -1594,16 +1879,56 @@ object PluginManager {
         onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null,
         onPhase: ((phase: String) -> Unit)? = null,
     ): Triple<Boolean, String?, String?> {
+        // (seeall-hang) A previous hung download/load of this
+        // file was abandoned and is still running detached
+        // (possibly still writing the .part): fail fast
+        // instead of racing it. The abandoned op itself never
+        // re-enters here, so no self-quarantine.
+        if (isQuarantined(file.absolutePath)) {
+            val detail =
+                "previous download/load of $internalName still running " +
+                    "after timeout; retry quarantined until it finishes"
+            lastDownloadError = "timeout"
+            EngineLogger.log("download", "download quarantined $internalName: $detail")
+            return Triple(false, "timeout", detail)
+        }
         // (scaling) Bound concurrent .cs3 downloads process-
         // wide (see pluginDownloadGate); queued callers hold
         // no file lock yet, so a queued duplicate re-checks
         // already-current inside the lock and skips.
-        return pluginDownloadGate.withPermit {
+        // (seeall-hang) Bounded acquisition + abandonment-
+        // bounded use, as the dex gate: a hung download/load
+        // releases its permit instead of deadlocking every
+        // later toggle/update. An abandoned download may
+        // still invoke onProgress/onPhase late; both are
+        // progress hints, never state.
+        return pluginDownloadGate.withPermitTimeout(
+            label = "download",
+            filePath = file.absolutePath,
+            acquireTimeoutMs = DOWNLOAD_GATE_ACQUIRE_TIMEOUT_MS,
+            useTimeoutMs = DOWNLOAD_GATE_USE_TIMEOUT_MS,
+            onTimeout = { phase ->
+                lastDownloadError = "timeout"
+                Triple(
+                    false, "timeout",
+                    "plugin download gate $phase timed out for $internalName",
+                )
+            },
+        ) {
             // (v0.2.7) Hold the per-file lock across the whole
             // download+load: no other load of this file (boot scan,
             // health probe, another test) can interleave, and no load
             // can delete the file out from under another load.
-            withPluginFileLock(file) {
+            withPluginFileLock(
+                file,
+                onTimeout = {
+                    lastDownloadError = "timeout"
+                    Triple(
+                        false, "timeout",
+                        "plugin file lock acquisition timed out for $internalName",
+                    )
+                },
+            ) {
                 downloadPluginDetailedLocked(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, expectedFileSize, onProgress, onPhase)
             }
         }
