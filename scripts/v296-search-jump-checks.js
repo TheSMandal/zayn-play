@@ -28,7 +28,7 @@ const sw=bvm.slice(bvm.indexOf('fun onProfileSwitched()'),bvm.indexOf('fun onAcc
 check('real profile switch still resets Browse',sw.includes('backStack = listOf(BrowseDestination.Search)'));
 const prof=main.slice(main.indexOf('avm.onProfileSwitched'),main.indexOf('avm.pullCloudStateOnStart'));
 check('real profile switch still wired',prof.includes('browseViewModel?.onProfileSwitched()'));
-check('version 2.9.9/2909',read('app/build.gradle.kts').includes('versionCode = 2909')&&read('app/build.gradle.kts').includes('versionName = "2.9.9"'));
+check('version 2.10.0/3000',read('app/build.gradle.kts').includes('versionCode = 3000')&&read('app/build.gradle.kts').includes('versionName = "2.10.0"'));
 const pvm=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersViewModel.kt');
 const pscr=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersScreens.kt');
 const pstr=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersStrings.kt');
