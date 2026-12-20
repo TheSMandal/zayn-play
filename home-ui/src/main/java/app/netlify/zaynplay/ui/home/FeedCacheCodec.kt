@@ -14,13 +14,7 @@ import org.json.JSONObject
  */
 object FeedCacheCodec {
 
-    fun encode(
-        providerKey: String,
-        sections: List<HomeSection>,
-        atMs: Long,
-        complete: Boolean = true,
-        gen: Long = 0L,
-    ): String {
+    fun encode(providerKey: String, sections: List<HomeSection>, atMs: Long): String {
         val secs = JSONArray()
         for (sec in sections) {
             val items = JSONArray()
@@ -38,14 +32,6 @@ object FeedCacheCodec {
             .put("v", 1)
             .put("providerKey", providerKey)
             .put("at", atMs)
-            // Completeness identity for the store's monotonic
-            // write guard: a partial (stale-at) write must never
-            // replace a newer complete feed, and a same-load
-            // fewer-items write must never replace the fuller
-            // retry merge of that same generation.
-            .put("complete", complete)
-            .put("gen", gen)
-            .put("items", sections.sumOf { it.items.size })
             .put("sections", secs)
             .toString()
     }
