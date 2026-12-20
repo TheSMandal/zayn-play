@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import app.netlify.zaynplay.ui.home.str
 
@@ -510,11 +511,19 @@ class ProvidersViewModel(
                 // fresh repo record (manifest name/icon); merge it so
                 // the Added Repos card shows the photo in THIS load.
                 val freshRepos = mutableMapOf<String, RepoItem>()
+                val healedRemoved = AtomicInteger(0)
                 for (chunk in repos.chunked(REPO_PROVIDERS_CHUNK)) {
                     val results = chunk.map { repo ->
                         async {
                             try {
                                 val data = callData("repoProviders", JSONObject().put("repoId", repo.id).put("force", forceManifest))
+                                // Manifest reconcile purged removed
+                                // providers in the engine: order/saved
+                                // in settings changed under us.
+                                healedRemoved.addAndGet(maxOf(
+                                    data.optInt("removedCount", 0),
+                                    data.optInt("healedProviders", 0),
+                                ))
                                 Triple(repo.id, parseProviders(repo.id, data), parseRepoItem(data.optJSONObject("repo")))
                             } catch (e: CancellationException) {
                                 throw e
@@ -538,6 +547,13 @@ class ProvidersViewModel(
                     }
                 }
                 applyCatalog(repos.map { freshRepos[it.id] ?: it }, byRepo, dead, seq)
+                if (healedRemoved.get() > 0) {
+                    // Re-read scrubbed order/saved and push the
+                    // healed state (engine callback also schedules
+                    // it; the debounce makes this idempotent).
+                    loadSettings()
+                    onProviderToggled?.invoke()
+                }
             } catch (e: CancellationException) {
                 // (v2.9.0) Never leave catalogLoading stuck on.
                 if (seq == catalogSeq.get()) {
@@ -774,6 +790,14 @@ class ProvidersViewModel(
                     callData("repoProviders", JSONObject().put("repoId", repoId))
                 } ?: throw EngineError("timeout", "Repository load timed out")
                 val rows = parseProviders(repoId, data)
+                if (maxOf(
+                        data.optInt("removedCount", 0),
+                        data.optInt("healedProviders", 0),
+                    ) > 0
+                ) {
+                    loadSettings()
+                    onProviderToggled?.invoke()
+                }
                 val fresh = parseRepoItem(data.optJSONObject("repo"))
                 _uiState.update {
                     it.copy(
@@ -1058,6 +1082,25 @@ class ProvidersViewModel(
             try {
                 callData("repoRemove", JSONObject().put("repoId", repoId))
                 catalogSeq.incrementAndGet()
+                // Engine purged the repo from order/saved/bundles/
+                // admin; mirror that in UI state at once so a
+                // later reorder cannot re-persist its keys, and
+                // drop its toggle marks.
+                _uiState.update {
+                    it.copy(
+                        providerOrder = it.providerOrder.filter { k ->
+                            !k.startsWith("$repoId|")
+                        },
+                        providersByRepo = it.providersByRepo - repoId,
+                    )
+                }
+                synchronized(toggleMarks) {
+                    toggleMarks.keys.removeAll { it.startsWith("$repoId|") }
+                }
+                synchronized(recentToggle) {
+                    recentToggle.keys.removeAll { it.startsWith("$repoId|") }
+                }
+                loadSettings()
                 // (v2.1.39 sync audit) Same for delete/hide: the
                 // removal must sync, or clear+login resurrects the
                 // repo in this profile from the stale snapshot.
@@ -1531,6 +1574,13 @@ class ProvidersViewModel(
                 )
                 _uiState.update { it.copy(refreshStatus = result) }
                 toast(result)
+                if (refresh.optInt("removed", 0) > 0) {
+                    // Removed providers were purged from rows/
+                    // order/saved/bundles/admin: re-read settings
+                    // and push the healed state to the account.
+                    loadSettings()
+                    onProviderToggled?.invoke()
+                }
                 loadCatalog()
             } catch (e: CancellationException) {
                 throw e
