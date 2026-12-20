@@ -171,7 +171,7 @@ check('manual modes exact wiring',
   poster.includes('if (mode == 9) return SmartDns'));
 check('owner order intact',
   smart.includes('"google", "cloudflare", "system", "quad9"'));
-check('version 2.10.3-test1/3003',
+check('version 2.10.3-test2/3003',
   read('app/build.gradle.kts').includes('versionCode = 3003'));
 
 console.log(`wifi-mobile-dns checks: ${pass} PASS / ${fail} FAIL`);
