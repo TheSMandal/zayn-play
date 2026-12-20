@@ -110,12 +110,13 @@ object ZaynHeaderManager {
      * referer, and other NetMirror implementations prove the
      * child answers 404 without hd=on and 200 with it. Merge,
      * never clobber: a provider Cookie keeps every pair it sent,
-     * hd=on is appended only when no hd pair exists. Applied in
-     * headersFor/headersForPlayLink so probe, rescue validation
-     * and player send the identical header set. All CNC inners
-     * (Netflix/Prime Video/Hotstar/Disney/Marvel/Star Wars/
-     * Pixar) share mirrorSourceNames; shape-matched links get
-     * it via [withMirrorHdCookie] from the engine rescue. */
+     * hd=on is appended only when no hd pair exists. RESCUE
+     * ONLY: CloudStream sends no hd=on and plays the same CNC
+     * title, so the first play/probe identity is provider
+     * headers only (headersFor/headersForPlayLink add
+     * nothing); the engine rescue applies this merge only to
+     * ladder variants whose Transform.addHdCookie is set, and
+     * the winner's validated headers ride to the player. */
     fun withMirrorHdCookie(headers: Map<String, String>): Map<String, String> {
         val out = LinkedHashMap(headers)
         val cookieKey = out.keys.firstOrNull { it.equals("cookie", ignoreCase = true) }
@@ -131,14 +132,14 @@ object ZaynHeaderManager {
     }
 
     fun headersFor(link: ExtractorLink): Map<String, String> {
-        val base = LinkedHashMap(link.getAllHeaders())
-        return if (isMirrorSource(link.source) ||
-            ZaynMirrorRescue.isMirrorShapeUrl(link.url)
-        ) {
-            withMirrorHdCookie(base)
-        } else {
-            base
-        }
+        // CloudStream parity: provider headers ONLY (referer +
+        // link.headers via getAllHeaders). No invented hd=on
+        // cookie on the first play/probe — CloudStream sends
+        // none and plays the same CNC title, so Zayn's first
+        // identity must be identical. hd=on survives only as
+        // an explicit rescue-ladder variant
+        // (ZaynMirrorRescue.Transform.addHdCookie).
+        return LinkedHashMap(link.getAllHeaders())
     }
 
     /** Headers for a PlayLink (the snapshot ExoPlayer plays).
@@ -162,15 +163,11 @@ object ZaynHeaderManager {
         ) {
             out["referer"] = link.referer
         }
-        // (v2.10.0) Same hd=on merge as headersFor: the player
-        // must send what the rescue probe validated.
-        return if (isMirrorSource(link.source) ||
-            ZaynMirrorRescue.isMirrorShapeUrl(link.url)
-        ) {
-            withMirrorHdCookie(out)
-        } else {
-            out
-        }
+        // CloudStream parity (see headersFor): no invented
+        // hd=on here. A rescue winner already carries hd=on
+        // inside its validated headerOverrides, so the player
+        // still sends exactly what the probe validated.
+        return out
     }
 
     /** (v1.0.13 P4-A) Re-attach the top-level URL's query (the signed
@@ -217,7 +214,7 @@ object ZaynHeaderManager {
      * Cookies are matched with OkHttp's own Cookie.matches
      * (domain/path/secure/expiry), kept in memory only, capped.
      */
-    private val storedCookies = ConcurrentHashMap<String, Cookie>()
+    private val storedCookies = ConcurrentHashMap<String, Pair<Cookie, Long>>()
 
     /** (v2.3.0) Drop stored cookies for one host at play start.
      * The store is process-wide and captures Set-Cookie from ANY
@@ -228,19 +225,42 @@ object ZaynHeaderManager {
      * the within-play manifest→segment session flow and removes
      * the cross-play poison. */
     fun clearCookiesForHost(host: String?) {
-        if (host.isNullOrBlank()) return
-        val h = host.lowercase()
-        storedCookies.keys.removeAll { key ->
+        clearCookiesForHosts(listOfNotNull(host))
+    }
+
+    /** Drop stored cookies for [hosts] captured BEFORE
+     * [capturedBeforeMs] (default: all). Child-host variant
+     * for mirror rescue: a stale session cookie captured by
+     * the failed play must not replay into rescue probes,
+     * while a cookie the fresh master response just set
+     * (captured after rescue start) is preserved. Provider
+     * Cookie headers are untouched — they live in the header
+     * map, not this store. Returns how many were dropped. */
+    fun clearCookiesForHosts(
+        hosts: Collection<String>,
+        capturedBeforeMs: Long = Long.MAX_VALUE,
+    ): Int {
+        val wanted = hosts.map { it.lowercase() }
+            .filter { it.isNotBlank() }.toSet()
+        if (wanted.isEmpty()) return 0
+        var dropped = 0
+        storedCookies.entries.removeAll { (key, value) ->
             val domain = key.substringBefore('|').lowercase()
-            domain == h || h.endsWith(".$domain") || domain.endsWith(".$h")
+            val hostMatch = wanted.any { h ->
+                domain == h || h.endsWith(".$domain") ||
+                    domain.endsWith(".$h")
+            }
+            (hostMatch && value.second < capturedBeforeMs)
+                .also { if (it) dropped++ }
         }
+        return dropped
     }
 
     val cookieInterceptor: Interceptor = Interceptor { chain ->
         val request = chain.request()
         val url = request.url
         val now = System.currentTimeMillis()
-        val matching = storedCookies.values.filter {
+        val matching = storedCookies.values.map { it.first }.filter {
             it.expiresAt > now && it.matches(url)
         }
         val outgoing = if (matching.isEmpty()) {
@@ -271,7 +291,8 @@ object ZaynHeaderManager {
                 if (storedCookies.size > 256) storedCookies.clear()
                 for (header in setCookies) {
                     val cookie = Cookie.parse(url, header) ?: continue
-                    storedCookies["${cookie.domain}|${cookie.path}|${cookie.name}"] = cookie
+                    storedCookies["${cookie.domain}|${cookie.path}|${cookie.name}"] =
+                        cookie to System.currentTimeMillis()
                 }
             }
         } catch (e: Exception) {
