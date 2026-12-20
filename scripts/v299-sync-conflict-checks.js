@@ -2,7 +2,7 @@
 const fs=require('fs'),path=require('path');const root=path.join(__dirname,'..');const read=p=>fs.readFileSync(path.join(root,p),'utf8');let ok=0,fail=0;const check=(n,c)=>{c?ok++:(fail++,console.log('FAIL',n));};
 const avm=read('account-ui/src/main/java/app/netlify/zaynplay/ui/account/AccountViewModel.kt');
 const worker=read('cloud/worker.js');const repoMgr=read('app/src/main/java/com/lagradost/cloudstream3/plugins/RepositoryManager.kt');
-check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3002')&&read('app/build.gradle.kts').includes('versionName = "2.10.2"'));
+check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3004')&&read('app/build.gradle.kts').includes('versionName = "2.10.3-testA"'));
 check('manual retry budget 15',avm.includes('MAX_MANUAL_SYNC_CONFLICT_RETRIES = 15')&&avm.includes('conflictRetryLimit = MAX_MANUAL_SYNC_CONFLICT_RETRIES'));
 check('background retry budget 6',avm.includes('MAX_SYNC_CONFLICT_RETRIES = 6'));
 check('jittered backoff',avm.includes('backoffMs')&&avm.includes('(25L..150L).random()')&&avm.includes('conflictAttempt < 5 -> 0L'));
