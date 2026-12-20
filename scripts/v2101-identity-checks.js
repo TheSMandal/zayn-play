@@ -27,14 +27,14 @@ const main = read('app/src/main/java/app/netlify/zaynplay/MainActivity.kt');
 const worker = read('cloud/worker.js');
 const readme = read('README.md');
 
-check('version 2.10.2/3002',
-  read('app/build.gradle.kts').includes('versionCode = 3002') &&
-  read('app/build.gradle.kts').includes('versionName = "2.10.2"'));
-check('readme badge 2.10.2', readme.includes('badge/version-2.10.2'));
+check('version 2.10.3-test1/3003',
+  read('app/build.gradle.kts').includes('versionCode = 3003') &&
+  read('app/build.gradle.kts').includes('versionName = "2.10.3-test1"'));
+check('readme badge 2.10.3-test1', readme.includes('badge/version-2.10.3--test1'));
 check('worker version marker', worker.includes('version: "2.10.2"'));
 check('changelog generic, no admin/ban mention',
   !/admin|ban/i.test(readme.slice(
-    readme.indexOf("## What's new in v2.10.2"),
+    readme.indexOf("## What's new in v2.10.3-test1"),
     readme.indexOf("## What's new in v2.10.1"))));
 
 // ---- app static ----
