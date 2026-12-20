@@ -117,11 +117,25 @@ object ZaynBackup {
             // instead of re-fetching the manifest at login.
             val row = JSONObject()
                 .put("name", repo.name)
-                // (v2.9.0) Export the ORIGINAL link; import
-                // canonicalises identity on store, so provOn
-                // keys still match on the restoring device.
+                // (v2.10.1 identity split fix) Export the
+                // CANONICAL identity url + its repo id — the
+                // exact form provOn keys hash. Exporting only
+                // the original raw link made the worker hash
+                // the raw spelling and mint a phantom repo id
+                // beside the real one (30 ON for 15 plugins).
+                // The original link rides separately as
+                // displayUrl for display/edit; import remembers
+                // it without letting it become identity.
+                .put("url", canonical)
                 .put(
-                    "url",
+                    "id",
+                    "repo-" + MessageDigest.getInstance("SHA-256")
+                        .digest(canonical.toByteArray(Charsets.UTF_8))
+                        .joinToString("") { "%02x".format(it) }
+                        .take(16),
+                )
+                .put(
+                    "displayUrl",
                     com.lagradost.cloudstream3.plugins.RepositoryManager
                         .displayUrlFor(repo.url),
                 )
@@ -153,11 +167,13 @@ object ZaynBackup {
         // ("<repo>|@<internal>" tombstone) go too.
         val providerApiNames = store.providerApiNamesMap()
         val provTombstones = store.providerTombstones()
+        val repoTombRids = store.repoTombstoneRids()
         for (k in providerApiNames.keys().asSequence().toList()) {
             val repoId = k.substringBefore("|", "")
             val internal = k.substringAfter("|", "")
             if (repoId.isNotBlank() && internal.isNotBlank() &&
-                provTombstones.optLong("$repoId|@$internal", 0L) > 0L
+                (provTombstones.optLong("$repoId|@$internal", 0L) > 0L ||
+                    (repoTombRids[repoId] ?: 0L) > 0L)
             ) {
                 providerApiNames.remove(k)
             }
