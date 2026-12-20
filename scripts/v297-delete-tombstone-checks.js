@@ -29,15 +29,15 @@ const main = read('app/src/main/java/app/netlify/zaynplay/MainActivity.kt');
 const worker = read('cloud/worker.js');
 
 // ---- version ----
-check('version 2.10.1/3001',
-  read('app/build.gradle.kts').includes('versionCode = 3001') &&
-  read('app/build.gradle.kts').includes('versionName = "2.10.1"'));
+check('version 2.10.2/3002',
+  read('app/build.gradle.kts').includes('versionCode = 3002') &&
+  read('app/build.gradle.kts').includes('versionName = "2.10.2"'));
 const readme = read('README.md');
-check('readme badge 2.10.0', readme.includes('badge/version-2.10.1'));
+check('readme badge 2.10.2', readme.includes('badge/version-2.10.2'));
 check('readme changelog generic, no admin/ban mention',
   !/admin|ban/i.test(readme.slice(
-    readme.indexOf("## What's new in v2.10.1"),
-    readme.indexOf("## What's new in v2.10.0"))));
+    readme.indexOf("## What's new in v2.10.2"),
+    readme.indexOf("## What's new in v2.10.1"))));
 
 // ---- (1) addedAt side map + tombstone comparison ----
 check('addedAt side map exists', eng.includes('"zayn/repoAddedAt"'));
@@ -49,9 +49,16 @@ const importSection = eng.slice(
 check('repo import never compares tombstone to savedAt',
   !importSection.includes('tombAt >= snapshotSavedAt') &&
   !importSection.includes('tombAt < snapshotSavedAt'));
+// Ported sync fix: repoWins is addedAt/decision ordered, plus
+// the narrow legacy-presence case (addedAt=0 AND savedAt=0 AND
+// tombstone carried by the same snapshot AND no newer local
+// tombstone). savedAt alone still never wins (check above).
 check('import tombstone vs addedAt only',
-  eng.includes('effectiveAddedAt <= tombAt') &&
-  eng.includes('effectiveAddedAt > tombAt'));
+  eng.includes('effectiveAddedAt > tombAt') &&
+  eng.includes('if (tombAt > 0L && !repoWins)') &&
+  eng.includes('val legacyPresenceWins = addedAt <= 0L') &&
+  eng.includes('localTombAt <= incomingTombAt') &&
+  !eng.includes('(snapshotSavedAt > tombAt)'));
 check('legacy row loses to tombstone (no addedAt stamp on import)',
   eng.includes('if (incomingAddedAt > 0L)') &&
   eng.includes('stampRepoAddedAt(url, incomingAddedAt)'));
