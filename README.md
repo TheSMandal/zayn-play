@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.9.9-00C2A8.svg" alt="Version 2.9.9" />
+  <img src="https://img.shields.io/badge/version-2.10.0-00C2A8.svg" alt="Version 2.10.0" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,19 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.10.0
+
+- Mirror providers (Netflix, Prime Video, Hotstar,
+  Disney, Marvel, Star Wars, Pixar) recover from dead
+  stream servers automatically: when a title's stream
+  host stops answering, the app finds a working host
+  for the same stream and plays it — no more instant
+  "Playback error" on those titles.
+- Playback recovery no longer repeats the same dead
+  server again and again; if a stream truly cannot
+  play, the error now shows quickly and honestly.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.9.9
 
 - Sync now finishes on its own: if another device
@@ -130,16 +143,4 @@ official website, and check the hash matches the release notes.
 - Deleted repositories stay deleted across sync and
   profiles, and the cleaned state is saved back to
   your account automatically.
-- Stability and bug fixes throughout.
-
-## What's new in v2.9.7
-
-- Deleted repositories now stay deleted: removing a
-  repository sticks across account sync, other devices
-  and profiles — it no longer comes back on its own.
-  Adding the same repository again yourself still works
-  exactly as before.
-- A repository deleted while offline is removed from
-  your account as soon as the app is opened or brought
-  back online.
 - Stability and bug fixes throughout.
