@@ -891,12 +891,6 @@ class MainActivity : AppCompatActivity() {
             // guard keeps rapid switches ordered: only the latest
             // key is ever written last, a stale write is dropped.
             savedProviderMemory = key
-            // Sync Browse NOW, on selection: Browse's selected
-            // provider was only re-read on showHome/restore, so
-            // Home top search (psearch) after a tab switch
-            // searched the PREVIOUS provider. applySavedProvider
-            // cancels the old provider's psearch/prefetch/warm.
-            browseViewModel?.applySavedProvider(key, allowOverride = true)
             val seq = savedProviderWriteSeq.incrementAndGet()
             engineScope.launch {
                 savedProviderWriteMutex.withLock {
@@ -4173,16 +4167,6 @@ class MainActivity : AppCompatActivity() {
     private fun showBrowseView(dest: BrowseDestination) {
         if (!::composeBrowseView.isInitialized) return
         showOnly(composeBrowseView)
-        // Home's selected provider is the truth on every Browse
-        // entry (fallback selections never fire
-        // onProviderSelected): sync before navigating so
-        // ProviderSearch never opens on the previous provider.
-        val homeKey = homeViewModel?.uiState?.value?.selectedKey
-        if (!homeKey.isNullOrBlank()) {
-            browseViewModel?.applySavedProvider(homeKey, allowOverride = true)
-        } else {
-            readSavedProvider(allowOverride = false)
-        }
         browseViewModel?.navigateAsRoot(dest)
     }
 
