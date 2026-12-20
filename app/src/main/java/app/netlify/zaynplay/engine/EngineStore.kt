@@ -126,6 +126,29 @@ class EngineStore(context: Context) : HomeSettings {
             "providerConfigAt", "repoIdRemap", "healedTitles",
         )
 
+        /** Settings whose change must NOT mark the account snapshot
+         * dirty: cloud identity/bookkeeping (never synced as user
+         * state), derived change stamps (the value key they stamp
+         * already dirties), and device/session state that rides a
+         * snapshot when one happens but must not trigger pushes by
+         * itself (savedProvider changes on every tab tap). */
+        private val NON_DIRTY_SETTING_KEYS = setOf(
+            "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
+            "cloudBirthDate", "cloudLastBackup", "cloudSyncDirtyAt",
+            "lastBackup", "lastBackupFolder", "savedProvider",
+            "healedTitles", "repoIdRemap", "benene",
+            "providerOrderAt", "hiddenReposAt",
+            "providersLockedAt", "providerConfigAt",
+        )
+
+        /** >0 while a snapshot import is applying synced state:
+         * imported values must not mark the snapshot dirty (that
+         * was the restore push-back loop). Explicit schedule calls
+         * (markCloudSyncDirty) still mark, so a real user change
+         * made during an import is not lost. */
+        private val syncDirtySuppression =
+            java.util.concurrent.atomic.AtomicInteger(0)
+
         /** The 11 app languages (engine-design.md §4.5, strict rule). */
         val APP_LANGS_11 = listOf(
             "English", "Bengali", "Hindi", "Marathi", "Telugu", "Tamil",
@@ -751,6 +774,123 @@ class EngineStore(context: Context) : HomeSettings {
      *   "unknown_setting" | "invalid_value" | "write_failed" (the
      *   DataStore write did not land — W8-W1, do not report success).
      */
+    /** Canonical JSON text (sorted object keys, integral numbers
+     * normalised) for equality checks: JSONObject key order and
+     * Int/Long spelling must never make identical state look
+     * changed. */
+    fun canonicalJson(value: Any?): String {
+        val sb = StringBuilder()
+        appendCanonical(sb, value)
+        return sb.toString()
+    }
+
+    private fun appendCanonical(sb: StringBuilder, value: Any?) {
+        when (value) {
+            null, JSONObject.NULL -> sb.append("null")
+            is JSONObject -> {
+                sb.append('{')
+                val keys = mutableListOf<String>()
+                val it = value.keys()
+                while (it.hasNext()) keys.add(it.next())
+                keys.sort()
+                var first = true
+                for (k in keys) {
+                    if (!first) sb.append(',')
+                    first = false
+                    sb.append(JSONObject.quote(k)).append(':')
+                    appendCanonical(sb, value.opt(k))
+                }
+                sb.append('}')
+            }
+            is JSONArray -> {
+                sb.append('[')
+                for (i in 0 until value.length()) {
+                    if (i > 0) sb.append(',')
+                    appendCanonical(sb, value.opt(i))
+                }
+                sb.append(']')
+            }
+            is List<*> -> {
+                sb.append('[')
+                for ((i, v) in value.withIndex()) {
+                    if (i > 0) sb.append(',')
+                    appendCanonical(sb, v)
+                }
+                sb.append(']')
+            }
+            is Map<*, *> -> {
+                sb.append('{')
+                val keys = value.keys.map { it.toString() }.sorted()
+                var first = true
+                for (k in keys) {
+                    if (!first) sb.append(',')
+                    first = false
+                    sb.append(JSONObject.quote(k)).append(':')
+                    appendCanonical(sb, value[k])
+                }
+                sb.append('}')
+            }
+            is Number -> {
+                val d = value.toDouble()
+                if (d == Math.floor(d) && !d.isInfinite()) {
+                    sb.append(value.toLong().toString())
+                } else {
+                    sb.append(d.toString())
+                }
+            }
+            is Boolean -> sb.append(value.toString())
+            else -> sb.append(JSONObject.quote(value.toString()))
+        }
+    }
+
+    /** True when [value] already equals the stored (or default)
+     * value for [key]: the write would change nothing. */
+    fun isSettingValueCurrent(key: String, value: Any?): Boolean =
+        canonicalJson(storedOrDefault(key, SETTING_DEFAULTS[key])) ==
+            canonicalJson(value)
+
+    fun cloudSyncDirtyAt(): Long =
+        getSettingString("cloudSyncDirtyAt", "").toLongOrNull() ?: 0L
+
+    /** Persist the dirty flag NOW, synchronously, in the same call
+     * as the change that needs syncing. Throttled: a burst of
+     * changes inside 2 s writes the stamp once — the flag's
+     * presence is what survives process death, and the coalesced
+     * push re-reads state when it runs. Explicit calls mark even
+     * during import suppression (a real user change). */
+    override fun markCloudSyncDirty(): Boolean {
+        val now = System.currentTimeMillis()
+        val cur = cloudSyncDirtyAt()
+        if (cur > 0L && now - cur < 2_000L) return true
+        return prefs.setWrapper(
+            SETTINGS_PREFIX + "cloudSyncDirtyAt",
+            JSONObject().put("v", now.toString()).toString(),
+        )
+    }
+
+    /** Run [block] with sync-dirty marking suppressed (snapshot
+     * import applying already-synced state). */
+    fun <T> suppressSyncDirty(block: () -> T): T {
+        syncDirtySuppression.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            syncDirtySuppression.decrementAndGet()
+        }
+    }
+
+    suspend fun <T> suppressSyncDirtySuspend(block: suspend () -> T): T {
+        syncDirtySuppression.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            syncDirtySuppression.decrementAndGet()
+        }
+    }
+
+    private fun syncDirtySuppressedNow(): Boolean =
+        syncDirtySuppression.get() > 0
+
     /**
      * (v1.0.18 P16-04) Validate without writing, so backup import can
      * fail BEFORE applying anything. One validation path: setSetting
@@ -806,13 +946,11 @@ class EngineStore(context: Context) : HomeSettings {
 
     fun setSetting(key: String, value: Any?): String? {
         validateSetting(key, value)?.let { return it }
-        val wrapped = JSONObject().put("v", value).toString()
-        // (whole-app audit W8-W1) A failed DataStore write must NOT
-        // report success: setWrapper returns false and already rolled
-        // the cache back. The bridge maps any other code to
-        // err("unknown", "Could not save <key>"), so the failure is
-        // surfaced to the caller instead of silently reverting on the
-        // next launch.
+        // No-op suppression: writing the value already stored
+        // rewrote the whole DataStore file and (via callers)
+        // scheduled a sync push of an unchanged snapshot. Sync
+        // pulls re-applying the same snapshot now write nothing.
+        if (isSettingValueCurrent(key, value)) return null
         // (v2.8.0) hiddenRepos merges across profile bundles by
         // change time; stamp it here, the single writer, whenever
         // the list really changes. The stamp key itself and the
@@ -821,19 +959,34 @@ class EngineStore(context: Context) : HomeSettings {
         // in a way that outranks the snapshot: import sets
         // hiddenReposAt explicitly after hiddenRepos, and that
         // later write wins.
-        val hiddenChanged = key == "hiddenRepos" &&
-            getSettingStringList("hiddenRepos", emptyList()) !=
-            (value as? JSONArray)?.let { arr ->
-                (0 until arr.length()).map { arr.str(it) }
-            }
-        if (!prefs.setWrapper(SETTINGS_PREFIX + key, wrapped)) return "write_failed"
-        if (suppressSettingsStamp == 0) stampSettingNow(key)
-        if (hiddenChanged) {
-            prefs.setWrapper(
-                SETTINGS_PREFIX + "hiddenReposAt",
-                JSONObject().put("v", System.currentTimeMillis()).toString(),
-            )
+        val entries = LinkedHashMap<String, String>()
+        entries[SETTINGS_PREFIX + key] =
+            JSONObject().put("v", value).toString()
+        if (key == "hiddenRepos" && !syncDirtySuppressedNow()) {
+            entries[SETTINGS_PREFIX + "hiddenReposAt"] =
+                JSONObject().put("v", System.currentTimeMillis()).toString()
         }
+        // Every real Settings change marks the account snapshot
+        // dirty SYNCHRONOUSLY, in the same DataStore edit as the
+        // value itself — no async gap for process death to lose
+        // it, and no caller can forget (reset / search history /
+        // Providers settings all land here). Imported synced
+        // state is suppressed by the caller; identity/bookkeeping
+        // keys never dirty (NON_DIRTY_SETTING_KEYS).
+        if (key !in NON_DIRTY_SETTING_KEYS && !syncDirtySuppressedNow()) {
+            entries[SETTINGS_PREFIX + "cloudSyncDirtyAt"] =
+                JSONObject().put(
+                    "v", System.currentTimeMillis().toString(),
+                ).toString()
+        }
+        // (whole-app audit W8-W1) A failed DataStore write must NOT
+        // report success: the batch rolls the cache back, and the
+        // failure is surfaced instead of silently reverting on
+        // the next launch.
+        if (prefs.setWrappersBatch(entries) == 0) return "write_failed"
+        // (v2.9.0 F2) Per-setting change stamp for merge gating
+        // (import suppresses it and writes the snapshot's stamps).
+        if (suppressSettingsStamp == 0) stampSettingNow(key)
         // The theme has ONE derived cache for the pre-onCreate splash
         // read (ThemePrefs, file `zaynplay`): mirror the source value
         // into it here, the single writer. The DataStore value is the
@@ -852,7 +1005,11 @@ class EngineStore(context: Context) : HomeSettings {
      * (v2.1.29 E-05) Identity/profile/engine-bookkeeping keys are
      * EXCLUDED — reset must never wipe cloud identity, profile,
      * provider order/pin, saved provider, healed titles or backup
-     * bookkeeping. (E-56) One batch edit; counts only landed writes. */
+     * bookkeeping. Only values that actually differ are written,
+     * and a real reset marks the snapshot dirty in the same edit
+     * so the defaults sync to the account (the reset used to
+     * never sync, and the next pull resurrected the old values).
+     * Returns how many settings actually changed. */
     fun resetSettingsToDefaults(): Int {
         val excluded = setOf(
             "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
@@ -864,29 +1021,39 @@ class EngineStore(context: Context) : HomeSettings {
             "providerConfigAt", "hiddenReposAt",
         )
         val entries = LinkedHashMap<String, String>()
+        var changed = 0
         for ((key, def) in SETTING_DEFAULTS) {
             if (key in excluded) continue
-            entries[SETTINGS_PREFIX + key] = JSONObject().put("v", def).toString()
+            if (isSettingValueCurrent(key, def)) continue
+            entries[SETTINGS_PREFIX + key] =
+                JSONObject().put("v", def).toString()
+            changed++
         }
-        val n = prefs.setWrappersBatch(entries)
-        // (v2.9.0 F2) A reset is a real local choice: stamp it so
-        // a stale pull cannot resurrect pre-reset values.
-        if (n > 0) {
-            val now = System.currentTimeMillis()
-            synchronized(sharedMapLock) {
-                val map = settingsAtMap()
-                for (key in entries.keys) {
-                    val k = key.removePrefix(SETTINGS_PREFIX)
-                    if (k !in SETTINGS_STAMP_EXCLUDED) map.put(k, now)
-                }
-                prefs.setWrapper(KEY_SETTINGS_AT, map.toString())
+        if (changed == 0) return 0
+        if (!syncDirtySuppressedNow()) {
+            entries[SETTINGS_PREFIX + "cloudSyncDirtyAt"] =
+                JSONObject().put(
+                    "v", System.currentTimeMillis().toString(),
+                ).toString()
+        }
+        if (prefs.setWrappersBatch(entries) == 0) return 0
+        // (v2.9.0 F2) A reset is a real local choice: stamp the
+        // changed keys so a stale pull cannot resurrect
+        // pre-reset values.
+        val now = System.currentTimeMillis()
+        synchronized(sharedMapLock) {
+            val map = settingsAtMap()
+            for (key in entries.keys) {
+                val k = key.removePrefix(SETTINGS_PREFIX)
+                if (k !in SETTINGS_STAMP_EXCLUDED) map.put(k, now)
             }
+            prefs.setWrapper(KEY_SETTINGS_AT, map.toString())
         }
         try {
             ThemePrefs.store(context, getSettingString("theme", "system"))
         } catch (e: Exception) {
         }
-        return n
+        return changed
     }
 
     // ---- provider state (Room rows keyed "<repoId>|<providerName>") ----
@@ -944,6 +1111,12 @@ class EngineStore(context: Context) : HomeSettings {
             // API row could delete a pending plugin OFF row and
             // resurrect an explicit OFF to ON.
             val row = mutate(cur)
+            // Unchanged health/autoOff/restore write: no Room
+            // rewrite and no decision-stamp bump. An explicit
+            // toggle (stampUpdatedAt) still re-stamps.
+            if (!stampUpdatedAt && row == cur && cur.key == key) {
+                return@synchronized
+            }
             // (v2.1.44 repo ON auto-OFF fix) A tolerant match must
             // RE-KEY the row to the exact name being written, never
             // keep the old key. Plugin name and MainAPI name often
@@ -1129,7 +1302,9 @@ class EngineStore(context: Context) : HomeSettings {
                         room.upsertProvider(
                             local.copy(on = incomingOn, updatedAt = incomingAt),
                         )
-                        applied += k
+                        // Timestamp-only refresh is not a state
+                        // change: no plugin load/unload work.
+                        if (local.on != incomingOn) applied += k
                     }
                     // Older or untimestamped incoming decision: the
                     // local explicit toggle stands.
@@ -2190,7 +2365,7 @@ class EngineStore(context: Context) : HomeSettings {
                         // stale rows look like fresh decisions.
                         // Decision merges stamp via
                         // mergeProviderDecisions with the real time.
-                        room.upsertProvider(next)
+                        if (next != row) room.upsertProvider(next)
                     }
                     // Keys in the map with no row yet get created.
                     val keys = map.keys()
@@ -2260,7 +2435,9 @@ class EngineStore(context: Context) : HomeSettings {
                         KEY_PROV_HEALTH -> row.copy(health = entry.strOrNull(entryId))
                         else -> row.copy(healthDetail = entry.toString())
                     }
-                    room.upsertProvider(next.copy(updatedAt = System.currentTimeMillis()))
+                    if (next != row) {
+                        room.upsertProvider(next.copy(updatedAt = System.currentTimeMillis()))
+                    }
                 }
             }
             else -> room.putMapEntry(key, entryId, entry)
@@ -2287,7 +2464,9 @@ class EngineStore(context: Context) : HomeSettings {
                         KEY_PROV_HEALTH -> row.copy(health = null)
                         else -> row.copy(healthDetail = "")
                     }
-                    room.upsertProvider(next.copy(updatedAt = System.currentTimeMillis()))
+                    if (next != row) {
+                        room.upsertProvider(next.copy(updatedAt = System.currentTimeMillis()))
+                    }
                 }
             }
             else -> room.removeMapEntry(key, entryId)
@@ -2370,14 +2549,95 @@ class EngineStore(context: Context) : HomeSettings {
         // content never restored or stayed after login, and no
         // later push could heal it. Replace writes exactly the
         // given halves (a blank half stays blank).
+        // A comparable field that differs also means a different
+        // account: replace wholesale, never merge the old
+        // account's id onto the new account's email (or reverse).
+        // Blank fields only fill from the current marker when
+        // nothing comparable disagrees — sign-out marks by email
+        // alone and must not erase the known id.
         val cur = if (replace) null else dataOwner()
-        val mergedId = id.ifBlank { cur?.str("id", "") ?: "" }
-        val mergedEmail = email.lowercase()
-            .ifBlank { cur?.str("email", "") ?: "" }
+        val curId = cur?.str("id", "") ?: ""
+        val curEmail = cur?.str("email", "") ?: ""
+        val newEmail = email.lowercase()
+        val different = (id.isNotBlank() && curId.isNotBlank() && id != curId) ||
+            (newEmail.isNotBlank() && curEmail.isNotBlank() &&
+                newEmail != curEmail)
+        val mergedId = if (different) id else id.ifBlank { curId }
+        val mergedEmail = if (different) newEmail else newEmail.ifBlank { curEmail }
+        if (!replace && mergedId == curId && mergedEmail == curEmail &&
+            cur != null
+        ) return
         prefs.setWrapper(
             KEY_DATA_OWNER,
             JSONObject().put("id", mergedId).put("email", mergedEmail).toString(),
         )
+    }
+
+    // ---- repo add times (tombstone vs re-add ordering) ----
+
+    /** canonical repo URL -> when the repo was (re-)added on this
+     * account. Exported per repo as `addedAt` so a tombstone can
+     * be ordered against the re-add, not just the snapshot save
+     * time (legacy snapshots carry addedAt=0 / savedAt=0). */
+    fun repoAddedAtMap(): JSONObject = readJsonMap("zayn/repoAddedAt")
+
+    fun recordRepoAddedAt(canonicalUrl: String, at: Long, overwrite: Boolean = false) {
+        if (canonicalUrl.isBlank() || at <= 0L) return
+        synchronized(sharedMapLock) {
+            val map = repoAddedAtMap()
+            val cur = map.optLong(canonicalUrl, 0L)
+            if (cur > 0L && !overwrite) return
+            if (cur == at) return
+            map.put(canonicalUrl, at)
+            writeJsonMap("zayn/repoAddedAt", map)
+        }
+    }
+
+    fun clearRepoAddedAt(canonicalUrl: String) {
+        synchronized(sharedMapLock) {
+            val map = repoAddedAtMap()
+            if (!map.has(canonicalUrl)) return
+            map.remove(canonicalUrl)
+            writeJsonMap("zayn/repoAddedAt", map)
+        }
+    }
+
+    // ---- pending plugin update check (force preserved) ----
+
+    /** A plugin update check that could not run to completion
+     * (busy / offline dead repos / process death): {manual,
+     * force, at}. Persisted so the force flag survives idle,
+     * offline and restarts until a check actually completes. */
+    fun pluginUpdatePending(): JSONObject? = try {
+        prefs.getWrapper("zayn/pluginUpdatePending")?.let { JSONObject(it) }
+    } catch (e: Exception) {
+        null
+    }
+
+    fun setPluginUpdatePending(manual: Boolean, force: Boolean) {
+        synchronized(sharedMapLock) {
+            val cur = pluginUpdatePending()
+            val mergedManual = manual || (cur?.optBoolean("manual", false) ?: false)
+            val mergedForce = force || manual ||
+                (cur?.optBoolean("force", false) ?: false)
+            if (cur != null &&
+                cur.optBoolean("manual", false) == mergedManual &&
+                cur.optBoolean("force", false) == mergedForce
+            ) return
+            prefs.setWrapper(
+                "zayn/pluginUpdatePending",
+                JSONObject()
+                    .put("manual", mergedManual)
+                    .put("force", mergedForce)
+                    .put("at", cur?.optLong("at", 0L)?.takeIf { it > 0L }
+                        ?: System.currentTimeMillis())
+                    .toString(),
+            )
+        }
+    }
+
+    fun clearPluginUpdatePending() {
+        prefs.removeWrapper("zayn/pluginUpdatePending")
     }
 
     /** Any account-scoped local data worth isolating? */
@@ -2499,17 +2759,28 @@ class EngineStore(context: Context) : HomeSettings {
         synchronized(sharedMapLock) {
             val map = adminLockMap()
             val entry = map.optJSONObject(email.lowercase()) ?: JSONObject()
+            val before = canonicalJson(entry)
             mutate(entry)
+            // No-op suppression: an unchanged entry must not
+            // rewrite the map (every sync pull re-applied it).
+            if (canonicalJson(entry) == before &&
+                map.has(email.lowercase())
+            ) return
             map.put(email.lowercase(), entry)
             prefs.setWrapper("zayn/adminLock", map.toString())
             lockSnapAt = 0L
         }
     }
 
+    private fun stringListOf(arr: JSONArray?): List<String> =
+        if (arr == null) emptyList()
+        else (0 until arr.length()).map { arr.str(it) }
+
     /** Apply the provider configuration carried by an account
      * sync snapshot (cloud source only — the caller enforces
      * that). Each half applies only when its stamp is present
-     * (> 0) and at least as new as the local stamp: a legacy
+     * (> 0) and newer than the local stamp (or equal-stamp
+     * with different content, applied once): a legacy
      * snapshot with no stamps changes nothing, a stale pull
      * cannot unlock, and re-applying the same snapshot is a
      * no-op. The settings mirror is written alongside so the
@@ -2526,9 +2797,26 @@ class EngineStore(context: Context) : HomeSettings {
         val entry = adminLockEntry(email)
         val localLockedAt = entry?.optLong("lockedAt", 0L) ?: 0L
         val localConfigAt = entry?.optLong("configAt", 0L) ?: 0L
-        val takeLock = locked != null && lockedAt > 0L && lockedAt >= localLockedAt
-        val takeConfig = keys != null && repos != null &&
-            configAt > 0L && configAt >= localConfigAt
+        // Strictly newer stamp wins. An EQUAL stamp applies only
+        // when the content actually differs (first application of
+        // a same-stamp snapshot); re-applying the identical
+        // snapshot is a true no-op — the old >= rewrote the lock
+        // map and all five mirror settings on every pull.
+        val lockDiffers = locked != null &&
+            (!entryHasLocked(entry) ||
+                entry?.optBoolean("locked", false) != locked)
+        val takeLock = locked != null && lockedAt > 0L &&
+            (lockedAt > localLockedAt ||
+                (lockedAt == localLockedAt && lockDiffers))
+        val newKeys = keys?.takeLast(500)
+        val newRepos = repos?.takeLast(200)
+        val configDiffers = newKeys != null && newRepos != null &&
+            (stringListOf(entry?.optJSONArray("keys")) != newKeys ||
+                stringListOf(entry?.optJSONArray("repos")) != newRepos)
+        val takeConfig = newKeys != null && newRepos != null &&
+            configAt > 0L &&
+            (configAt > localConfigAt ||
+                (configAt == localConfigAt && configDiffers))
         if (!takeLock && !takeConfig) return
         mutateAdminLock(email) { e ->
             if (takeLock) {
@@ -2536,21 +2824,25 @@ class EngineStore(context: Context) : HomeSettings {
                 e.put("lockedAt", lockedAt)
             }
             if (takeConfig) {
-                e.put("keys", JSONArray(keys!!.takeLast(500)))
-                e.put("repos", JSONArray(repos!!.takeLast(200)))
+                e.put("keys", JSONArray(newKeys!!))
+                e.put("repos", JSONArray(newRepos!!))
                 e.put("configAt", configAt)
             }
         }
+        // Mirror writes are no-op-suppressed in setSetting.
         if (takeLock) {
             setSetting("providersLocked", locked)
             setSetting("providersLockedAt", lockedAt)
         }
         if (takeConfig) {
-            setSetting("providerConfigKeys", JSONArray(keys!!.takeLast(500)))
-            setSetting("providerConfigRepos", JSONArray(repos!!.takeLast(200)))
+            setSetting("providerConfigKeys", JSONArray(newKeys!!))
+            setSetting("providerConfigRepos", JSONArray(newRepos!!))
             setSetting("providerConfigAt", configAt)
         }
     }
+
+    private fun entryHasLocked(entry: JSONObject?): Boolean =
+        entry?.has("locked") == true
 
     /** Mirror the per-account configuration into the settings
      * when they disagree (account switch wiped the settings,
@@ -2561,7 +2853,8 @@ class EngineStore(context: Context) : HomeSettings {
         val email = currentCloudEmail()
         val entry = adminLockEntry(email) ?: return
         if (entry.has("locked") &&
-            getSettingBoolean("providersLocked", false) != entry.optBoolean("locked", false)
+            (getSettingBoolean("providersLocked", false) != entry.optBoolean("locked", false) ||
+                getSettingLong("providersLockedAt", 0L) < entry.optLong("lockedAt", 0L))
         ) {
             setSetting("providersLocked", entry.optBoolean("locked", false))
             setSetting("providersLockedAt", entry.optLong("lockedAt", 0L))
@@ -2695,6 +2988,11 @@ class EngineStore(context: Context) : HomeSettings {
      * device learns the lock from its first sync pull. */
     fun setProvidersLockedFor(email: String, locked: Boolean, atMs: Long) {
         val stamp = if (atMs > 0L) atMs else System.currentTimeMillis()
+        val existing = adminLockEntry(email)
+        if (existing != null && existing.has("locked") &&
+            existing.optBoolean("locked", false) == locked &&
+            stamp <= existing.optLong("lockedAt", 0L)
+        ) return
         mutateAdminLock(email) { e ->
             e.put("locked", locked)
             e.put("lockedAt", stamp)
@@ -2710,25 +3008,33 @@ class EngineStore(context: Context) : HomeSettings {
      * so the configuration survives reinstall / a second device
      * through the account snapshot alone. */
     fun recordAdminProvider(email: String, repoId: String, name: String, on: Boolean) {
-        if (repoId.isBlank() || name.isBlank()) return
+        if (repoId.isBlank() || name.isBlank() || email.isBlank()) return
+        val current = stringListOf(adminLockEntry(email)?.optJSONArray("keys"))
+        // Already in the desired state: return before the
+        // move-to-end below can reorder (and bump configAt) on
+        // every multi-API re-record.
+        if (on == ("$repoId|$name" in current)) return
+        val kept = current.filter { it.isNotBlank() && it != "$repoId|$name" }
+        val next = (if (on) kept + "$repoId|$name" else kept).takeLast(500)
+        // Already recorded / already absent: no configAt bump, no
+        // mirror rewrite, no dirty snapshot (multi-API expansion
+        // re-records the same provider on every load).
+        if (next == current) return
         mutateAdminLock(email) { entry ->
-            val keys = entry.optJSONArray("keys") ?: JSONArray()
-            val kept = (0 until keys.length()).map { keys.str(it) }
-                .filter { it.isNotBlank() && it != "$repoId|$name" }
-            val next = if (on) kept + "$repoId|$name" else kept
-            entry.put("keys", JSONArray(next.takeLast(500)))
+            entry.put("keys", JSONArray(next))
             entry.put("configAt", System.currentTimeMillis())
         }
         mirrorProviderConfigSettings(email)
     }
 
     fun recordAdminRepo(email: String, repoId: String) {
-        if (repoId.isBlank()) return
+        if (repoId.isBlank() || email.isBlank()) return
+        val current = stringListOf(adminLockEntry(email)?.optJSONArray("repos"))
+        if (repoId in current) return
+        val kept = current.filter { it.isNotBlank() && it != repoId }
+        val next = (kept + repoId).takeLast(200)
         mutateAdminLock(email) { entry ->
-            val repos = entry.optJSONArray("repos") ?: JSONArray()
-            val kept = (0 until repos.length()).map { repos.str(it) }
-                .filter { it.isNotBlank() && it != repoId }
-            entry.put("repos", JSONArray((kept + repoId).takeLast(200)))
+            entry.put("repos", JSONArray(next))
             entry.put("configAt", System.currentTimeMillis())
         }
         mirrorProviderConfigSettings(email)
@@ -2874,8 +3180,12 @@ class EngineStore(context: Context) : HomeSettings {
         val entry = adminLockEntry(email) ?: return
         val keys = entry.optJSONArray("keys") ?: JSONArray()
         val repos = entry.optJSONArray("repos") ?: JSONArray()
+        // setSetting suppresses unchanged values; never invent a
+        // fresh configAt here (that bumped the stamp on every
+        // mirror and made unchanged config look newly changed).
         setSetting("providerConfigKeys", keys)
         setSetting("providerConfigRepos", repos)
-        setSetting("providerConfigAt", entry.optLong("configAt", System.currentTimeMillis()))
+        val configAt = entry.optLong("configAt", 0L)
+        if (configAt > 0L) setSetting("providerConfigAt", configAt)
     }
 }
