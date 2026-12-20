@@ -25,16 +25,17 @@ const worker = read('cloud/worker.js');
 // ---- version: derived scheme major*1000+minor*100+patch ----
 const { derivedVersionCode } = require('./generate-update-manifest.js');
 check('derived 2.10.0 = 3000', derivedVersionCode('2.10.0') === 3000);
+check('derived 2.10.1 = 3001', derivedVersionCode('2.10.1') === 3001);
 check('derived 2.9.9 = 2909 (scheme proof)', derivedVersionCode('2.9.9') === 2909);
-check('version 2.10.0/3000',
-  gradle.includes('versionCode = 3000') &&
-  gradle.includes('versionName = "2.10.0"'));
-check('readme badge 2.10.0', readme.includes('badge/version-2.10.0'));
-check('worker version marker', worker.includes('version: "2.10.0"'));
+check('version 2.10.1/3001',
+  gradle.includes('versionCode = 3001') &&
+  gradle.includes('versionName = "2.10.1"'));
+check('readme badge 2.10.0', readme.includes('badge/version-2.10.1'));
+check('worker version marker', worker.includes('version: "2.10.1"'));
 check('changelog no admin/ban mention',
   !/admin|ban/i.test(readme.slice(
-    readme.indexOf("## What's new in v2.10.0"),
-    readme.indexOf("## What's new in v2.9.9"))));
+    readme.indexOf("## What's new in v2.10.1"),
+    readme.indexOf("## What's new in v2.10.0"))));
 
 // ---- all CNC inners covered, no Netflix-only path ----
 const INNERS = ['Netflix', 'Prime Video', 'Hotstar', 'Disney',
