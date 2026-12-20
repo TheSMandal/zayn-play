@@ -41,7 +41,7 @@ const newSim = simulate({ legMs: 800, callerCapMs: 12000, lane: 8, fallbackLane:
 console.log(`sim old done=${Math.round(oldSim.doneMs / 1000)}s new done=${Math.round(newSim.doneMs / 1000)}s`);
 check('sim: old sequential-leg queue takes minutes for 334 cards', oldSim.doneMs > 600_000);
 check('sim: raced legs heal 334 cards in <60s', newSim.doneMs < 60_000);
-check('resolver batch coalesces 40', cnc.includes('batchTitle') && cnc.includes('ordered.take(40)'));
+check('resolver batch coalesces 40', cnc.includes('batchTitle') && cnc.includes('chunk.size < 40'));
 check('resolver one client no leg race', !cnc.includes('legs()') && cnc.includes('Protocol.HTTP_2'));
 check('resolver dispatcher bounded 16', cnc.includes('maxRequestsPerHost = DIRECT_CONCURRENCY') && cnc.includes('DIRECT_CONCURRENCY = 16'));
 check('home cheap wait 9s race', hvm.includes('CncTitleResolver.titleFor(item, priority, force = true)'));
