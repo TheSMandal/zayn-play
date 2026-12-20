@@ -304,6 +304,12 @@ class BrowseViewModel(
 
     /** MainActivity sets this (native healed-titles store); null = healing unavailable. */
     var healedBridge: HealedTitlesBridge? = null
+
+    /** Fired after a search-history Settings write lands:
+     * MainActivity schedules the coalesced account push (the
+     * store already marked dirty synchronously). Search history
+     * used to never sync until an unrelated trigger. */
+    var onSettingsChanged: (() -> Unit)? = null
     @Volatile
     private var healedLoaded = false
     private val healedLoadLock = Any()
@@ -3266,6 +3272,7 @@ class BrowseViewModel(
                     "settingsSet",
                     JSONObject().put("key", "searchHistory").put("value", JSONArray(list)),
                 )
+                if (list != previous) onSettingsChanged?.invoke()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
