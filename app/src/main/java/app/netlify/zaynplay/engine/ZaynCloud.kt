@@ -52,7 +52,22 @@ class ZaynCloud(
     @Volatile
     private var cachedClient: Pair<Int, OkHttpClient>? = null
 
+    // (WiFi/mobile audit) Cloud pool sockets are bound to
+    // the old network; evict on change so OTP/sync after a
+    // WiFi<->mobile switch does not replay a dead socket.
+    private val networkEvictListener: () -> Unit = {
+        try { cachedClient?.second?.connectionPool?.evictAll() }
+        catch (e: Exception) { }
+        try {
+            if (::dohFallbackClient.isInitialized) {
+                dohFallbackClient.connectionPool.evictAll()
+            }
+        } catch (e: Exception) { }
+    }
+
     private fun client(): OkHttpClient {
+        EngineApp.appContext?.let { SmartDns.init(it) }
+        SmartDns.addNetworkChangeListener(networkEvictListener)
         val mode = EngineApp.dnsMode
         cachedClient?.let { if (it.first == mode) return it.second }
         val built = OkHttpClient.Builder()
