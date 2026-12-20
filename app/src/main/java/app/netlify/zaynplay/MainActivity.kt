@@ -672,6 +672,15 @@ class MainActivity : AppCompatActivity() {
         zaynEngine.onRepoMetadataFilled = {
             accountViewModel?.scheduleCloudBackup()
         }
+        // Provider state healed locally (manifest reconcile
+        // purged a removed provider, repo delete scrubbed
+        // order/saved/bundles/admin): push the healed state so
+        // the account snapshot cannot resurrect it on the next
+        // pull/restore. Import healing reports healedProviders
+        // to the sync caller instead and does not fire this.
+        zaynEngine.onProviderStateHealed = {
+            accountViewModel?.scheduleCloudBackup()
+        }
         // (v2.9.0) Boot heal for placeholder repo records (name/
         // photo never filled): one bounded background attempt per
         // such repo; failure leaves the record untouched.
