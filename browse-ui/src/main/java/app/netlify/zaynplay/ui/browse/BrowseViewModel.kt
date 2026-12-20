@@ -476,7 +476,18 @@ class BrowseViewModel(
     private val titles = Collections.synchronizedMap(LinkedHashMap<String, HomeItem>())
 
     /** In-memory feed cache: provider key → parsed sections + fetch time. */
-    private data class CachedFeed(val sections: List<HomeSection>, val at: Long)
+    private data class CachedFeed(
+        val sections: List<HomeSection>,
+        val at: Long,
+        val complete: Boolean = true,
+        val gen: Long = 0L,
+    )
+    private val feedCacheLock = Any()
+    private val feedKeyGen = ConcurrentHashMap<String, AtomicLong>()
+    private fun feedGen(key: String): Long =
+        feedKeyGen.getOrPut(key) { AtomicLong(0) }.get()
+    private fun bumpFeedGen(key: String): Long =
+        feedKeyGen.getOrPut(key) { AtomicLong(0) }.incrementAndGet()
     // (v2.1.24 B7/R-21) ConcurrentHashMap, capped at 32 entries (oldest
     // evicted on insert — see ensureFeed).
     private val feedMem = ConcurrentHashMap<String, CachedFeed>()
@@ -518,6 +529,7 @@ class BrowseViewModel(
     // while Home (or a second ensureFeed) was loading the same
     // provider ran a second full section fan-out.
     private val feedInFlight = ConcurrentHashMap<String, Deferred<List<HomeSection>>>()
+    private val feedInFlightGen = ConcurrentHashMap<String, Long>()
 
     /** Shared details fetch (see detailsInFlight). Throws on
      * engine error/timeout exactly like the direct call did. */
@@ -923,6 +935,7 @@ class BrowseViewModel(
             current.selectedKey != null && providers.any { it.key == current.selectedKey } -> current.selectedKey
             else -> providers.firstOrNull()?.key
         }
+        val selectionChanged = selected != current.selectedKey
         _uiState.update {
             it.copy(
                 providers = providers,
@@ -930,6 +943,7 @@ class BrowseViewModel(
                 selectedKey = selected,
             )
         }
+        if (selectionChanged) onSelectedProviderChanged()
         refreshPopularTitles()
     }
 
@@ -1027,7 +1041,37 @@ class BrowseViewModel(
         val state = _uiState.value
         if (state.providers.any { it.key == key } && state.selectedKey != key) {
             _uiState.update { it.copy(selectedKey = key) }
+            onSelectedProviderChanged()
         }
+    }
+
+    /** Selected provider changed under Browse (Home tab tap
+     * synced by MainActivity, saved-provider restore, or a
+     * provider-list apply): provider-scoped work for the
+     * PREVIOUS provider must not paint or keep competing.
+     * psearch is cancelled and its results cleared (query
+     * kept; re-entry re-runs it against the new provider),
+     * the details prefetch batch and any armed/fired warm
+     * for the old selection are cancelled. */
+    private fun onSelectedProviderChanged() {
+        psearchDebounceJob?.cancel()
+        psearchJob?.cancel()
+        psearchToken.incrementAndGet()
+        detailsPrefetchJob?.cancel()
+        feedRetryJob?.cancel()
+        cancelPendingWarm()
+        _uiState.update {
+            it.copy(
+                psearch = it.psearch.copy(
+                    results = emptyList(),
+                    loading = false,
+                    status = null,
+                    noResult = false,
+                    popular = emptyList(),
+                ),
+            )
+        }
+        refreshPopularTitles()
     }
 
     fun selectedProvider(): HomeProvider? =
@@ -1046,6 +1090,7 @@ class BrowseViewModel(
         provider: HomeProvider,
         onRefreshed: ((List<HomeSection>) -> Unit)? = null,
     ): List<HomeSection> {
+        val profileKey = store.feedCacheProfileKey()
         var cached = feedMem[provider.key]
         if (cached == null) {
             // (v2.1.74) Disk feed (profile + provider key, shared
@@ -1054,10 +1099,20 @@ class BrowseViewModel(
                 try { store.readFeedCache(provider.key) } catch (e: Exception) { null },
                 provider.key,
             )
-            if (disk != null && disk.first.any { it.items.isNotEmpty() }) {
-                cached = CachedFeed(disk.first, disk.second)
-                feedMem[provider.key] = cached
-                registerItems(disk.first.flatMap { it.items })
+            if (disk != null && disk.first.any { it.items.isNotEmpty() } &&
+                profileKey == store.feedCacheProfileKey()
+            ) {
+                val diskFeed = CachedFeed(disk.first, disk.second)
+                cached = synchronized(feedCacheLock) {
+                    val existing = feedMem[provider.key]
+                    if (existing == null || existing.at <= disk.second) {
+                        feedMem[provider.key] = diskFeed
+                        diskFeed
+                    } else {
+                        existing
+                    }
+                }
+                registerItems(diskFeed.sections.flatMap { it.items })
             }
         }
         if (cached != null) {
@@ -1067,6 +1122,11 @@ class BrowseViewModel(
                         // (v2.4.7 buffering audit) Background
                         // refresh parks for the whole play.
                         while (TitleEnricher.playbackActive) delay(400L)
+                        // Parked refresh whose profile changed
+                        // must not fetch/cache the old profile.
+                        if (profileKey != store.feedCacheProfileKey()) {
+                            return@launch
+                        }
                         // Background stale-refresh holds the
                         // feed token too (poster regression):
                         // title probes yield to section/poster
@@ -1097,12 +1157,17 @@ class BrowseViewModel(
             if (existing != null && existing.isActive) {
                 existing
             } else {
+                val gen = bumpFeedGen(provider.key)
+                feedInFlightGen[provider.key] = gen
                 val created = viewModelScope.async(Dispatchers.IO) {
-                    fetchAndCacheFeed(provider, onRefreshed, foreground)
+                    fetchAndCacheFeed(provider, onRefreshed, foreground, gen)
                 }
                 feedInFlight[provider.key] = created
                 created.invokeOnCompletion {
                     feedInFlight.remove(provider.key, created)
+                    if (feedInFlightGen[provider.key] == gen) {
+                        feedInFlightGen.remove(provider.key)
+                    }
                 }
                 created
             }
@@ -1110,49 +1175,85 @@ class BrowseViewModel(
         return deferred.await()
     }
 
-    /** Memory + disk feed cache insert (empty never replaces good). */
+    /** Memory + disk feed cache insert (empty never replaces
+     * good). Gen/completeness/monotonic/profile guards mirror
+     * Home: a superseded or partial or old-profile write must
+     * never replace a newer complete feed. */
     private fun cacheFeed(
         key: String,
         sections: List<HomeSection>,
         atMs: Long,
         diskThrottleMs: Long = 0L,
-    ) {
-        if (sections.isEmpty() || sections.all { it.items.isEmpty() }) return
-        feedMem[key] = CachedFeed(sections, atMs)
-        // (v2.6.5) 32 -> 64 providers kept in memory (Home twin).
-        while (feedMem.size > 64) {
-            val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
-            feedMem.remove(oldest)
+        complete: Boolean = true,
+        gen: Long? = null,
+        profileKey: String = store.feedCacheProfileKey(),
+    ): Boolean {
+        if (sections.isEmpty() || sections.all { it.items.isEmpty() }) return false
+        if (profileKey != store.feedCacheProfileKey()) return false
+        val newItems = sections.sumOf { it.items.size }
+        synchronized(feedCacheLock) {
+            if (gen != null && gen != feedGen(key)) return false
+            val existing = feedMem[key]
+            if (existing != null) {
+                val existingItems = existing.sections.sumOf { it.items.size }
+                if (existing.at > atMs) return false
+                if (!complete && existing.complete && existing.at >= atMs) return false
+                if (!complete && newItems <= existingItems) return false
+                if (complete && existing.complete && gen != null &&
+                    existing.gen == gen && existingItems > newItems
+                ) return false
+            }
+            feedMem[key] = CachedFeed(
+                sections, atMs, complete, gen ?: feedGen(key),
+            )
+            // (v2.6.5) 32 -> 64 providers kept in memory (Home twin).
+            while (feedMem.size > 64) {
+                val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
+                if (oldest == key) break
+                feedMem.remove(oldest)
+            }
+            val now = System.currentTimeMillis()
+            val last = lastDiskWriteAt[key] ?: 0L
+            if (diskThrottleMs > 0L && now - last < diskThrottleMs) return true
+            lastDiskWriteAt[key] = now
         }
-        val now = System.currentTimeMillis()
-        val last = lastDiskWriteAt[key] ?: 0L
-        if (diskThrottleMs > 0L && now - last < diskThrottleMs) return
-        lastDiskWriteAt[key] = now
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                store.writeFeedCache(key, FeedCacheCodec.encode(key, sections, atMs))
+                store.writeFeedCache(
+                    key,
+                    FeedCacheCodec.encode(
+                        key, sections, atMs, complete, gen ?: feedGen(key),
+                    ),
+                    profileKey,
+                )
             } catch (e: Exception) {
             }
         }
+        return true
     }
 
     private suspend fun fetchAndCacheFeed(
         provider: HomeProvider,
         onRefreshed: ((List<HomeSection>) -> Unit)? = null,
         foreground: Boolean = true,
+        gen: Long = feedGen(provider.key),
     ): List<HomeSection> {
+        val profileKey = store.feedCacheProfileKey()
         // (v2.6.2) No whole-feed cap (see FEED_SECTION_BUDGET_MS);
         // enrichment parks for a FOREGROUND feed fetch only — a
         // background stale-refresh holds no token (plugin-auto
         // round), so visible names keep healing behind it.
         val feedToken = if (foreground) TitleEnricher.beginForegroundFeed() else 0L
         val sections = try {
-            fetchFeed(provider, onRefreshed)
+            fetchFeed(provider, onRefreshed, gen, profileKey)
         } finally {
             if (feedToken != 0L) TitleEnricher.endForegroundFeed(feedToken)
         }
         if (sections.isNotEmpty()) {
-            cacheFeed(provider.key, sections, System.currentTimeMillis())
+            cacheFeed(
+                provider.key, sections, System.currentTimeMillis(),
+                gen = gen, profileKey = profileKey,
+            )
             registerItems(sections.flatMap { it.items })
         }
         return sections
@@ -1161,6 +1262,8 @@ class BrowseViewModel(
     private suspend fun fetchFeed(
         provider: HomeProvider,
         onRefreshed: ((List<HomeSection>) -> Unit)? = null,
+        gen: Long = feedGen(provider.key),
+        profileKey: String = store.feedCacheProfileKey(),
     ): List<HomeSection> {
         // (v2.1.27 Fix 1) repoId rides along (the tab key is
         // "repoId|name") — same dead-rescue as Home's fetchFeed: without
@@ -1250,15 +1353,13 @@ class BrowseViewModel(
                                 }
                                 val arrived = (0 until sectionCount)
                                     .flatMap { snapshot[it] ?: emptyList() }
-                                val existingItems = feedMem[provider.key]
-                                    ?.sections?.sumOf { it.items.size } ?: 0
-                                if (arrived.sumOf { it.items.size } > existingItems) {
-                                    cacheFeed(
-                                        provider.key, arrived,
-                                        System.currentTimeMillis() - FEED_FRESH_MS,
-                                        diskThrottleMs = 2_000L,
-                                    )
-                                }
+                                cacheFeed(
+                                    provider.key, arrived,
+                                    System.currentTimeMillis() - FEED_FRESH_MS,
+                                    diskThrottleMs = 2_000L,
+                                    complete = false, gen = gen,
+                                    profileKey = profileKey,
+                                )
                                 i to secs
                             } catch (e: TimeoutCancellationException) {
                                 // (v2.6.2) Section timeout =
@@ -1349,13 +1450,24 @@ class BrowseViewModel(
                     delay(400L)
                     parkedMs += 400L
                 }
+                // Retry-before-fetch guard (mirrors Home): a
+                // superseded load / changed profile fetches
+                // nothing.
+                if (feedGen(provider.key) != gen) return@launch
+                if (profileKey != store.feedCacheProfileKey()) return@launch
                 // Background missing-section retry must not park
                 // visible title healing (mirrors Home).
                 retrySections(snapshot)
                 val merged = (0 until sectionCount)
                     .flatMap { snapshot[it] ?: emptyList() }
-                if (merged.any { it.items.isNotEmpty() }) {
-                    cacheFeed(provider.key, merged, System.currentTimeMillis())
+                if (merged.any { it.items.isNotEmpty() } &&
+                    feedGen(provider.key) == gen &&
+                    profileKey == store.feedCacheProfileKey()
+                ) {
+                    cacheFeed(
+                        provider.key, merged, System.currentTimeMillis(),
+                        gen = gen, profileKey = profileKey,
+                    )
                     registerItems(merged.flatMap { it.items })
                     onRefreshed?.invoke(merged)
                 }
@@ -1974,6 +2086,13 @@ class BrowseViewModel(
         // (v2.1.29 Bug 16) Same-destination guard: a double-tap must
         // not stack a duplicate (nor re-enter/reload the same page).
         if (_uiState.value.backStack.lastOrNull() == dest) return
+        // Leaving Details (or switching title) cancels its warm.
+        val leaving = _uiState.value.backStack.lastOrNull()
+        if (leaving is BrowseDestination.Details &&
+            (dest !is BrowseDestination.Details || dest.item.id != leaving.item.id)
+        ) {
+            cancelPendingWarm()
+        }
         _uiState.update { state ->
             val stack = (state.backStack + dest).takeLast(MAX_BACK_STACK)
             state.copy(backStack = stack)
@@ -1987,7 +2106,10 @@ class BrowseViewModel(
      * Back from a dock root goes Home — it never unwinds dock
      * history (Search->Library->Search->Library...). */
     fun switchRoot(dest: BrowseDestination) {
-        if (dest !is BrowseDestination.Details) detailsGateJob?.cancel()
+        if (dest !is BrowseDestination.Details) {
+            detailsGateJob?.cancel()
+            cancelPendingWarm()
+        }
         val stack = _uiState.value.backStack
         if (stack.lastOrNull() == dest) return
         val idx = stack.lastIndexOf(dest)
@@ -2009,6 +2131,7 @@ class BrowseViewModel(
      * navigateTo() so Back returns to the real parent.
      */
     fun navigateAsRoot(dest: BrowseDestination) {
+        if (dest !is BrowseDestination.Details) cancelPendingWarm()
         _uiState.update { it.copy(backStack = listOf(dest)) }
         onDestinationEntered(dest)
     }
@@ -2027,6 +2150,13 @@ class BrowseViewModel(
             is BrowseDestination.ProviderSearch -> {
                 loadProvidersLocal(); loadProviders(); ensureLocalTitles()
                 loadLibrary(); refreshSearchHistory()
+                // Provider changed while away cleared the old
+                // provider's results (query kept): re-run it
+                // against the CURRENT provider.
+                val ps = _uiState.value.psearch
+                if (ps.query.isNotBlank() && ps.results.isEmpty() && !ps.loading) {
+                    runSearch(ps.query, providerScope = true)
+                }
             }
             is BrowseDestination.Details -> { openDetailsData(dest.item); loadLibrary() }
             is BrowseDestination.List -> { loadLibrary(); openListData(dest) }
@@ -2049,7 +2179,11 @@ class BrowseViewModel(
         if (stack.size <= 1) return false
         _uiState.update { it.copy(backStack = it.backStack.dropLast(1)) }
         val now = _uiState.value.backStack.lastOrNull()
-        if (now !is BrowseDestination.Details) detailsGateJob?.cancel()
+        if (now !is BrowseDestination.Details) {
+            detailsGateJob?.cancel()
+            cancelPendingWarm()
+            revealedDetailsId = null
+        }
         if (now is BrowseDestination.Details) {
             // (v2.1.29 Bug 12) Cache miss (evicted / process-death
             // restore) must RELOAD this title — the old shape kept
@@ -2128,6 +2262,10 @@ class BrowseViewModel(
         revealedDetailsId = null
         detailsPrefetchJob?.cancel()
         feedRetryJob?.cancel()
+        feedInFlight.values.forEach { it.cancel() }
+        feedInFlight.clear()
+        feedInFlightGen.clear()
+        feedKeyGen.values.forEach { it.incrementAndGet() }
         detailsInFlight.values.forEach { it.cancel() }
         detailsInFlight.clear()
         detailsGateJob?.cancel()
@@ -2216,6 +2354,10 @@ class BrowseViewModel(
         searchInFlight.clear()
         sectionMetaCache.clear()
         topicPrefetchJob?.cancel()
+        detailsPrefetchJob?.cancel()
+        feedRetryJob?.cancel()
+        cancelPendingWarm()
+        feedKeyGen.values.forEach { it.incrementAndGet() }
         progressLoaded = false
         refreshDisplaySettings()
         loadProvidersLocal()
@@ -3410,16 +3552,37 @@ class BrowseViewModel(
         warmScheduleJob?.cancel()
         warmScheduleJob = null
         pendingWarm = null
+        // A warm already fired into the engine is cancelled
+        // there too (queued newest + active slot). Play uses
+        // cancelScheduledWarm instead: its fired warm is the
+        // play's own slot.
+        if (warmFireJob?.isActive == true || warmFireItemId != null) {
+            warmFireJob?.cancel()
+            warmFireJob = null
+            warmFireItemId = null
+            viewModelScope.launch(Dispatchers.IO) {
+                try { callData("warmLinksCancel", JSONObject()) }
+                catch (e: Exception) { }
+            }
+        }
+    }
+
+    private fun cancelScheduledWarm() {
+        warmScheduleJob?.cancel()
+        warmScheduleJob = null
+        pendingWarm = null
     }
 
     private fun fireWarmLinkPrefetch(parsed: DetailsData) {
+        warmFireJob?.cancel()
+        warmFireItemId = parsed.item.id
         // (v2.2.8) CNC first-play fix: ONLY mirror providers
         // (CNC Verse inner) warm, once per process, links
         // discarded. All other providers keep the v2.1.95
         // background-off rule exactly. The engine re-checks
         // isMirrorParams before doing anything. (v2.2.9) Fired
         // only after the Details page revealed.
-        viewModelScope.launch(Dispatchers.IO) {
+        warmFireJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 loadProgressRows()
                 val target = playTargetEpisode(parsed)?.first
@@ -3436,11 +3599,31 @@ class BrowseViewModel(
                     .put("url", parsed.item.url)
                     .put("title", parsed.item.title)
                     .put("type", parsed.item.type)
-                if (parsed.item.repoId.isNotBlank()) {
-                    params.put("repoId", parsed.item.repoId)
+                // Repo identity: the item's own repoId, else
+                // the matching provider row's — never a bare
+                // name that another repo's same-named provider
+                // could claim in the engine slot.
+                val repoId = parsed.item.repoId.ifBlank {
+                    _uiState.value.providers.firstOrNull {
+                        it.name == parsed.item.providerName ||
+                            it.name == parsed.item.apiName ||
+                            it.pluginName == parsed.item.providerName
+                    }?.repoId ?: ""
+                }
+                if (repoId.isNotBlank()) {
+                    params.put("repoId", repoId)
                 }
                 target?.progressKey()?.takeIf { it.isNotBlank() }?.let {
                     params.put("ep", it)
+                }
+                // Exit/switch during loadProgressRows: this
+                // title is no longer the open Details page.
+                val top = _uiState.value.backStack.lastOrNull()
+                if (top !is BrowseDestination.Details ||
+                    top.item.id != parsed.item.id ||
+                    _uiState.value.details?.item?.id != parsed.item.id
+                ) {
+                    return@launch
                 }
                 callData("warmLinks", params)
             } catch (e: CancellationException) {
@@ -3454,6 +3637,10 @@ class BrowseViewModel(
     private fun openDetailsData(item: HomeItem) {
         // (v2.2.9) A new title supersedes any armed warm.
         cancelPendingWarm()
+        // Foreground Details supersedes the background details
+        // prefetch batch (the tapped card's shared fetch, if
+        // any, is a viewModelScope deferred and survives).
+        detailsPrefetchJob?.cancel()
         if (revealedDetailsId != item.id) revealedDetailsId = null
         // Foreground priority: title enrichment + background
         // prefetch park while this details fetch (or the play that
@@ -4075,8 +4262,8 @@ class BrowseViewModel(
             return
         }
         // (v2.2.9) Play supersedes a scheduled warm; a warm
-        // already fired is cancelled+joined by the engine.
-        cancelPendingWarm()
+        // already fired is joined/consumed by the engine.
+        cancelScheduledWarm()
         // Foreground priority: enrichment parks while links load.
         TitleEnricher.noteForegroundActivity()
         val details = _uiState.value.details ?: return
@@ -6266,12 +6453,21 @@ class BrowseViewModel(
                         ) {
                             val freshItems = listItemsFor(dest, fresh)
                             _uiState.update {
-                                it.copy(
-                                    list = it.list?.copy(
-                                        items = freshItems,
-                                        exhausted = dest.kind == "series" || dest.kind == "movies" || freshItems.isEmpty(),
-                                    ),
-                                )
+                                if (!listIdentityMatches(
+                                        it.list, dest.kind,
+                                        dest.providerKey, secName,
+                                    ) || it.list?.page != 1 ||
+                                    it.list?.loadingMore == true
+                                ) {
+                                    it
+                                } else {
+                                    it.copy(
+                                        list = it.list?.copy(
+                                            items = freshItems,
+                                            exhausted = dest.kind == "series" || dest.kind == "movies" || freshItems.isEmpty(),
+                                        ),
+                                    )
+                                }
                             }
                             listSeen.clear()
                             listSeen.addAll(freshItems.map { it.id })
@@ -7145,6 +7341,8 @@ class BrowseViewModel(
         psearchDebounceJob?.cancel()
         detailsJob?.cancel()
         cancelPendingWarm()
+        detailsPrefetchJob?.cancel()
+        feedRetryJob?.cancel()
         listJob?.cancel()
         libraryJob?.cancel()
         super.onCleared()
