@@ -5,7 +5,7 @@ const worker=read('cloud/worker.js');
 check('version 2.9.9/2909',read('app/build.gradle.kts').includes('versionCode = 2909')&&read('app/build.gradle.kts').includes('versionName = "2.9.9"'));
 check('manual retry budget 15',avm.includes('MAX_MANUAL_SYNC_CONFLICT_RETRIES = 15')&&avm.includes('conflictRetryLimit = MAX_MANUAL_SYNC_CONFLICT_RETRIES'));
 check('background retry budget 6',avm.includes('MAX_SYNC_CONFLICT_RETRIES = 6'));
-check('jittered backoff',avm.includes('backoffMs')&&avm.includes('(0L..750L).random()'));
+check('jittered backoff',avm.includes('backoffMs')&&avm.includes('(25L..150L).random()')&&avm.includes('conflictAttempt < 5 -> 0L'));
 check('pull serialized with push',avm.includes('cloudBackupMutex.withLock { pullSyncLocked(fromPush = false) }'));
 check('etag normalized client',avm.includes('fun normalizeSyncEtag')&&avm.includes('normalizeSyncEtag(etag)'));
 check('etag normalized worker',worker.includes('normalizeEtagValue(ifMatch)'));
