@@ -382,6 +382,18 @@ class ZaynEngine(
                                 provOn.put(key, cmd.optBoolean("on", false))
                                 provOnAt.put(key, atMs)
                             }
+                            // (v2.9.7) ON unhides the repo in
+                            // this profile only if the command
+                            // is newer than its per-profile
+                            // delete (hiddenReposAt).
+                            if (cmd.optBoolean("on", false)) {
+                                unhideInBundleIfNewer(
+                                    bundle,
+                                    keys.map { it.substringBefore("|") }
+                                        .toSet(),
+                                    atMs,
+                                )
+                            }
                         }
                     }
                     "set_all_providers" -> {
@@ -416,6 +428,16 @@ class ZaynEngine(
                                 provOn.put(key, on)
                                 provOnAt.put(key, atMs)
                             }
+                            // (v2.9.7) Same newer-than-hide
+                            // unhide guard as set_provider.
+                            if (on) {
+                                unhideInBundleIfNewer(
+                                    bundle,
+                                    if (scopeRid.isBlank()) null
+                                    else setOf(scopeRid),
+                                    atMs,
+                                )
+                            }
                         }
                     }
                     "delete_repo" -> {
@@ -433,6 +455,20 @@ class ZaynEngine(
                                 if (hidden.optString(i) == rid) already = true
                             }
                             if (!already) hidden.put(rid)
+                            // (v2.9.7) Stamp the hide with the
+                            // command time: hiddenRepos merges
+                            // by hiddenReposAt, and this bundle
+                            // write carried no stamp, so a sync
+                            // merge with any older stamped list
+                            // brought the deleted repo back in
+                            // this profile (and in the admin
+                            // per-profile view).
+                            val atSec = cmd.optLong("at", 0L)
+                            settings.put(
+                                "hiddenReposAt",
+                                if (atSec in 1..9_999_999_999L) atSec * 1000L
+                                else System.currentTimeMillis(),
+                            )
                             val provOn = bundle.optJSONObject("provOn")
                             if (provOn != null) {
                                 val keys = mutableListOf<String>()
@@ -510,7 +546,20 @@ class ZaynEngine(
                             RepositoryManager.canonicalRepoUrl(it.url) ==
                                 RepositoryManager.canonicalRepoUrl(url)
                         }
-                        val result = withTimeoutOrNull(120_000) { repoAdd(url) }
+                        // (v2.9.7) Carry the command time into
+                        // repoAdd: a replayed add older than the
+                        // repo's deletion tombstone is skipped
+                        // (note in the ack), an explicit newer
+                        // admin add proceeds.
+                        val atSec = cmd.optLong("at", 0L)
+                        val cmdAtMs = if (atSec in 1..9_999_999_999L) {
+                            atSec * 1000L
+                        } else {
+                            0L
+                        }
+                        val result = withTimeoutOrNull(120_000) {
+                            repoAdd(url, explicitAtMs = cmdAtMs)
+                        }
                         when {
                             result == null -> "add_repo:timeout"
                             result.optBoolean("ok", false) -> {
@@ -532,22 +581,14 @@ class ZaynEngine(
                                         // added FOR the target), an
                                         // already-shared repo stays.
                                         profiles.adminEditProfile(target) { bundle ->
-                                            val settings = bundle.optJSONObject("settings")
-                                                ?: JSONObject().also { bundle.put("settings", it) }
-                                            val hidden = settings.optJSONArray("hiddenRepos")
-                                            if (hidden != null) {
-                                                val kept = JSONArray()
-                                                for (i in 0 until hidden.length()) {
-                                                    if (hidden.optString(i) != rid) {
-                                                        kept.put(hidden.optString(i))
-                                                    }
-                                                }
-                                                settings.put("hiddenRepos", kept)
-                                                settings.put(
-                                                    "hiddenReposAt",
-                                                    System.currentTimeMillis(),
-                                                )
-                                            }
+                                            // (v2.9.7) Unhide in the
+                                            // target only when the
+                                            // add command is newer
+                                            // than that profile's
+                                            // delete of the repo.
+                                            unhideInBundleIfNewer(
+                                                bundle, setOf(rid), cmdAtMs,
+                                            )
                                         }
                                         if (!existedBefore) {
                                             val hidden = store.getSettingStringList(
@@ -629,7 +670,9 @@ class ZaynEngine(
                                 store.recordAdminProvider(email, r, name, on)
                                 if (on) {
                                     store.setProviderAutoOff(r, name, false)
-                                    if (findRepo(r) != null) unhideRepo(r)
+                                    if (findRepo(r) != null) {
+                                        unhideRepoIfNewer(r, atMs)
+                                    }
                                 }
                             }
                             // Same load/unload job a manual toggle
@@ -650,17 +693,30 @@ class ZaynEngine(
                     if (url.isBlank()) {
                         "delete_repo:missing_url"
                     } else {
+                        // (v2.9.7) Capture the canonical id
+                        // BEFORE removal: findRepo after the
+                        // delete finds nothing and repoId(url)
+                        // hashes the raw command spelling, which
+                        // can differ from the canonical id the
+                        // admin config is keyed by — the config
+                        // then survived and re-showed the repo.
+                        val ridBefore = findRepo(url)?.let { repoId(it.url) }
+                            ?: repoId(url)
                         val result = withTimeoutOrNull(60_000) { repoRemove(url) }
                         when {
                             result == null -> "delete_repo:timeout"
                             result.optBoolean("ok", false) -> {
                                 // (F11) Deleted repo leaves no
-                                // admin config behind.
-                                store.forgetAdminRepo(
-                                    email,
-                                    findRepo(url)?.let { repoId(it.url) }
-                                        ?: repoId(url),
-                                )
+                                // admin config behind. (A
+                                // per-profile hide result keeps
+                                // the config: the other profile
+                                // still has the repo.)
+                                val perProfile = result
+                                    .optJSONObject("data")
+                                    ?.optBoolean("perProfile", false) == true
+                                if (!perProfile) {
+                                    store.forgetAdminRepo(email, ridBefore)
+                                }
                                 null
                             }
                             else -> "delete_repo:${result.str("code", "failed")}"
@@ -707,7 +763,9 @@ class ZaynEngine(
                             store.recordAdminProvider(email, rid, name, on)
                             if (on) {
                                 store.setProviderAutoOff(rid, name, false)
-                                if (findRepo(rid) != null) unhideRepo(rid)
+                                if (findRepo(rid) != null) {
+                                    unhideRepoIfNewer(rid, atMs)
+                                }
                             }
                         }
                         if (on) {
@@ -3049,10 +3107,63 @@ class ZaynEngine(
         }
     }
 
-    private suspend fun repoAdd(input: String, isolate: Boolean = true): JSONObject =
-        repoAddMutex.withLock { repoAddLocked(input, isolate) }
+    // (v2.9.7 delete-stays-deleted) Per-repo addedAt side map:
+    // canonicalUrl -> epoch ms of the last EXPLICIT add (manual
+    // repoAdd, a newer admin add_repo, or an import re-add whose
+    // snapshot row carried addedAt). This is the only clock a
+    // tombstone is ever compared against. The old comparison used
+    // the snapshot's savedAt, which is always AFTER the deletion
+    // push that carried the tombstone, so the other session kept
+    // the repo and its next push resurrected it and cleared the
+    // tombstone. Legacy repos (added before this map) have no
+    // addedAt: a tombstone always wins over them, and import never
+    // stamps them with import time (that would outrank a deletion
+    // made elsewhere before the import).
+    private fun repoAddedAtMap(): JSONObject =
+        store.readJsonMap("zayn/repoAddedAt")
 
-    private suspend fun repoAddLocked(input: String, isolate: Boolean = true): JSONObject {
+    private fun repoAddedAt(url: String): Long =
+        repoAddedAtMap().optLong(RepositoryManager.canonicalRepoUrl(url), 0L)
+
+    private fun stampRepoAddedAt(url: String, atMs: Long) {
+        if (atMs <= 0L) return
+        val map = repoAddedAtMap()
+        val key = RepositoryManager.canonicalRepoUrl(url)
+        if (atMs > map.optLong(key, 0L)) {
+            map.put(key, atMs)
+            store.writeJsonMap("zayn/repoAddedAt", map)
+        }
+    }
+
+    private fun repoTombstoneAt(url: String): Long =
+        repoTombstones().optLong(RepositoryManager.canonicalRepoUrl(url), 0L)
+
+    /** True when a provider decision for [rid] is newer than
+     * [tombAt] (the user re-added + toggled after the deletion). */
+    private fun hasDecisionNewerThan(rid: String, tombAt: Long): Boolean {
+        val decisions = store.providerDecisionMap()
+        val keys = decisions.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k.startsWith("$rid|") && decisions.optLong(k, 0L) > tombAt) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private suspend fun repoAdd(
+        input: String,
+        isolate: Boolean = true,
+        explicitAtMs: Long = 0L,
+    ): JSONObject =
+        repoAddMutex.withLock { repoAddLocked(input, isolate, explicitAtMs) }
+
+    private suspend fun repoAddLocked(
+        input: String,
+        isolate: Boolean = true,
+        explicitAtMs: Long = 0L,
+    ): JSONObject {
         if (input.isBlank()) return err("invalid_input", "Enter a repository link or code")
         val url = try {
             // (v2.3.2 repo instant add) Cap the shortcode leg so
@@ -3099,6 +3210,20 @@ class ZaynEngine(
             EngineLogger.log("bridge", "repoAdd parseRepoUrl threw")
             null
         } ?: return err("repo_not_found", "Repository not found")
+        // (v2.9.7) A replayed admin add_repo older than the repo's
+        // deletion tombstone must not resurrect it (fresh device
+        // replaying the command log after the user deleted the
+        // repo). An explicit newer admin add — and every manual
+        // add (explicitAtMs = 0) — proceeds and clears the
+        // tombstone below.
+        val tombAt = repoTombstoneAt(url)
+        if (tombAt > 0L && explicitAtMs in 1..tombAt) {
+            EngineLogger.log("bridge", "repoAdd skipped: deleted after command")
+            return err(
+                "deleted_after_command",
+                "Repository was deleted after that command",
+            )
+        }
         val existing = RepositoryManager.getRepositories()
             .firstOrNull { RepositoryManager.canonicalRepoUrl(it.url) == RepositoryManager.canonicalRepoUrl(url) }
         if (existing != null) {
@@ -3109,6 +3234,7 @@ class ZaynEngine(
             // (v2.1.38 profile provider delete) Re-adding a repo this
             // profile deleted brings it back in this profile.
             clearRepoTombstone(existing.url)
+            stampRepoAddedAt(existing.url, System.currentTimeMillis())
             unhideRepo(repoId(existing.url))
             // (v2.9.0) A placeholder record that never got its
             // manifest filled heals on re-add instead of staying
@@ -3141,6 +3267,7 @@ class ZaynEngine(
             return err("unknown", "Could not save that repository")
         }
         clearRepoTombstone(url)
+        stampRepoAddedAt(url, System.currentTimeMillis())
         EngineLogger.log("bridge", "repoAdd installed ${repo.name} host=${runCatching { java.net.URI(url).host }.getOrNull() ?: "?"} id=${repoId(url)}")
         // (v2.1.38 profile provider leak) New repo belongs to the
         // profile that added it: hide it in every other profile.
@@ -3152,9 +3279,26 @@ class ZaynEngine(
                 val parsed = RepositoryManager.parseRepository(url)
                 if (parsed != null) {
                     val filled = RepositoryData(parsed.iconUrl, parsed.name, url, parsed.description)
-                    // (v2.2.1 sync audit) Deleted while manifest fetched: do not resurrect.
-                    if (RepositoryManager.getRepositories().none { RepositoryManager.canonicalRepoUrl(it.url) == RepositoryManager.canonicalRepoUrl(url) }) return@launch
-                    RepositoryManager.addRepository(filled)
+                    // (v2.2.1 sync audit + v2.9.7) Deleted while
+                    // manifest fetched: do not resurrect. The
+                    // check + add is atomic under repoAddMutex
+                    // (repoRemove takes the same mutex), and a
+                    // tombstone at/after this add's addedAt wins
+                    // even if a stale record is still listed.
+                    val stillInstalled = repoAddMutex.withLock {
+                        val tomb = repoTombstoneAt(url)
+                        val present = RepositoryManager.getRepositories().any {
+                            RepositoryManager.canonicalRepoUrl(it.url) ==
+                                RepositoryManager.canonicalRepoUrl(url)
+                        }
+                        if (!present || (tomb > 0L && tomb >= repoAddedAt(url))) {
+                            false
+                        } else {
+                            RepositoryManager.addRepository(filled)
+                            true
+                        }
+                    }
+                    if (!stillInstalled) return@launch
                     RepositoryManager.getRepoPlugins(filled)
                     EngineLogger.log("bridge", "repoAdd manifest filled ${parsed.name}")
                     // (v2.9.0) Push AFTER the fill: the debounced
@@ -3187,20 +3331,25 @@ class ZaynEngine(
     suspend fun healRepoMetadata(repo: RepositoryData): Boolean {
         return try {
             val parsed = RepositoryManager.parseRepository(repo.url) ?: return false
-            if (RepositoryManager.getRepositories().none {
+            // (v2.9.7) Check + metadata sync atomic under
+            // repoAddMutex; a tombstoned repo is never healed back.
+            val (before, after) = repoAddMutex.withLock {
+                val tomb = repoTombstoneAt(repo.url)
+                if (tomb > 0L && tomb >= repoAddedAt(repo.url)) {
+                    return@withLock null to null
+                }
+                val b = RepositoryManager.getRepositories().firstOrNull {
+                    RepositoryManager.canonicalRepoUrl(it.url) ==
+                        RepositoryManager.canonicalRepoUrl(repo.url)
+                } ?: return@withLock null to null
+                RepositoryManager.syncStoredRepoMetadata(repo.url, parsed)
+                val a = RepositoryManager.getRepositories().firstOrNull {
                     RepositoryManager.canonicalRepoUrl(it.url) ==
                         RepositoryManager.canonicalRepoUrl(repo.url)
                 }
-            ) return false
-            val before = RepositoryManager.getRepositories().firstOrNull {
-                RepositoryManager.canonicalRepoUrl(it.url) ==
-                    RepositoryManager.canonicalRepoUrl(repo.url)
+                b to a
             }
-            RepositoryManager.syncStoredRepoMetadata(repo.url, parsed)
-            val after = RepositoryManager.getRepositories().firstOrNull {
-                RepositoryManager.canonicalRepoUrl(it.url) ==
-                    RepositoryManager.canonicalRepoUrl(repo.url)
-            }
+            if (before == null) return false
             val changed = before != after
             if (changed) onRepoMetadataFilled?.invoke()
             changed
@@ -3272,7 +3421,66 @@ class ZaynEngine(
         }
     }
 
+    /** (v2.9.7) Admin set_provider / set_all_providers ON unhides
+     * a repo only when the command is NEWER than the hide (per-
+     * profile delete). A replayed older ON command must not bring
+     * a deleted repo back. atMs <= 0 = no command time carried:
+     * the command just arrived, treat it as now. */
+    private fun unhideRepoIfNewer(canonicalId: String, atMs: Long) {
+        val effectiveAt = if (atMs > 0L) atMs else System.currentTimeMillis()
+        val hiddenAt = store.getSettingLong("hiddenReposAt", 0L)
+        if (effectiveAt > hiddenAt) unhideRepo(canonicalId)
+    }
+
+    /** (v2.9.7) Bundle form of [unhideRepoIfNewer] for a
+     * non-active profile: remove [canonicalIds] (or every hidden
+     * repo when null) from the bundle's hiddenRepos only when
+     * the command is newer than the bundle's hiddenReposAt, and
+     * stamp the change so the merge clock stays honest. */
+    private fun unhideInBundleIfNewer(
+        bundle: JSONObject,
+        canonicalIds: Collection<String>?,
+        atMs: Long,
+    ) {
+        val settings = bundle.optJSONObject("settings") ?: return
+        val hidden = settings.optJSONArray("hiddenRepos") ?: return
+        val hiddenAt = (settings.opt("hiddenReposAt") as? Number)
+            ?.toLong() ?: 0L
+        val effectiveAt = if (atMs > 0L) atMs else System.currentTimeMillis()
+        if (effectiveAt <= hiddenAt) return
+        val kept = JSONArray()
+        var changed = false
+        for (i in 0 until hidden.length()) {
+            val id = hidden.optString(i)
+            if (canonicalIds == null || id in canonicalIds) {
+                changed = true
+            } else {
+                kept.put(id)
+            }
+        }
+        if (changed) {
+            settings.put("hiddenRepos", kept)
+            settings.put("hiddenReposAt", effectiveAt)
+        }
+    }
+
     private suspend fun repoRemove(repoId: String): JSONObject {
+        // (v2.9.7) Cancel this repo's in-flight provider loads
+        // BEFORE the mutex (the sweep can wait ~20 s; holding
+        // repoAddMutex through it would stall every add), then run
+        // the delete itself under repoAddMutex so a pending
+        // manifest fill / heal / re-add can never interleave with
+        // the removal and resurrect the repo.
+        val preRepo = findRepo(repoId)
+            ?: return err("repo_not_found", "Repository not found")
+        val preCanonicalId = repoId(preRepo.url)
+        if (!profiles.repoDeleteIsPerProfile(preCanonicalId)) {
+            cancelProviderLoadsForRepo(preCanonicalId)
+        }
+        return repoAddMutex.withLock { repoRemoveLocked(repoId) }
+    }
+
+    private suspend fun repoRemoveLocked(repoId: String): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
         // State keys use the canonical hash id, not whichever id form the
         // caller passed (catalogue id / hex suffix would miss otherwise).
@@ -3288,6 +3496,11 @@ class ZaynEngine(
             if (canonicalId !in hidden) {
                 store.setSetting("hiddenRepos", JSONArray(hidden + canonicalId))
             }
+            // (v2.9.7) Stamp the hide explicitly: hiddenRepos
+            // merges across devices by hiddenReposAt, and an
+            // unstamped hide lost to any older stamped list,
+            // bringing the deleted repo back in this profile.
+            store.setSetting("hiddenReposAt", System.currentTimeMillis())
             val changed = store.turnOffRepoProviders(canonicalId)
             val order = store.getSettingStringList("providerOrder", emptyList())
             val keptOrder = order.filter { !it.startsWith("$canonicalId|") }
@@ -3306,11 +3519,11 @@ class ZaynEngine(
         // all providers OFF (DEL-1).
         var removed = false
         try {
-            // (repo fix §6, D5) Cancel + await this repo's in-flight
-            // provider loads FIRST: a download finishing after the
-            // folder is deleted must not load the orphaned file into
-            // memory and resurrect the deleted repo until restart.
-            cancelProviderLoadsForRepo(canonicalId)
+            // (repo fix §6, D5) In-flight provider loads were
+            // cancelled + awaited in repoRemove before the mutex:
+            // a download finishing after the folder is deleted
+            // must not load the orphaned file into memory and
+            // resurrect the deleted repo until restart.
             RepositoryManager.removeRepository(activity, repo)
             removed = true
         } catch (e: CancellationException) {
@@ -3322,6 +3535,18 @@ class ZaynEngine(
             if (removed) {
                 writeRepoTombstone(repo.url)
                 store.clearRepoState(canonicalId)
+                // (v2.9.7) A real delete also forgets the repo
+                // from the admin desired-state config (canonical
+                // id captured before removal): a manual delete
+                // left providerConfigRepos behind, so the admin
+                // view kept showing — and could re-add — a repo
+                // the user had deleted. Per-profile hide above
+                // deliberately does NOT forget: the other
+                // profile still has the repo.
+                val email = cloudEmail().lowercase()
+                if (email.isNotBlank()) {
+                    store.forgetAdminRepo(email, canonicalId)
+                }
                 // (v2.1.25 Fix 2) Drop this repo's last-good provider
                 // snapshot with it, so providersLocal never serves
                 // tabs for a removed repo (the arm only iterates
@@ -12826,21 +13051,89 @@ class ZaynEngine(
         var restoredRepos = 0
         var reposFailed = 0
         val reposArr = if (json.has("repos")) json.optJSONArray("repos") else null
+        // (v2.9.7) Repo union + synced-deletion under
+        // repoAddMutex: a concurrent manual add/delete or
+        // manifest fill must not interleave with the import and
+        // resurrect a repo the import just removed (or remove
+        // one it just added).
+        repoAddMutex.lock()
+        try {
         if (reposArr != null) {
             for (i in 0 until reposArr.length()) {
                 val r = reposArr.optJSONObject(i) ?: continue
                 val url = r.str("url", "")
                 if (url.isBlank()) continue
-                // (v2.2.8 sync) Deleted repo stays deleted: a
-                // tombstone at/after this snapshot's save time
-                // wins over the union re-add. A snapshot saved
-                // AFTER the deletion (re-added elsewhere and
-                // pushed) wins and clears the tombstone.
-                val tombAt = repoTombstones()
-                    .optLong(RepositoryManager.canonicalRepoUrl(url), 0L)
-                if (tombAt > 0L) {
-                    if (tombAt >= snapshotSavedAt) continue
+                // (v2.9.7 delete-stays-deleted) The tombstone is
+                // compared ONLY against the repo's own addedAt
+                // (snapshot row, or this device's side map) —
+                // never against snapshotSavedAt: a deletion push
+                // always saves AFTER its tombstone, so the old
+                // savedAt comparison kept the repo on the other
+                // session and its next push resurrected it and
+                // cleared the tombstone. A re-add after the
+                // deletion carries addedAt > tombAt and wins,
+                // clearing the tombstone. Legacy rows with no
+                // addedAt always lose to a tombstone.
+                val tombAt = repoTombstoneAt(url)
+                val incomingAddedAt = r.optLong("addedAt", 0L)
+                val effectiveAddedAt = maxOf(incomingAddedAt, repoAddedAt(url))
+                if (tombAt > 0L && effectiveAddedAt <= tombAt) {
+                    // Tombstone wins: skip the union re-add, and
+                    // remove a stale local copy too (unless a
+                    // provider decision newer than the tombstone
+                    // proves a local re-add + toggle).
+                    val localRepo = RepositoryManager.getRepositories()
+                        .firstOrNull {
+                            RepositoryManager.canonicalRepoUrl(it.url) ==
+                                RepositoryManager.canonicalRepoUrl(url)
+                        }
+                    if (localRepo != null) {
+                        val localRid = repoId(localRepo.url)
+                        if (hasDecisionNewerThan(localRid, tombAt)) {
+                            clearRepoTombstone(url)
+                            stampRepoAddedAt(url, System.currentTimeMillis())
+                        } else {
+                            try {
+                                RepositoryManager.removeRepository(
+                                    activity, localRepo,
+                                )
+                                store.clearRepoState(localRid)
+                                val email = cloudEmail().lowercase()
+                                if (email.isNotBlank()) {
+                                    store.forgetAdminRepo(email, localRid)
+                                }
+                                try {
+                                    EngineApp.removeKey(
+                                        "providersSnapshot", localRid,
+                                    )
+                                } catch (e: Exception) { }
+                                EngineLogger.log(
+                                    "backup",
+                                    "tombstoned repo removed on import",
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                EngineLogger.log(
+                                    "backup",
+                                    "tombstoned repo removal failed: " +
+                                        e.javaClass.simpleName,
+                                )
+                            }
+                            continue
+                        }
+                    } else {
+                        continue
+                    }
+                }
+                if (tombAt > 0L && effectiveAddedAt > tombAt) {
                     clearRepoTombstone(url)
+                }
+                // Import re-add: remember the snapshot's addedAt
+                // (never import time — a legacy row stamped now
+                // would outrank a deletion made elsewhere).
+                if (incomingAddedAt > 0L) {
+                    stampRepoAddedAt(url, incomingAddedAt)
                 }
                 if (RepositoryManager.getRepositories().any {
                         RepositoryManager.canonicalRepoUrl(it.url) ==
@@ -12900,16 +13193,21 @@ class ZaynEngine(
                 }
             }
         }
-        // (v2.8.0 sync desired-state) A repo deleted from the
-        // account snapshot (absent from the incoming repo list
-        // with a tombstone at/after the snapshot save) is
-        // removed on this device too — the union above only
-        // ever added repos, so a synced deletion never landed
-        // locally. Cloud source only; a repo still listed in
-        // the snapshot (per-profile hide) is untouched, and a
-        // provider decision newer than the tombstone (the user
-        // re-added + toggled here after the deletion) keeps
-        // the repo and clears the tombstone.
+        // (v2.8.0 sync desired-state + v2.9.7) A repo deleted
+        // from the account snapshot (absent from the incoming
+        // repo list, with a tombstone) is removed on this
+        // device too — the union above only ever added repos,
+        // so a synced deletion never landed locally. Cloud
+        // source only; a repo still listed in the snapshot
+        // (per-profile hide) is untouched here. The old arm
+        // also required the tombstone to be at/after the save, which a
+        // deletion push can never satisfy (it saves after its
+        // own tombstone), so the deletion never landed and
+        // this device pushed the repo back. Now: absent +
+        // tombstone removes the local copy unless this device
+        // re-added it after the deletion (addedAt > tombAt)
+        // or toggled a provider after it (newer decision) —
+        // either keeps the repo and clears the tombstone.
         if (source == "cloud" && reposArr != null) {
             val incomingUrls = (0 until reposArr.length())
                 .mapNotNull { reposArr.optJSONObject(it)?.str("url", "") }
@@ -12920,24 +13218,32 @@ class ZaynEngine(
                 val canonical = RepositoryManager.canonicalRepoUrl(repo.url)
                 if (canonical in incomingUrls) continue
                 val tombAt = repoTombstones().optLong(canonical, 0L)
-                if (tombAt <= 0L || tombAt < snapshotSavedAt) continue
+                if (tombAt <= 0L) continue
                 val rid = repoId(repo.url)
-                val decisions = store.providerDecisionMap()
-                var manualNewer = false
-                val dKeys = decisions.keys()
-                while (dKeys.hasNext()) {
-                    val k = dKeys.next()
-                    if (k.startsWith("$rid|") && decisions.optLong(k, 0L) > tombAt) {
-                        manualNewer = true
-                    }
-                }
-                if (manualNewer) {
+                if (repoAddedAt(repo.url) > tombAt ||
+                    hasDecisionNewerThan(rid, tombAt)
+                ) {
                     clearRepoTombstone(repo.url)
+                    if (repoAddedAt(repo.url) <= tombAt) {
+                        stampRepoAddedAt(
+                            repo.url, System.currentTimeMillis(),
+                        )
+                    }
                     continue
                 }
                 try {
                     RepositoryManager.removeRepository(activity, repo)
                     store.clearRepoState(rid)
+                    // (v2.9.7) Synced deletion also leaves the
+                    // admin desired-state config, so the admin
+                    // view cannot show or re-add it.
+                    val email = cloudEmail().lowercase()
+                    if (email.isNotBlank()) {
+                        store.forgetAdminRepo(email, rid)
+                    }
+                    try {
+                        EngineApp.removeKey("providersSnapshot", rid)
+                    } catch (e: Exception) { }
                     EngineLogger.log("backup", "synced repo deletion applied locally")
                 } catch (e: CancellationException) {
                     throw e
@@ -12945,6 +13251,9 @@ class ZaynEngine(
                     EngineLogger.log("backup", "synced repo deletion failed: ${e.javaClass.simpleName}")
                 }
             }
+        }
+        } finally {
+            repoAddMutex.unlock()
         }
         // Legacy 0.1.7 format: {installed, provOn, pb, theme, lang}.
         if (format != ZaynBackup.FORMAT && format != "zaynplay-backup-0.2.0") {
