@@ -269,37 +269,57 @@ class AccountViewModel(
      * snapshot was pushed only on sign-out / manual sync, so toggles
      * never reached the account). No-op signed out; respects the
      * restore-failed upload block inside cloudBackupNow. */
-    fun scheduleCloudBackup(immediate: Boolean = false) {
+    @Volatile
+    private var cloudPushFirstAt = 0L
+    @Volatile
+    private var cloudPushLastFailedAt = 0L
+
+    fun scheduleCloudBackup(immediate: Boolean = false, markDirty: Boolean = true) {
+        // Dirty flag persisted SYNCHRONOUSLY, before the debounce
+        // job exists: process death inside the debounce (or
+        // before the IO job even ran — the old async write) no
+        // longer loses the change. Settings writes already mark
+        // dirty in the store; this covers provider/profile state.
+        // The MainActivity dirty watcher passes markDirty=false:
+        // it is only turning an existing flag into a push, and
+        // re-stamping would keep the flag forever newer than
+        // every export that carried it.
+        if (markDirty) {
+            try {
+                store.markCloudSyncDirty()
+            } catch (e: Exception) {
+            }
+        }
         val previous = cloudPushJob
         if (previous?.isActive == true && cloudPushExecuting.get()) {
-            // Push already queued/running: only persist the
-            // dirty flag. The push loop re-checks it after the
+            // Push already queued/running: the dirty flag above
+            // is enough. The push loop re-checks it after the
             // current attempt and pushes again if it is newer
             // than the export it just sent.
-            viewModelScope.launch(Dispatchers.IO) {
-                writeSetting(
-                    "cloudSyncDirtyAt",
-                    System.currentTimeMillis().toString(),
-                )
-            }
             return
         }
+        val now = System.currentTimeMillis()
+        if (cloudPushFirstAt == 0L) cloudPushFirstAt = now
+        val firstAt = cloudPushFirstAt
         previous?.cancel()
         cloudPushJob = viewModelScope.launch(Dispatchers.IO) {
-            // (v2.2.8 sync) Persisted dirty flag: process death
-            // inside the debounce no longer loses the change.
-            // Cleared only on a confirmed push (cloudBackupNow).
-            writeSetting(
-                "cloudSyncDirtyAt",
-                System.currentTimeMillis().toString(),
-            )
-            delay(if (immediate) 500L else 8_000L)
-            // (v2.1.39 sync audit) Never push while a login restore
-            // is still landing: the local state is still the
-            // pre-restore (possibly wiped) one, and POSTing it
-            // overwrites the account snapshot the restore is
-            // reading. Wait for the restore to settle, then push
-            // the merged state.
+            // Coalesced debounce with a max wait: continuous
+            // changes push at least every 30 s instead of
+            // deferring forever, and a failed push backs off
+            // 60 s instead of retrying on every watcher tick.
+            val debounce = if (immediate) 500L else 8_000L
+            val maxWaitLeft = (firstAt + 30_000L - now).coerceAtLeast(500L)
+            val backoffLeft = if (cloudPushLastFailedAt > 0L) {
+                (cloudPushLastFailedAt + 60_000L - now).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            delay(maxOf(minOf(debounce, maxWaitLeft), backoffLeft))
+            // Never push while a login restore is still landing:
+            // the local state is still the pre-restore (possibly
+            // wiped) one, and POSTing it overwrites the account
+            // snapshot the restore is reading. Wait for the
+            // restore to settle, then push the merged state.
             var waitedMs = 0L
             while (restoreInFlight && waitedMs < 120_000L) {
                 delay(2_000L)
@@ -313,13 +333,18 @@ class AccountViewModel(
                 // whenever the dirty flag stood — which this very
                 // schedule had just written — so the pull never
                 // ran and the push overwrote newer account state.
+                // An unchanged snapshot is suppressed inside
+                // cloudBackupNow (no POST).
+                cloudPushFirstAt = 0L
                 cloudPushExecuting.set(true)
                 try {
                     var loopCount = 0
+                    var pushedOk = false
                     while (loopCount < 5) {
                         loopCount++
                         val pushStartedAt = System.currentTimeMillis()
                         val pushed = cloudBackupNow(force = true, quiet = true)
+                        pushedOk = pushed
                         // Failed push: dirty flag stands for the
                         // next trigger — never spin retrying here.
                         if (!pushed) break
@@ -333,9 +358,31 @@ class AccountViewModel(
                         if (dirtyAt <= pushStartedAt) break
                         delay(500L)
                     }
+                    cloudPushLastFailedAt =
+                        if (pushedOk) 0L else System.currentTimeMillis()
                 } finally {
                     cloudPushExecuting.set(false)
                 }
+            } else {
+                cloudPushFirstAt = 0L
+            }
+        }
+    }
+
+    /** Plugin auto-update after login/app-open: force-fresh
+     * manifest check (restored plugins may be old), respecting
+     * the plugAutoUpd setting inside the engine. Persisted +
+     * coalesced engine-side, so busy/offline keeps the force. */
+    fun schedulePluginUpdateCheck(force: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                callData(
+                    "pluginUpdateSchedule",
+                    JSONObject().put("manual", false).put("force", force),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
             }
         }
     }
@@ -395,7 +442,12 @@ class AccountViewModel(
         syncJob?.cancel()
         syncJob = viewModelScope.launch(Dispatchers.IO) {
             refreshSignedInAwait()
-            if (!_uiState.value.signedIn) return@launch
+            if (!_uiState.value.signedIn) {
+                // App-open plugin auto-update runs signed out too;
+                // login completion re-schedules it force-fresh.
+                schedulePluginUpdateCheck(force = false)
+                return@launch
+            }
             // (v2.7.3) Cold start signed in: if local data belongs
             // to a different account, wipe before any pull/upload.
             try {
@@ -439,6 +491,7 @@ class AccountViewModel(
             if (reposInstalled == 0) {
                 restoreOrUpload()
                 if (restoreFailedInSession) retrySync()
+                schedulePluginUpdateCheck(force = true)
                 return@launch
             }
             if (providersOn != 0) {
@@ -448,6 +501,7 @@ class AccountViewModel(
                 // providers exist. Merge semantics + ETag make
                 // this safe and cheap when unchanged.
                 pullSync()
+                schedulePluginUpdateCheck(force = false)
                 return@launch
             }
             // (profile isolation fix) With sub-profiles, zero ON
@@ -463,10 +517,12 @@ class AccountViewModel(
             }
             if (profileCount > 1) {
                 pullSync()
+                schedulePluginUpdateCheck(force = false)
                 return@launch
             }
             restoreOrUpload()
             if (restoreFailedInSession) retrySync()
+            schedulePluginUpdateCheck(force = true)
         }
     }
 
@@ -727,11 +783,15 @@ class AccountViewModel(
                     else -> params.put("value", value.toString())
                 }
                 callData("settingsSet", params)
-                // (v2.1.39 owner) A theme toggle syncs to the
-                // account like provider state does (debounced
-                // snapshot push; the ViewModel survives the
-                // recreate below, so the push still lands).
-                if (!key.startsWith("cloud")) scheduleCloudBackup()
+                // A real change syncs to the account (the store
+                // already marked dirty synchronously in the same
+                // edit; this schedules the coalesced push).
+                // Re-writing the same value schedules nothing.
+                val unchanged = previous != null && previous.has(key) &&
+                    canonicalJson(previous.opt(key)) == canonicalJson(value)
+                if (!unchanged && !key.startsWith("cloud")) {
+                    scheduleCloudBackup()
+                }
                 // (v2.1.30 B&W) Theme + layout picks recreate the
                 // activity so every module re-reads the mode at once.
                 if ((key == "layout" || key == "theme") && value is String) onNavigate(AccountNav.ReloadApp)
@@ -1009,6 +1069,13 @@ class AccountViewModel(
                         try {
                             if (isolateOk) restoreOrUpload()
                             if (restoreFailedInSession) retrySync()
+                            // Login completion schedules the plugin
+                            // auto-update (force-fresh manifests:
+                            // restored plugins may be old). It was
+                            // never scheduled here, so a fresh
+                            // login kept stale plugins until some
+                            // unrelated trigger.
+                            schedulePluginUpdateCheck(force = true)
                             refreshSignedInAwait()
                             fetchMe()
                         } finally {
@@ -1106,6 +1173,9 @@ class AccountViewModel(
                 } catch (e: Exception) {
                 }
             }
+            lastSyncHash = ""
+            lastSyncContentHash = ""
+            lastSyncEtag = ""
             _uiState.update { it.copy(signedIn = false, signedInEmail = "", profile = ProfileData(), signingOut = false) }
             signingOutGuard.set(false)
             loadSettings()
@@ -1141,6 +1211,9 @@ class AccountViewModel(
         for (key in listOf("cloudName", "cloudEmail", "cloudMobile", "cloudSex", "cloudBirthDate", "cloudLastBackup")) {
             writeSetting(key, "")
         }
+        lastSyncHash = ""
+        lastSyncContentHash = ""
+        lastSyncEtag = ""
         _uiState.update { it.copy(signedIn = false, signedInEmail = "") }
         loadSettings()
         toast(ZaynI18n.t("Session expired — please sign in again", "সেশন শেষ — আবার সাইন ইন করুন"))
@@ -1587,6 +1660,96 @@ class AccountViewModel(
     @Volatile
     private var restoreInFlight = false
 
+    /** Canonical JSON (sorted keys, integral numbers normalised)
+     * for equality/hash: key order must never make identical
+     * state look changed. */
+    private fun canonicalJson(value: Any?): String {
+        val sb = StringBuilder()
+        appendCanonical(sb, value)
+        return sb.toString()
+    }
+
+    private fun appendCanonical(sb: StringBuilder, value: Any?) {
+        when (value) {
+            null, JSONObject.NULL -> sb.append("null")
+            is JSONObject -> {
+                sb.append('{')
+                val keys = mutableListOf<String>()
+                val it = value.keys()
+                while (it.hasNext()) keys.add(it.next())
+                keys.sort()
+                var first = true
+                for (k in keys) {
+                    if (!first) sb.append(',')
+                    first = false
+                    sb.append(JSONObject.quote(k)).append(':')
+                    appendCanonical(sb, value.opt(k))
+                }
+                sb.append('}')
+            }
+            is JSONArray -> {
+                sb.append('[')
+                for (i in 0 until value.length()) {
+                    if (i > 0) sb.append(',')
+                    appendCanonical(sb, value.opt(i))
+                }
+                sb.append(']')
+            }
+            is List<*> -> {
+                sb.append('[')
+                for ((i, v) in value.withIndex()) {
+                    if (i > 0) sb.append(',')
+                    appendCanonical(sb, v)
+                }
+                sb.append(']')
+            }
+            is Number -> {
+                val d = value.toDouble()
+                if (d == Math.floor(d) && !d.isInfinite()) {
+                    sb.append(value.toLong().toString())
+                } else {
+                    sb.append(d.toString())
+                }
+            }
+            is Boolean -> sb.append(value.toString())
+            else -> sb.append(JSONObject.quote(value.toString()))
+        }
+    }
+
+    /** Hash of a snapshot's synced CONTENT: savedAt (fresh on
+     * every export) and downloads (device-local, stripped on
+     * restore) are excluded, so an unchanged account state
+     * hashes identically on push, pull and restore. The old raw
+     * hash never matched (savedAt), so every debounced push
+     * POSTed and every pull re-imported. */
+    private fun snapshotHash(snapshot: JSONObject): String {
+        val copy = JSONObject(snapshot.toString())
+        copy.remove("savedAt")
+        copy.remove("downloads")
+        val canonical = canonicalJson(copy)
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun snapshotHashOfJson(jsonText: String): String = try {
+        val json = JSONObject(jsonText)
+        snapshotHash(json.optJSONObject("snapshot") ?: json)
+    } catch (e: Exception) {
+        ""
+    }
+
+    /** Clear the dirty flag only when it still carries the stamp
+     * captured before the push: a change made during the push
+     * re-stamped it and must stay dirty for the next push. */
+    private suspend fun clearDirtyIfUnchanged(captured: String) {
+        if (captured.isBlank()) return
+        loadSettingsAwait()
+        if (settingString("cloudSyncDirtyAt", "") == captured) {
+            writeSetting("cloudSyncDirtyAt", "")
+        }
+    }
+
     private suspend fun cloudBackupNow(
         force: Boolean,
         quiet: Boolean,
@@ -1664,6 +1827,8 @@ class AccountViewModel(
         }
         return try {
             val exportStartedAt = System.currentTimeMillis()
+            loadSettingsAwait()
+            val dirtyCaptured = settingString("cloudSyncDirtyAt", "")
             val export = callData("backupExport", JSONObject())
             val json = export.str("json", "")
             if (json.isBlank()) {
@@ -1682,6 +1847,18 @@ class AccountViewModel(
                     ))
                 }
                 return false
+            }
+            // No-op suppression: the exported content already
+            // equals the last server-confirmed snapshot (push,
+            // pull or restore). No POST, no savedAt churn; the
+            // dirty flag clears because the account already
+            // holds this exact state. This is what stops the
+            // restore push-back and unchanged debounced pushes.
+            val hash = snapshotHashOfJson(json)
+            if (hash.isNotBlank() && hash == lastSyncContentHash) {
+                clearDirtyIfUnchanged(dirtyCaptured)
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = null)) }
+                return true
             }
             val params = JSONObject()
                 .put("path", "/sync").put("method", "POST")
@@ -1710,6 +1887,7 @@ class AccountViewModel(
                 if (lastSyncEtag.isBlank()) {
                     lastSyncEtag = "\"" + lastSyncHash + "\""
                 }
+                lastSyncContentHash = hash
                 val now = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
                     .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
                     .format(java.util.Date())
@@ -1775,6 +1953,7 @@ class AccountViewModel(
                 delay(backoffMs + (25L..150L).random())
                 lastSyncEtag = ""
                 lastSyncHash = ""
+                lastSyncContentHash = ""
                 syncKnownAbsent = false
                 // (login-restore fix) Same blind-push guard on
                 // every conflict retry: if the re-pull fails, do
@@ -1964,6 +2143,7 @@ class AccountViewModel(
                 syncKnownAbsent = true
                 lastSyncEtag = ""
                 lastSyncHash = ""
+                lastSyncContentHash = ""
                 // No cloud snapshot exists, so there is nothing the
                 // upload could overwrite: the restore question is
                 // resolved. Clear the failed flag FIRST —
@@ -2043,16 +2223,36 @@ class AccountViewModel(
                 return false
             }
             clearRestoreFailed()
+            // The server snapshot is now known exactly: an
+            // unchanged push-back is suppressed in cloudBackupNow
+            // instead of POSTing the state just restored.
+            lastSyncContentHash = snapshotHash(snapshot)
+            data.str("etag", "").let {
+                if (it.isNotBlank()) lastSyncEtag = normalizeSyncEtag(it)
+            }
             loadSettings()
-            // (v2.1.29) Restored providers must appear on Home by
+            // Restored providers must appear on Home by
             // themselves — Home painted before this background
             // restore landed.
             onProvidersRestored?.invoke()
-            // (v2.1.30 restore consistency) Push the merged state
-            // back (debounced): a restore that healed rows/names on
-            // this device must reach the account, or the next
-            // reinstall restores the same stale snapshot again.
-            scheduleCloudBackup()
+            // Push the merged state back (debounced) ONLY when
+            // the merge actually healed/changed something: a
+            // restore that healed rows/names on this device must
+            // reach the account, or the next reinstall restores
+            // the same stale snapshot again. An unchanged merge
+            // hash-matches the server snapshot: no dirty flag,
+            // no debounce, no POST.
+            val mergedHash = try {
+                val export = callData("backupExport", JSONObject())
+                snapshotHashOfJson(export.str("json", ""))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ""
+            }
+            if (mergedHash.isBlank() || mergedHash != lastSyncContentHash) {
+                scheduleCloudBackup()
+            }
             return true
         } catch (e: CancellationException) {
             throw e
@@ -2070,6 +2270,11 @@ class AccountViewModel(
     private val pullInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var lastSyncEtag: String = ""
     @Volatile private var lastSyncHash: String = ""
+    /** Content hash (savedAt/downloads excluded) of the last
+     * server-confirmed snapshot. Separate from [lastSyncHash],
+     * which is the RAW snapshot hash the Worker ETag derives
+     * from — mixing the two would mint wrong ETags. */
+    @Volatile private var lastSyncContentHash: String = ""
     /** (v2.9.0 F1) True when the server proved no snapshot
      * exists (404): the first push asserts If-None-Match: *. */
     @Volatile private var syncKnownAbsent: Boolean = false
@@ -2092,6 +2297,7 @@ class AccountViewModel(
             syncIdentityEmail = email
             lastSyncEtag = ""
             lastSyncHash = ""
+            lastSyncContentHash = ""
             syncKnownAbsent = false
         }
     }
@@ -2166,6 +2372,7 @@ class AccountViewModel(
                 syncKnownAbsent = true
                 lastSyncEtag = ""
                 lastSyncHash = ""
+                lastSyncContentHash = ""
                 if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
                 clearStaleSyncError()
                 return true
@@ -2177,16 +2384,25 @@ class AccountViewModel(
                 .digest(text.toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
             val etag = data.str("etag", "")
-            if (hash == lastSyncHash) {
-                // Derive ETag from hash: header may be stripped.
-                lastSyncEtag = "\"" + hash + "\""
+            val json = data.optJSONObject("json") ?: return false
+            val snapshot = json.optJSONObject("snapshot") ?: json
+            // Content hash (savedAt/downloads excluded): our own
+            // upload and an unchanged snapshot are recognised and
+            // never re-imported, even when savedAt churned. The
+            // raw hash above stays the ETag identity.
+            val contentHash = snapshotHash(snapshot)
+            if (contentHash == lastSyncContentHash || hash == lastSyncHash) {
+                lastSyncHash = hash
+                lastSyncContentHash = contentHash
+                // Derive ETag from the RAW hash: header may be
+                // stripped; the content hash is never an ETag.
+                lastSyncEtag = normalizeSyncEtag(etag)
+                    .ifBlank { "\"" + hash + "\"" }
                 lastPullUnchanged = true
                 if (dirtyAt > 0L && !fromPush) scheduleCloudBackup()
                 clearStaleSyncError()
                 return true
             }
-            val json = data.optJSONObject("json") ?: return false
-            val snapshot = json.optJSONObject("snapshot") ?: json
             val stripped = JSONObject(snapshot.toString())
             stripped.remove("downloads")
             loadSettingsAwait()
@@ -2202,7 +2418,9 @@ class AccountViewModel(
                 // Proven-empty account snapshot: remember its
                 // identity so a following push is preconditioned.
                 lastSyncHash = hash
-                lastSyncEtag = "\"" + hash + "\""
+                lastSyncContentHash = contentHash
+                lastSyncEtag = normalizeSyncEtag(etag)
+                    .ifBlank { "\"" + hash + "\"" }
                 lastPullUnchanged = false
                 syncKnownAbsent = false
                 clearStaleSyncError()
@@ -2214,7 +2432,9 @@ class AccountViewModel(
             )
             if (imported.optInt("reposFailed", 0) > 0) return false
             lastSyncHash = hash
-            lastSyncEtag = "\"" + hash + "\""
+            lastSyncContentHash = contentHash
+            lastSyncEtag = normalizeSyncEtag(etag)
+                .ifBlank { "\"" + hash + "\"" }
             lastPullUnchanged = false
             syncKnownAbsent = false
             clearRestoreFailed()
@@ -2803,6 +3023,12 @@ class AccountViewModel(
             try {
                 val data = callData("settingsReset", JSONObject())
                 loadSettingsAwait()
+                // Reset defaults sync to the account like any
+                // other Settings change (dirty was marked in the
+                // store; this schedules the coalesced push). The
+                // reset used to never sync, so the next pull
+                // resurrected the pre-reset values.
+                scheduleCloudBackup()
                 toast(ZaynI18n.t("Settings reset to defaults"))
                 // (v2.1.29) Engine re-applied DNS/backup side effects;
                 // layout returns to "auto", so recreate like a layout
