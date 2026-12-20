@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 const fs=require('fs'),path=require('path');const root=path.join(__dirname,'..');const read=p=>fs.readFileSync(path.join(root,p),'utf8');let ok=0,fail=0;const check=(n,c)=>{c?ok++:(fail++,console.log('FAIL',n));};
 const avm=read('account-ui/src/main/java/app/netlify/zaynplay/ui/account/AccountViewModel.kt');
-const worker=read('cloud/worker.js');
+const worker=read('cloud/worker.js');const repoMgr=read('app/src/main/java/com/lagradost/cloudstream3/plugins/RepositoryManager.kt');
 check('version 2.9.9/2909',read('app/build.gradle.kts').includes('versionCode = 2909')&&read('app/build.gradle.kts').includes('versionName = "2.9.9"'));
 check('manual retry budget 15',avm.includes('MAX_MANUAL_SYNC_CONFLICT_RETRIES = 15')&&avm.includes('conflictRetryLimit = MAX_MANUAL_SYNC_CONFLICT_RETRIES'));
 check('background retry budget 6',avm.includes('MAX_SYNC_CONFLICT_RETRIES = 6'));
@@ -24,4 +24,6 @@ const r=run(15);check('model v299 manual resolves',r.status===200&&r.posts===11)
 // Model: worker CAS — second writer with stale snapshot changes 0 rows.
 let stored='E0';const cas=(expected,next)=>{if(stored!==expected)return 0;stored=next;return 1;};
 check('model CAS one winner',cas('E0','A')===1&&cas('E0','B')===0&&stored==='A');
+check('refresh manifest raw only no jsdelivr fallback',!repoMgr.includes('alternateFetchUrl')&&repoMgr.includes('rawFormOfJsDelivr(converted)'));
+check('refresh manifest always cache-bust',repoMgr.includes('Always cache-bust')&&repoMgr.includes('"zp=" + System.currentTimeMillis()'));
 console.log(`v299 sync-conflict checks: ${ok} PASS / ${fail} FAIL`);process.exit(fail?1:0);
