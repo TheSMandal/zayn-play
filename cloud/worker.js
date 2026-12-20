@@ -1824,6 +1824,16 @@ function detailHistory(map) {
 // normalized name: on = ON in ANY repo, repo_ids keeps every copy
 // so an admin toggle can be applied to all of them, and repo_names
 // carries the human repo names for display.
+// (v2.9.7) Hidden (per-profile deleted) repo ids of one
+// holder (root settings = active profile, bundle settings =
+// that profile), for filtering the admin provider view.
+function detailHiddenRepos(holder) {
+  const settings = detailObj(detailObj(holder).settings);
+  return new Set(detailArr(settings.hiddenRepos)
+    .filter((v) => typeof v === "string" && v.trim())
+    .map((v) => v.trim().slice(0, 200)));
+}
+
 async function detailRepoNameMap(repos) {
   const map = {};
   for (const r of detailArr(repos)) {
@@ -1855,11 +1865,14 @@ async function detailRepoIdsByUrlAsync(repos) {
   return map;
 }
 
-function detailProvidersMerged(map, atMap, repoNames = {}) {
+function detailProvidersMerged(map, atMap, repoNames = {}, hiddenRepos = null) {
   const byName = new Map();
   for (const [key, value] of Object.entries(detailObj(map))) {
     const idx = key.indexOf("|");
     const repoId = detailStr(idx >= 0 ? key.slice(0, idx) : "", 200);
+    // (v2.9.7) A repo deleted (hidden) in this profile must
+    // not list its providers in that profile's admin view.
+    if (hiddenRepos && repoId && hiddenRepos.has(repoId)) continue;
     const name = detailStr(idx >= 0 ? key.slice(idx + 1) : key, 200).trim();
     if (!name) continue;
     const id = name.toLowerCase();
@@ -1887,16 +1900,16 @@ function detailProvidersMerged(map, atMap, repoNames = {}) {
   }
   return [...byName.values()];
 }
-function detailProvidersOn(map, atMap, repoNames = {}) {
-  const all = detailProvidersMerged(map, atMap, repoNames);
+function detailProvidersOn(map, atMap, repoNames = {}, hiddenRepos = null) {
+  const all = detailProvidersMerged(map, atMap, repoNames, hiddenRepos);
   const on = all.filter((p) => p.on === 1);
   on.sort((a, b) => a.name.localeCompare(b.name));
   return { on: on.slice(0, 300), off_count: all.length - on.length };
 }
 // All providers (ON and OFF, deduped by name) so the admin control
 // tab can toggle any of them: ON first then by name.
-function detailProvidersAll(map, atMap, repoNames = {}) {
-  const all = detailProvidersMerged(map, atMap, repoNames);
+function detailProvidersAll(map, atMap, repoNames = {}, hiddenRepos = null) {
+  const all = detailProvidersMerged(map, atMap, repoNames, hiddenRepos);
   all.sort((a, b) => a.name.localeCompare(b.name));
   return all.slice(0, 500);
 }
@@ -2099,6 +2112,40 @@ function repoIdentityNorm(rawUrl) {
   return u;
 }
 
+// (v2.9.7 delete-stays-deleted) Snapshot repo tombstones
+// (canonicalUrl -> deletedAt ms, written by the app) keyed by
+// identity-normalized URL, so a raw/github/jsDelivr spelling of
+// the same repo matches. A repo deleted in the app must never
+// reappear in the admin view through a pending add_repo overlay
+// or manifest injection while the ack/sync lags.
+function repoTombstoneMap(snap) {
+  const map = new Map();
+  const raw = detailObj(detailObj(snap).repoTombstones);
+  for (const [key, value] of Object.entries(raw)) {
+    const at = detailNum(value);
+    if (!key || at <= 0) continue;
+    const norm = repoIdentityNorm(key);
+    if (at > (map.get(norm) || 0)) map.set(norm, at);
+  }
+  return map;
+}
+
+// Snapshot repo rows' addedAt (explicit-add ms) by normalized
+// URL: a re-add after a deletion carries addedAt > tombstone
+// and wins; a legacy row with no addedAt always loses.
+function snapshotRepoAddedAt(snap) {
+  const map = new Map();
+  for (const r of detailArr(detailObj(snap).repos)) {
+    const repo = detailObj(r);
+    const url = detailStr(repo.url, 500).trim();
+    if (!url) continue;
+    const addedAt = detailNum(repo.addedAt);
+    const norm = repoIdentityNorm(url);
+    if (addedAt > (map.get(norm) || 0)) map.set(norm, addedAt);
+  }
+  return map;
+}
+
 // Fetchable HTTPS form of a repo URL, or "" when it is not one
 // (a shortcode returns "" here — fetchRepoManifestProviders
 // resolves it first). SSRF guards: https only, named public
@@ -2289,7 +2336,8 @@ export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
 // caller can replace placeholder repo names after the overlay.
 // Never throws: a failed fetch simply injects nothing.
 export async function injectManifestProviders(
-  snap, repoUrls, repoIdByUrl = {}, fetchImpl = fetch) {
+  snap, repoUrls, repoIdByUrl = {}, fetchImpl = fetch,
+  allowNorms = null) {
   const info = {};
   const root = detailObj(snap);
   const holders = [root];
@@ -2310,11 +2358,20 @@ export async function injectManifestProviders(
     const url = detailStr(raw, 500).trim();
     if (url && !unique.has(normUrl(url))) unique.set(normUrl(url), url);
   }
+  // (v2.9.7) Never inject manifest rows for a tombstoned repo
+  // (deleted in the app, ack/sync lagging) unless the snapshot
+  // row itself is a newer re-add (addedAt > tombstone) or the
+  // caller proved an explicit newer admin re-add (allowNorms).
+  const tombstones = repoTombstoneMap(root);
+  const addedAtByNorm = snapshotRepoAddedAt(root);
   const jobs = [];
   for (const [norm, url] of unique) {
     const repoId = repoIdByUrl[url] || "";
     // Shortcodes resolve inside fetchRepoManifestProviders.
     if (!repoId || !normalizeRepoInput(url)) continue;
+    const tombAt = tombstones.get(norm) || 0;
+    if (tombAt > 0 && (addedAtByNorm.get(norm) || 0) <= tombAt &&
+        !(allowNorms && allowNorms.has(norm))) continue;
     const needy = holders.filter((holder) => {
       const provOn = detailObj(holder.provOn);
       return !Object.keys(provOn).some((k) => k.startsWith(`${repoId}|`));
@@ -2377,8 +2434,86 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
     if (!holder.provOnAt || typeof holder.provOnAt !== "object") holder.provOnAt = {};
     return [holder.provOn, holder.provOnAt];
   };
+  const settingsOf = (holder) => {
+    if (!holder.settings || typeof holder.settings !== "object") {
+      holder.settings = {};
+    }
+    return holder.settings;
+  };
+  const hiddenOf = (holder) => {
+    const settings = settingsOf(holder);
+    if (!Array.isArray(settings.hiddenRepos)) settings.hiddenRepos = [];
+    return settings.hiddenRepos;
+  };
+  // (v2.9.7) Unhide only when the command is newer than the
+  // hide stamp: a replayed older ON/add must not bring back a
+  // repo deleted (hidden) in that profile after it was issued.
+  const unhideIfNewer = (holder, rids, atMs) => {
+    const settings = settingsOf(holder);
+    const hiddenAt = detailNum(settings.hiddenReposAt);
+    if (atMs <= hiddenAt) return;
+    const before = hiddenOf(holder);
+    const kept = before.filter(
+      (id) => rids !== null && !rids.has(id));
+    if (kept.length !== before.length) {
+      settings.hiddenRepos = kept;
+      settings.hiddenReposAt = atMs;
+    }
+  };
+  const hideRepo = (holder, rid, atMs) => {
+    if (!rid) return;
+    const hidden = hiddenOf(holder);
+    if (!hidden.includes(rid)) hidden.push(rid);
+    settingsOf(holder).hiddenReposAt = atMs;
+  };
+  // (v2.9.7 delete-stays-deleted) Snapshot tombstones first: a
+  // repo deleted in the app (tombstone newer than its addedAt;
+  // legacy rows have no addedAt and always lose) must not show
+  // in the admin view even while its snapshot row / provider
+  // rows still ride a stale snapshot, and a pending add_repo
+  // older than the tombstone must never overlay it back.
+  const tombstones = repoTombstoneMap(root);
+  const addedAtByNorm = snapshotRepoAddedAt(root);
+  if (Array.isArray(root.repos) && tombstones.size) {
+    const deadRids = new Set();
+    root.repos = root.repos.filter((r) => {
+      const repo = detailObj(r);
+      const url = detailStr(repo.url, 500).trim();
+      if (!url) return true;
+      const norm = normUrl(url);
+      const tombAt = tombstones.get(norm) || 0;
+      if (tombAt > 0 && (addedAtByNorm.get(norm) || 0) <= tombAt) {
+        const rid = repoIdByUrl[url] || "";
+        if (rid) deadRids.add(rid);
+        return false;
+      }
+      return true;
+    });
+    if (deadRids.size) {
+      for (const holder of [root, ...bundles.map((b) => b.bundle)]) {
+        const [provOn, provOnAt] = provMaps(holder);
+        for (const key of Object.keys(provOn)) {
+          if (deadRids.has(key.slice(0, key.indexOf("|")))) {
+            delete provOn[key];
+          }
+        }
+        for (const key of Object.keys(provOnAt)) {
+          if (deadRids.has(key.slice(0, key.indexOf("|")))) {
+            delete provOnAt[key];
+          }
+        }
+      }
+    }
+  }
   const sorted = [...detailArr(commands)].sort(
     (a, b) => (Number(a.version) || 0) - (Number(b.version) || 0));
+  // A later delete_repo for the same repo cancels an earlier
+  // add overlay outright (ack lag must not re-show it between
+  // the two commands' reflection points).
+  const hasLaterDelete = (cmd, url) => sorted.some((other) =>
+    detailStr(other.type, 60) === "delete_repo" &&
+    (Number(other.version) || 0) > (Number(cmd.version) || 0) &&
+    normUrl(detailStr(other.url, 500).trim()) === normUrl(url));
   for (const cmd of sorted) {
     const version = Number(cmd.version) || 0;
     const at = Number(cmd.at) || 0;
@@ -2391,15 +2526,19 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
       for (const holder of targetsFor(cmd)) {
         const [provOn, provOnAt] = provMaps(holder);
         let hit = false;
+        const hitRids = new Set();
         for (const key of Object.keys(provOn)) {
           if (key.slice(key.indexOf("|") + 1) === name) {
             provOn[key] = cmd.on; provOnAt[key] = at * 1000; hit = true;
+            hitRids.add(key.slice(0, key.indexOf("|")));
           }
         }
         if (!hit && detailStr(cmd.repo_id, 200).trim()) {
           const key = `${detailStr(cmd.repo_id, 200).trim()}|${name}`;
           provOn[key] = cmd.on; provOnAt[key] = at * 1000;
+          hitRids.add(detailStr(cmd.repo_id, 200).trim());
         }
+        if (cmd.on) unhideIfNewer(holder, hitRids, at * 1000);
       }
     } else if (type === "set_all_providers") {
       if (typeof cmd.on !== "boolean") continue;
@@ -2425,13 +2564,56 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
           if (scopeRid && !key.startsWith(`${scopeRid}|`)) continue;
           provOn[key] = cmd.on; provOnAt[key] = at * 1000;
         }
+        if (cmd.on) {
+          unhideIfNewer(
+            holder, scopeRid ? new Set([scopeRid]) : null, at * 1000);
+        }
       }
     } else if (type === "add_repo") {
       const url = detailStr(cmd.url, 500).trim();
       if (!url) continue;
+      // (v2.9.7) Never overlay an add the user has since
+      // deleted: tombstone newer than the command, or a later
+      // delete command for the same repo. An explicit newer
+      // admin add (at*1000 > tombstone, no later delete)
+      // proceeds and clears the tombstone in this view.
+      const norm = normUrl(url);
+      const tombAt = tombstones.get(norm) || 0;
+      if (tombAt > at * 1000) continue;
+      if (hasLaterDelete(cmd, url)) continue;
+      if (tombAt > 0) {
+        tombstones.delete(norm);
+        if (root.repoTombstones &&
+            typeof root.repoTombstones === "object") {
+          for (const key of Object.keys(root.repoTombstones)) {
+            if (normUrl(key) === norm) delete root.repoTombstones[key];
+          }
+        }
+      }
       if (!Array.isArray(root.repos)) root.repos = [];
-      if (!root.repos.some((r) => normUrl(detailObj(r).url) === normUrl(url))) {
-        root.repos.push({ name: repoDisplayName(url), url, description: "" });
+      const existed = root.repos.some(
+        (r) => normUrl(detailObj(r).url) === norm);
+      if (!existed) {
+        root.repos.push({
+          name: repoDisplayName(url), url, description: "",
+          addedAt: at * 1000,
+        });
+      }
+      // Mirror the app: an add FOR a non-active profile unhides
+      // there (newer-than-hide only) and a brand-new repo stays
+      // hidden in the active profile.
+      const pid = detailStr(cmd.profile_id, 100).trim();
+      const rid = repoIdByUrl[url] || "";
+      if (pid && pid !== activeId && rid) {
+        for (const b of bundles) {
+          if (b.id === pid) unhideIfNewer(b.bundle, new Set([rid]), at * 1000);
+        }
+        if (!existed) {
+          hideRepo(root, rid, at * 1000);
+          for (const b of bundles) {
+            if (b.id === activeId) hideRepo(b.bundle, rid, at * 1000);
+          }
+        }
       }
     } else if (type === "delete_repo") {
       const url = detailStr(cmd.url, 500).trim();
@@ -2444,17 +2626,67 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
         .find((r) => normUrl(r.url) === normUrl(url));
       const rid = (matched && repoIdByUrl[detailStr(matched.url, 500)]) ||
         repoIdByUrl[url] || "";
-      if (Array.isArray(root.repos)) {
-        root.repos = root.repos.filter((r) => normUrl(detailObj(r).url) !== normUrl(url));
-      }
-      const holders = [root, ...bundles.map((b) => b.bundle)];
-      for (const holder of holders) {
-        const [provOn, provOnAt] = provMaps(holder);
+      // (v2.9.7) Per-profile delete mirrors the app: hide +
+      // providers OFF in the targeted profile only; the repo
+      // leaves the account view (and a tombstone is stamped)
+      // only once EVERY profile has hidden it — the other
+      // profile keeps its repo intact.
+      const pid = detailStr(cmd.profile_id, 100).trim();
+      const targetBundles = pid && pid !== activeId
+        ? bundles.filter((b) => b.id === pid)
+        : bundles.filter((b) => b.id === activeId);
+      for (const b of targetBundles) {
+        hideRepo(b.bundle, rid, at * 1000);
+        const [provOn, provOnAt] = provMaps(b.bundle);
         for (const key of Object.keys(provOn)) {
-          if (rid && key.startsWith(`${rid}|`)) delete provOn[key];
+          if (rid && key.startsWith(`${rid}|`)) {
+            provOn[key] = false; provOnAt[key] = at * 1000;
+          }
         }
-        for (const key of Object.keys(provOnAt)) {
-          if (rid && key.startsWith(`${rid}|`)) delete provOnAt[key];
+      }
+      if (!pid || pid === activeId) {
+        hideRepo(root, rid, at * 1000);
+        const [provOn, provOnAt] = provMaps(root);
+        for (const key of Object.keys(provOn)) {
+          if (rid && key.startsWith(`${rid}|`)) {
+            provOn[key] = false; provOnAt[key] = at * 1000;
+          }
+        }
+      }
+      const hiddenEverywhere = !rid || bundles.length === 0 ||
+        bundles.every((b) => hiddenOf(b.bundle).includes(rid));
+      if (hiddenEverywhere) {
+        if (Array.isArray(root.repos)) {
+          root.repos = root.repos.filter(
+            (r) => normUrl(detailObj(r).url) !== normUrl(url));
+        }
+        const holders = [root, ...bundles.map((b) => b.bundle)];
+        for (const holder of holders) {
+          const [provOn, provOnAt] = provMaps(holder);
+          for (const key of Object.keys(provOn)) {
+            if (rid && key.startsWith(`${rid}|`)) delete provOn[key];
+          }
+          for (const key of Object.keys(provOnAt)) {
+            if (rid && key.startsWith(`${rid}|`)) delete provOnAt[key];
+          }
+        }
+        // Stamp the tombstone in this view so a stale add
+        // overlay / manifest row cannot re-show the repo, and
+        // drop it from the desired-state config mirror.
+        if (!root.repoTombstones ||
+            typeof root.repoTombstones !== "object") {
+          root.repoTombstones = {};
+        }
+        root.repoTombstones[normUrl(url)] = at * 1000;
+        tombstones.set(normUrl(url), at * 1000);
+        const settings = settingsOf(root);
+        if (Array.isArray(settings.providerConfigRepos) && rid) {
+          settings.providerConfigRepos =
+            settings.providerConfigRepos.filter((id) => id !== rid);
+        }
+        if (Array.isArray(settings.providerConfigKeys) && rid) {
+          settings.providerConfigKeys = settings.providerConfigKeys
+            .filter((k) => !String(k).startsWith(`${rid}|`));
         }
       }
     } else if (type === "set_setting" && cmd.key === "providersLocked" &&
@@ -2541,15 +2773,29 @@ async function handleAdminUserDetail(request, env) {
       detailNum(row.last_sync),
       Math.floor(detailNum(snap.savedAt) / 1000),
     );
+    // (v2.9.7) A pending add the user has since deleted
+    // (snapshot tombstone newer than the command, or a later
+    // delete command) gets no manifest fetch/injection; an
+    // explicit newer re-add is allow-listed past the tombstone.
+    const detailTombstones = repoTombstoneMap(snap);
+    const manifestAllowNorms = new Set();
     for (const c of commands) {
       if (c && c.type === "add_repo" && typeof c.url === "string" &&
           !((Number(c.version) || 0) <= appliedVersion &&
             (Number(c.at) || 0) <= snapSecForManifest)) {
+        const norm = repoIdentityNorm(c.url);
+        const tombAt = detailTombstones.get(norm) || 0;
+        const laterDelete = commands.some((other) =>
+          other && other.type === "delete_repo" &&
+          (Number(other.version) || 0) > (Number(c.version) || 0) &&
+          repoIdentityNorm(other.url || "") === norm);
+        if (laterDelete || tombAt > (Number(c.at) || 0) * 1000) continue;
+        if (tombAt > 0) manifestAllowNorms.add(norm);
         manifestUrls.push(c.url);
       }
     }
     const manifestInfo = await injectManifestProviders(
-      snap, manifestUrls, cmdRepoIds);
+      snap, manifestUrls, cmdRepoIds, fetch, manifestAllowNorms);
     const snapshotSec = Math.max(
       detailNum(row.last_sync),
       Math.floor(detailNum(snap.savedAt) / 1000),
@@ -2586,7 +2832,8 @@ async function handleAdminUserDetail(request, env) {
   const settings = detailObj(snap.settings);
   const repoNames = await detailRepoNameMap(snap.repos);
   const repoIdsByUrl = await detailRepoIdsByUrlAsync(snap.repos);
-  const providers = detailProvidersOn(snap.provOn, snap.provOnAt, repoNames);
+  const providers = detailProvidersOn(
+    snap.provOn, snap.provOnAt, repoNames, detailHiddenRepos(snap));
   const profilesDoc = detailObj(snap.profiles);
   const activeId = detailStr(profilesDoc.activeId, 100);
   const defaultId = detailStr(profilesDoc.defaultId, 100);
@@ -2595,7 +2842,9 @@ async function handleAdminUserDetail(request, env) {
     const bundle = detailObj(prof.bundle);
     const lib = detailLibrary(bundle.library);
     const hist = detailHistory(bundle.progress);
-    const prov = detailProvidersOn(bundle.provOn, bundle.provOnAt, repoNames);
+    const prov = detailProvidersOn(
+      bundle.provOn, bundle.provOnAt, repoNames,
+      detailHiddenRepos(bundle));
     return {
       id: detailStr(prof.id, 100),
       name: detailStr(prof.name, 120),
@@ -2608,7 +2857,10 @@ async function handleAdminUserDetail(request, env) {
       library_total: lib.total,
       history_total: hist.total,
       providers_on: prov.on,
-      providers_all: detailProvidersAll(bundle.provOn, bundle.provOnAt, repoNames),
+      providers_all: detailProvidersAll(
+        bundle.provOn, bundle.provOnAt, repoNames,
+        detailHiddenRepos(bundle)),
+      hidden_repos: [...detailHiddenRepos(bundle)].slice(0, 100),
       settings: detailSettings(bundle.settings),
       search_history: detailSearchHistory(bundle.settings),
       library_items: lib.items.slice(0, 100),
@@ -2666,7 +2918,9 @@ async function handleAdminUserDetail(request, env) {
       arr.findIndex((x) => repoIdentityNorm(x.url) ===
         repoIdentityNorm(r.url)) === i),
     providers_on: providers.on,
-    providers_all: detailProvidersAll(snap.provOn, snap.provOnAt, repoNames),
+    providers_all: detailProvidersAll(
+      snap.provOn, snap.provOnAt, repoNames, detailHiddenRepos(snap)),
+    hidden_repos: [...detailHiddenRepos(snap)].slice(0, 100),
     providers_off_count: providers.off_count,
     library: detailLibrary(snap.library),
     history: detailHistory(snap.progress),
