@@ -1314,7 +1314,7 @@ class SanitizedTerminalContext(
     override fun checkCallingOrSelfUriPermission(uri: Uri, modeFlags: Int): Int =
         real.checkCallingOrSelfUriPermission(uri, modeFlags)
 
-    override fun checkUriPermission(
+    fun checkUriPermission(
         uri: Uri,
         readPermission: String?,
         writePermission: String?,
@@ -1359,7 +1359,7 @@ class SanitizedTerminalContext(
         real.enforceUriPermission(uri, pid, uid, modeFlags, message)
     }
 
-    override fun enforceUriPermission(
+    fun enforceUriPermission(
         uri: Uri,
         readPermission: String?,
         writePermission: String?,
@@ -1379,7 +1379,7 @@ class SanitizedTerminalContext(
 
     override fun getOpPackageName(): String = real.opPackageName
 
-    override fun getParams(): ContextParams = real.params
+    override fun getParams(): ContextParams = real.params ?: ContextParams.Builder().build()
 
     override fun getDeviceId(): Int = real.deviceId
 
