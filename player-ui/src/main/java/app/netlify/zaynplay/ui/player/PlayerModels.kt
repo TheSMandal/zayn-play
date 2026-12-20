@@ -52,6 +52,18 @@ data class PlayerPlaybackSnapshot(
     val playbackSpeed: Float = 1f,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    /** Rotation-corrected display size (engine displayVideoW/H,
+     *  from onVideoSizeChanged's unappliedRotationDegrees).
+     *  0 until the engine reports a real video size; the raw
+     *  videoWidth/videoHeight above stay the coded size (the
+     *  quality chip derives from the coded height). Portrait
+     *  decisions must use these, never the raw pair. */
+    val displayVideoWidth: Int = 0,
+    val displayVideoHeight: Int = 0,
+    /** Engine play generation (bumped by every engine play()):
+     *  lets the runtime tell a new mount's first real video size
+     *  from the previous video's stale snapshots during resolve. */
+    val playGeneration: Int = -1,
 )
 
 data class PlayerNowPlayingInfo(
@@ -350,6 +362,10 @@ internal enum class PlayerGestureMode {
     HorizontalSeek,
     Brightness,
     Volume,
+
+    /** Portrait-only centre vertical swipe: up = next episode,
+     *  down = previous episode (PlayerSurfaceGestures). */
+    CentreEpisodeSwipe,
 }
 
 internal data class PlayerAccumulatedSeekState(
