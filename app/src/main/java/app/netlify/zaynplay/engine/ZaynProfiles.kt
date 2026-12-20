@@ -403,6 +403,10 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 // (v2.2.0) A repo added in another profile must not
                 // appear in a profile created later either.
                 .put("hiddenRepos", JSONArray(hiddenInAnyProfile(doc)))
+                // (v2.9.7) Stamp it: an unstamped hidden list
+                // loses the hiddenReposAt merge to any older
+                // stamped list and the repos reappear here.
+                .put("hiddenReposAt", now)
             val profile = JSONObject()
                 .put("id", id)
                 .put("name", cleanName)
@@ -741,6 +745,12 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             if (!present) {
                 hidden.put(repoId)
                 settings.put("hiddenRepos", hidden)
+                // (v2.9.7) Stamp the hide: hiddenRepos merges
+                // across devices by hiddenReposAt, and this
+                // bundle write carried no stamp, so an older
+                // stamped list from another device un-hid the
+                // repo here (deleted repo back in this profile).
+                settings.put("hiddenReposAt", System.currentTimeMillis())
                 p.put("updatedAt", System.currentTimeMillis())
                 changed = true
             }
