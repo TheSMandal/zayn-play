@@ -105,8 +105,41 @@ object ZaynHeaderManager {
      * map getAllHeaders() returns must never be shared or mutated by a
      * caller, or one provider's headers could leak into the next link's
      * request. */
-    fun headersFor(link: ExtractorLink): Map<String, String> =
-        LinkedHashMap(link.getAllHeaders())
+    /** (v2.10.0 CNC child rescue) Mirror child/segment hosts
+     * gate on Referer + Cookie hd=on: the plugin sets only the
+     * referer, and other NetMirror implementations prove the
+     * child answers 404 without hd=on and 200 with it. Merge,
+     * never clobber: a provider Cookie keeps every pair it sent,
+     * hd=on is appended only when no hd pair exists. Applied in
+     * headersFor/headersForPlayLink so probe, rescue validation
+     * and player send the identical header set. All CNC inners
+     * (Netflix/Prime Video/Hotstar/Disney/Marvel/Star Wars/
+     * Pixar) share mirrorSourceNames; shape-matched links get
+     * it via [withMirrorHdCookie] from the engine rescue. */
+    fun withMirrorHdCookie(headers: Map<String, String>): Map<String, String> {
+        val out = LinkedHashMap(headers)
+        val cookieKey = out.keys.firstOrNull { it.equals("cookie", ignoreCase = true) }
+        val existing = cookieKey?.let { out[it] } ?: ""
+        val hasHd = existing.split(';').any {
+            it.substringBefore('=').trim().equals("hd", ignoreCase = true)
+        }
+        if (!hasHd) {
+            out[cookieKey ?: "Cookie"] =
+                if (existing.isBlank()) "hd=on" else "$existing; hd=on"
+        }
+        return out
+    }
+
+    fun headersFor(link: ExtractorLink): Map<String, String> {
+        val base = LinkedHashMap(link.getAllHeaders())
+        return if (isMirrorSource(link.source) ||
+            ZaynMirrorRescue.isMirrorShapeUrl(link.url)
+        ) {
+            withMirrorHdCookie(base)
+        } else {
+            base
+        }
+    }
 
     /** Headers for a PlayLink (the snapshot ExoPlayer plays).
      * (v2.3.0) CloudStream semantics (CS3IPlayer createVideoSource:
@@ -129,7 +162,15 @@ object ZaynHeaderManager {
         ) {
             out["referer"] = link.referer
         }
-        return out
+        // (v2.10.0) Same hd=on merge as headersFor: the player
+        // must send what the rescue probe validated.
+        return if (isMirrorSource(link.source) ||
+            ZaynMirrorRescue.isMirrorShapeUrl(link.url)
+        ) {
+            withMirrorHdCookie(out)
+        } else {
+            out
+        }
     }
 
     /** (v1.0.13 P4-A) Re-attach the top-level URL's query (the signed
