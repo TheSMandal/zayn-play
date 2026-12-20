@@ -29,6 +29,16 @@ interface HomeSettings {
     fun readFeedCache(providerKey: String): String? = null
     fun writeFeedCache(providerKey: String, json: String) {}
 
+    /** Identity of the profile/account the disk feed cache is
+     * currently keyed to. Callers capture this WHEN a feed is
+     * fetched/cached and pass it back to the captured write, so
+     * a profile/account switch between fetch and the async disk
+     * write can never file one profile's feed under another. */
+    fun feedCacheProfileKey(): String = ""
+    fun writeFeedCache(providerKey: String, json: String, profileKey: String) {
+        writeFeedCache(providerKey, json)
+    }
+
     /** Synchronously persist the cloud-sync dirty flag (before any
      * debounce/async work), so process death right after a change
      * cannot lose it. Default: unsupported (fakes). */
