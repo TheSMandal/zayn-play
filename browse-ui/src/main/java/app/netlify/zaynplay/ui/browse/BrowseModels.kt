@@ -72,7 +72,7 @@ sealed class BrowseDestination {
         val hasNext: Boolean? = null,
         // Tapped items for instant paint (never a substitute
         // section's items).
-        val items: List<HomeItem> = emptyList(),
+        val items: kotlin.collections.List<HomeItem> = emptyList(),
         val title: String = "",
     ) : BrowseDestination()
 
