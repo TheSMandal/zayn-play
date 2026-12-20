@@ -130,6 +130,38 @@ object ZaynBackup {
             if (addedAt > 0L) row.put("addedAt", addedAt)
             repos.put(row)
         }
+        // Export scrub (top level; bundles scrub in
+        // ZaynProfiles.exportDoc): a tombstoned provider must
+        // not ride the snapshot ON / in the order / as saved,
+        // or the importing device resurrects it and pushes it
+        // back. Decisions newer than the tombstone (re-add +
+        // toggle) are kept. Copies only — live state is the
+        // purge helpers' job, export never mutates it.
+        val provOn = store.readJsonMap("zayn/provOn")
+        val provOnAt = store.providerDecisionMap()
+        store.scrubTombstonedProviderSettings(settings, provOnAt)
+        store.scrubTombstonedProviderMaps(provOn, provOnAt)
+        val provAutoOff = store.readJsonMap("zayn/provAutoOff")
+        val provHealth = store.readJsonMap("zayn/provHealth")
+        // autoOff/health rows for a removed provider would
+        // re-create its row on import; scrub them on the same
+        // decision times (healthDetail already a local copy).
+        store.scrubTombstonedProviderMaps(provAutoOff, provOnAt)
+        store.scrubTombstonedProviderMaps(provHealth, provOnAt)
+        store.scrubTombstonedProviderMaps(healthDetail, provOnAt)
+        // Remembered API names of a removed plugin
+        // ("<repo>|@<internal>" tombstone) go too.
+        val providerApiNames = store.providerApiNamesMap()
+        val provTombstones = store.providerTombstones()
+        for (k in providerApiNames.keys().asSequence().toList()) {
+            val repoId = k.substringBefore("|", "")
+            val internal = k.substringAfter("|", "")
+            if (repoId.isNotBlank() && internal.isNotBlank() &&
+                provTombstones.optLong("$repoId|@$internal", 0L) > 0L
+            ) {
+                providerApiNames.remove(k)
+            }
+        }
         // (v2.7.3 account isolation) Stamp whose data this is, so a
         // restore under a different account can be refused outright.
         val owner = store.dataOwner()
@@ -162,12 +194,12 @@ object ZaynBackup {
             // stale snapshot cannot revert a newer local choice.
             .put("settingsAt", store.settingsAtMap())
             .put("repos", repos)
-            .put("provOn", store.readJsonMap("zayn/provOn"))
+            .put("provOn", provOn)
             // (v2.1.29 account provider state) Explicit-toggle times
             // next to provOn: latest toggle wins on pull.
-            .put("provOnAt", store.providerDecisionMap())
-            .put("provAutoOff", store.readJsonMap("zayn/provAutoOff"))
-            .put("provHealth", store.readJsonMap("zayn/provHealth"))
+            .put("provOnAt", provOnAt)
+            .put("provAutoOff", provAutoOff)
+            .put("provHealth", provHealth)
             .put("provHealthDetail", healthDetail)
             .put("library", store.readJsonMap(EngineStore.KEY_LIBRARY))
             .put("progress", store.readJsonMap(EngineStore.KEY_PROGRESS))
@@ -178,7 +210,7 @@ object ZaynBackup {
             // (v2.9.0 F13) Deleted custom sites stay deleted
             // across devices instead of union-merge resurrection.
             .put("customSiteTombstones", store.customSiteTombstones())
-            .put("providerApiNames", store.providerApiNamesMap())
+            .put("providerApiNames", providerApiNames)
             // (v2.1.36 sub-profiles) All profiles ride the snapshot.
             // Cloud (includeProfilePhoto=true, account-private) keeps
             // PIN hashes + photos so reinstall+login restores locks
@@ -192,8 +224,10 @@ object ZaynBackup {
             .put("repoTombstones", store.readJsonMap("zayn/repoTombstones"))
             // (v2.6.4) Removed-provider tombstones travel with the
             // snapshot so other devices/profiles cannot re-seed a
-            // provider the manifest no longer lists.
-            .put("provTombstones", store.readJsonMap("zayn/removedProviders"))
+            // provider the manifest no longer lists. Unified
+            // prefs store — this used to read through Room,
+            // where the key was unknown and always exported {}.
+            .put("provTombstones", provTombstones)
             .put("savedAt", System.currentTimeMillis())
         // NOTE: account tokens are deliberately NOT exported — a backup
         // file can be shared, and tokens are secrets.
