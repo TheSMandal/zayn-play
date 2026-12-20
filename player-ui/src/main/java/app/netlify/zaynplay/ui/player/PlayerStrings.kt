@@ -72,6 +72,7 @@ internal object PlayerStrings {
     val SKIP_MOVIE_CREDITS: String get() = ZaynI18n.t("Skip Credits")
     val SKIP_TO_POST_CREDITS: String get() = ZaynI18n.t("Skip to Post-Credits")
     val NEXT_EPISODE: String get() = ZaynI18n.t("Next Episode")
+    val PREVIOUS_EPISODE: String get() = ZaynI18n.t("Previous Episode", "আগের এপিসোড")
     val NEXT_EPISODE_FINDING_SOURCE: String get() = ZaynI18n.t("Finding source…")
     val NEXT_EPISODE_THUMBNAIL: String get() = ZaynI18n.t("Next episode thumbnail")
     val NEXT_EPISODE_UNAIRED: String get() = ZaynI18n.t("Unaired")
