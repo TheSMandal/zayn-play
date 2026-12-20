@@ -362,7 +362,15 @@ class TitleEnricher(
             playbackActive = active
             // (v2.6.3) Play starting cancels in-flight
             // enrichment, not only parks the next attempt.
-            if (active) cancelInFlightEnrichment()
+            // Bulk CNC title flights bypassed this gate
+            // entirely (shared IO + backend traffic during
+            // CNC resolve/playback, which CloudStream never
+            // generates): cancel bulk-only title work too.
+            // Single priority titleFor stays ungated.
+            if (active) {
+                cancelInFlightEnrichment()
+                CncTitleResolver.onPlaybackStarted()
+            }
         }
 
         // (v2.6.3) In-flight enrichment cancellation: attempts
