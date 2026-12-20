@@ -28,4 +28,9 @@ interface HomeSettings {
      * Callers treat null as a miss and paint stale + refresh. */
     fun readFeedCache(providerKey: String): String? = null
     fun writeFeedCache(providerKey: String, json: String) {}
+
+    /** Synchronously persist the cloud-sync dirty flag (before any
+     * debounce/async work), so process death right after a change
+     * cannot lose it. Default: unsupported (fakes). */
+    fun markCloudSyncDirty(): Boolean = false
 }
