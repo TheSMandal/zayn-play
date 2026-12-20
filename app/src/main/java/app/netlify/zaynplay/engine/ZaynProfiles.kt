@@ -151,6 +151,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             val bundle = profile.optJSONObject("bundle") ?: JSONObject()
                 .also { profile.put("bundle", it) }
             edit(bundle)
+            // An admin edit must not re-seed a removed provider
+            // into a bundle either.
+            scrubBundleTombstones(bundle)
             profile.put("updatedAt", System.currentTimeMillis())
             // (v2.9.0 F6) Report the real save outcome: callers
             // acked admin commands as applied even when the
@@ -186,12 +189,58 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         for (k in PROFILE_SETTING_KEYS) {
             if (snap.has(k)) settings.put(k, snap.opt(k))
         }
+        val provOn = store.readJsonMap("zayn/provOn")
+        val provOnAt = store.providerDecisionMap()
+        // A removed (tombstoned) provider must not ride the
+        // bundle back in: capturing a stale live ON row here is
+        // what let a profile switch / sync push resurrect it.
+        // Decisions newer than the tombstone (re-add + toggle)
+        // are kept by the scrub.
+        store.scrubTombstonedProviderSettings(settings, provOnAt)
+        store.scrubTombstonedProviderMaps(provOn, provOnAt)
         return JSONObject()
             .put("settings", settings)
             .put("library", store.readJsonMap(EngineStore.KEY_LIBRARY))
             .put("progress", store.readJsonMap(EngineStore.KEY_PROGRESS))
-            .put("provOn", store.readJsonMap("zayn/provOn"))
-            .put("provOnAt", store.providerDecisionMap())
+            .put("provOn", provOn)
+            .put("provOnAt", provOnAt)
+    }
+
+    /** Scrub tombstoned provider state out of one bundle in
+     * place (provOn/provOnAt + settings providerOrder/
+     * savedProvider). Returns entries removed. */
+    private fun scrubBundleTombstones(bundle: JSONObject): Int {
+        val provOn = bundle.optJSONObject("provOn")
+        val provOnAt = bundle.optJSONObject("provOnAt")
+        var removed = store.scrubTombstonedProviderSettings(
+            bundle.optJSONObject("settings"), provOnAt,
+        )
+        removed += store.scrubTombstonedProviderMaps(provOn, provOnAt)
+        return removed
+    }
+
+    /** Scrub every profile bundle in [doc]; returns
+     * (entries removed, active bundle changed). */
+    private fun scrubDocTombstones(doc: JSONObject): Pair<Int, Boolean> {
+        val activeId = doc.str("activeId", "")
+        var removed = 0
+        var activeChanged = false
+        val arr = profilesOf(doc)
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val bundle = p.optJSONObject("bundle") ?: continue
+            val n = scrubBundleTombstones(bundle)
+            if (n > 0) {
+                // No updatedAt bump: scrubbing is hygiene, not a
+                // profile edit — bumping here (export copy!) made
+                // a stale bundle look freshly edited on every
+                // snapshot and outrank real edits elsewhere.
+                // Explicit purge helpers bump, scrub does not.
+                removed += n
+                if (p.str("id", "") == activeId) activeChanged = true
+            }
+        }
+        return removed to activeChanged
     }
 
     /** Refresh the active profile's bundle + meta from the live
@@ -215,6 +264,12 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
      * keys whose ON/OFF changed (caller makes plugins match). */
     private fun applyBundleLocked(profile: JSONObject): List<String> {
         val bundle = profile.optJSONObject("bundle") ?: JSONObject()
+        // Removed providers stay removed across a switch: scrub
+        // the bundle (provOn/provOnAt/order/saved) before any of
+        // it reaches the live stores. applyProfileProviderState
+        // also forces existing tombstoned rows OFF, so even a
+        // bundle that slips through cannot turn one back ON.
+        scrubBundleTombstones(bundle)
         val settings = bundle.optJSONObject("settings") ?: JSONObject()
         for (k in PROFILE_SETTING_KEYS) {
             if (!settings.has(k)) {
@@ -852,6 +907,130 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         }
     }
 
+    // ---- purge helpers (bundle half) ----
+    // Live rows/order/saved + admin config are EngineStore's
+    // half (purgeProviderKeys / purgeRepoProviderState); a full
+    // purge calls both. hiddenRepos is deliberately left alone:
+    // it is per-profile visibility, and dropping it would let a
+    // later re-add in one profile leak into the others.
+
+    /** Remove provider [keys] from EVERY profile bundle
+     * (provOn/provOnAt, providerOrder, savedProvider),
+     * including the active profile's stored bundle — capture
+     * from live stores would re-add them, so pair with
+     * EngineStore.purgeProviderKeys. Changed profiles get a
+     * fresh updatedAt so the purge wins the sync merge.
+     * Returns entries removed. */
+    fun purgeProviderKeysFromBundles(keys: Collection<String>): Int =
+        synchronized(LOCK) {
+            val doomed = keys.filter { it.contains("|") }.toSet()
+            if (doomed.isEmpty()) return@synchronized 0
+            val doc = loadDoc() ?: return@synchronized 0
+            var removed = 0
+            val arr = profilesOf(doc)
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                val bundle = p.optJSONObject("bundle") ?: continue
+                var n = 0
+                for (section in listOf("provOn", "provOnAt")) {
+                    val map = bundle.optJSONObject(section) ?: continue
+                    for (k in doomed) {
+                        if (map.has(k)) {
+                            map.remove(k)
+                            n++
+                        }
+                    }
+                }
+                val settings = bundle.optJSONObject("settings")
+                if (settings != null) {
+                    val order = settings.optJSONArray("providerOrder")
+                    if (order != null) {
+                        val kept = JSONArray()
+                        for (j in 0 until order.length()) {
+                            val k = order.str(j)
+                            if (k.isNotBlank() && k !in doomed) kept.put(k)
+                        }
+                        n += order.length() - kept.length()
+                        settings.put("providerOrder", kept)
+                    }
+                    if (settings.str("savedProvider", "") in doomed) {
+                        settings.put("savedProvider", "")
+                        n++
+                    }
+                }
+                if (n > 0) {
+                    removed += n
+                    p.put("updatedAt", System.currentTimeMillis())
+                }
+            }
+            if (removed > 0) saveDoc(doc)
+            removed
+        }
+
+    /** Remove every provider of [repoId] from EVERY profile
+     * bundle (same sections as purgeProviderKeysFromBundles).
+     * Global-delete helper only — per-profile repo delete is
+     * hiddenRepos. Pair with EngineStore.purgeRepoProviderState.
+     * Returns entries removed. */
+    fun purgeRepoFromBundles(repoId: String): Int = synchronized(LOCK) {
+        if (repoId.isBlank()) return@synchronized 0
+        val doc = loadDoc() ?: return@synchronized 0
+        val prefix = "$repoId|"
+        var removed = 0
+        val arr = profilesOf(doc)
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val bundle = p.optJSONObject("bundle") ?: continue
+            var n = 0
+            for (section in listOf("provOn", "provOnAt")) {
+                val map = bundle.optJSONObject(section) ?: continue
+                for (k in map.keys().asSequence().toList()) {
+                    if (k.startsWith(prefix)) {
+                        map.remove(k)
+                        n++
+                    }
+                }
+            }
+            val settings = bundle.optJSONObject("settings")
+            if (settings != null) {
+                val order = settings.optJSONArray("providerOrder")
+                if (order != null) {
+                    val kept = JSONArray()
+                    for (j in 0 until order.length()) {
+                        val k = order.str(j)
+                        if (k.isNotBlank() && !k.startsWith(prefix)) kept.put(k)
+                    }
+                    n += order.length() - kept.length()
+                    settings.put("providerOrder", kept)
+                }
+                if (settings.str("savedProvider", "").startsWith(prefix)) {
+                    settings.put("savedProvider", "")
+                    n++
+                }
+            }
+            if (n > 0) {
+                removed += n
+                p.put("updatedAt", System.currentTimeMillis())
+            }
+        }
+        if (removed > 0) saveDoc(doc)
+        removed
+    }
+
+    /** Scrub every bundle against the current provider
+     * tombstones and persist. Call after merging imported
+     * tombstones so stored bundles cannot resurrect a removed
+     * provider on the next switch/export. Decisions newer
+     * than a tombstone are kept. Returns entries removed.
+     * (Export already scrubs its copy; this cleans the
+     * stored document itself.) */
+    fun scrubTombstonedFromBundles(): Int = synchronized(LOCK) {
+        val doc = loadDoc() ?: return@synchronized 0
+        val (removed, _) = scrubDocTombstones(doc)
+        if (removed > 0) saveDoc(doc)
+        removed
+    }
+
     // ---- sync export / import ----
 
     /**
@@ -867,6 +1046,11 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             EngineLogger.log("profiles", "export capture save failed")
         }
         val copy = JSONObject(doc.toString())
+        // Export scrub: no bundle in the snapshot may carry a
+        // tombstoned provider ON / in its order / as saved —
+        // a stale non-active bundle riding the snapshot is what
+        // resurrected removed providers on other devices.
+        scrubDocTombstones(copy)
         if (!includeSecrets) {
             val arr = profilesOf(copy)
             for (i in 0 until arr.length()) {
@@ -921,6 +1105,12 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 if (!k.contains("|")) continue
                 val incomingAt = incAt?.optLong(k, 0L) ?: 0L
                 val localDecisionAt = localAt.optLong(k, 0L)
+                // Tombstone gate: a removed provider's stale ON
+                // (decision at/before the removal) never merges
+                // in, whatever the bundle timestamps say. A
+                // decision newer than the tombstone is a re-add
+                // + toggle and merges normally.
+                if (store.isProviderTombstoned(k, incomingAt)) continue
                 if (!localOn.has(k) || incomingAt > localDecisionAt) {
                     if (!localOn.has(k) ||
                         localOn.optBoolean(k, false) != incOn.optBoolean(k, false) ||
@@ -931,6 +1121,12 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 }
             }
         }
+        // Remove tombstoned entries already sitting in the
+        // local bundle (gate alone left them to be applied /
+        // re-exported). Local decisions newer than the
+        // tombstone survive via the scrub's decision check;
+        // order/saved are scrubbed with the merged times.
+        if (scrubBundleTombstones(localBundle) > 0) changed = true
         val incSettings = incBundle.optJSONObject("settings")
         val localSettings = localBundle.optJSONObject("settings") ?: JSONObject()
             .also { localBundle.put("settings", it) }
@@ -997,6 +1193,10 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 ?: return emptyList()
             adopted.put("activeId", target.str("id", ""))
             adopted.put("userManaged", true)
+            // Wholesale adopt must not import a removed provider
+            // ON in any bundle (tombstones merged before this
+            // in the import path; applyBundleLocked re-checks).
+            scrubDocTombstones(adopted)
             if (!saveDoc(adopted)) {
                 EngineLogger.log("profiles", "adopted profiles save failed")
                 return emptyList()
@@ -1053,7 +1253,15 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 mergeBundleRows(local, inc)
             }
             when {
-                local == null -> localById[id] = JSONObject(inc.toString())
+                local == null -> {
+                    // New profile adopted wholesale: scrub its
+                    // bundle like every other merge path.
+                    val adopted = JSONObject(inc.toString())
+                    adopted.optJSONObject("bundle")?.let {
+                        scrubBundleTombstones(it)
+                    }
+                    localById[id] = adopted
+                }
                 inc.optLong("updatedAt", 0L) > local.optLong("updatedAt", 0L) -> {
                     if (id == activeId) {
                         // (profile isolation fix) The top-level
@@ -1127,11 +1335,22 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         if (find(doc, doc.str("defaultId", "")) == null) {
             doc.put("defaultId", activeId)
         }
+        // Final scrub of every kept bundle (local-only profiles
+        // never went through mergeBundleDecisions): stored
+        // bundles must not keep a removed provider for the next
+        // switch/export. If the active bundle was scrubbed, it
+        // is applied below so the live rows go OFF too instead
+        // of captureActiveLocked re-capturing the stale ON.
+        val (_, activeScrubbed) = scrubDocTombstones(doc)
         // Apply a newer active-profile bundle to the live stores;
         // otherwise re-capture active so its bundle matches live.
         var changed = emptyList<String>()
         val toApply = activeBundleToApply
-            ?: if (activeDecisionsChanged) find(doc, activeId) else null
+            ?: if (activeDecisionsChanged || activeScrubbed) {
+                find(doc, activeId)
+            } else {
+                null
+            }
         if (toApply != null && find(doc, activeId) === toApply) {
             changed = applyBundleLocked(toApply)
         }
