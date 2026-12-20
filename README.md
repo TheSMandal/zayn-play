@@ -107,8 +107,8 @@ official website, and check the hash matches the release notes.
 
 - Sync now finishes on its own: if another device
   updated your account at the same moment, the app
-  merges the latest state and keeps retrying with
-  growing pauses until the sync succeeds — no more
+  merges the latest state and retries instantly
+  until the sync succeeds — no more
   "tap Sync again" error.
 - Account sync is safer when two devices sync at
   once: one device can no longer silently overwrite
