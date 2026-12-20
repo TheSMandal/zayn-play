@@ -486,6 +486,40 @@ class ZaynEngine(
                                     if (!k.startsWith("$rid|")) kept.put(k)
                                 }
                                 settings.put("providerOrder", kept)
+                                // Stamp the scrubbed order (same
+                                // merge-loss as hiddenReposAt).
+                                settings.put(
+                                    "providerOrderAt",
+                                    System.currentTimeMillis(),
+                                )
+                            }
+                            // Selected fallback inside this
+                            // bundle: first remaining ON provider
+                            // (bundle order first), never the
+                            // deleted repo's remembered key.
+                            if (settings.str("savedProvider", "")
+                                    .startsWith("$rid|")
+                            ) {
+                                val keptOrder = settings
+                                    .optJSONArray("providerOrder")
+                                val orderList = if (keptOrder == null) {
+                                    emptyList()
+                                } else {
+                                    (0 until keptOrder.length())
+                                        .map { keptOrder.optString(it) }
+                                }
+                                val fallback = provOn?.keys()?.asSequence()
+                                    ?.filter { k ->
+                                        provOn.optBoolean(k, false) &&
+                                            !k.startsWith("$rid|")
+                                    }
+                                    ?.minByOrNull { k ->
+                                        orderList.indexOf(k).let {
+                                            if (it == -1) Int.MAX_VALUE
+                                            else it
+                                        }
+                                    } ?: ""
+                                settings.put("savedProvider", fallback)
                             }
                         }
                     }
@@ -3324,6 +3358,27 @@ class ZaynEngine(
      * placeholder the add-time debounce exported. */
     var onRepoMetadataFilled: (() -> Unit)? = null
 
+    /** Fired when provider state was healed locally outside an
+     * import (manifest reconcile purged a removed provider, a
+     * repo delete scrubbed order/saved/bundles/admin, a removed
+     * inner provider was purged): MainActivity schedules the
+     * debounced account snapshot push so the healed state
+     * reaches the account and a stale snapshot cannot resurrect
+     * the removed provider on the next pull/restore. Import
+     * healing deliberately does NOT fire this — backupImport
+     * returns healedProviders and the sync caller owns the
+     * push decision there (firing mid-pull could cancel the
+     * in-flight push that called the pull). */
+    var onProviderStateHealed: (() -> Unit)? = null
+
+    private fun notifyProviderStateHealed() {
+        try {
+            onProviderStateHealed?.invoke()
+        } catch (e: Exception) {
+            EngineLogger.log("repo", "onProviderStateHealed threw ${e.javaClass.simpleName}")
+        }
+    }
+
     /** (v2.9.0) Heal one placeholder repo record from its live
      * manifest. Never downgrades (RepositoryManager guards),
      * never resurrects a deleted repo. Returns true when the
@@ -3504,11 +3559,23 @@ class ZaynEngine(
             val changed = store.turnOffRepoProviders(canonicalId)
             val order = store.getSettingStringList("providerOrder", emptyList())
             val keptOrder = order.filter { !it.startsWith("$canonicalId|") }
-            if (keptOrder != order) store.setSetting("providerOrder", JSONArray(keptOrder))
-            if (store.getSettingString("savedProvider", "").startsWith("$canonicalId|")) {
-                store.setSetting("savedProvider", "")
+            if (keptOrder != order) {
+                store.setSetting("providerOrder", JSONArray(keptOrder))
+                // Stamp the scrubbed order: unstamped, it lost the
+                // sync merge to an older stamped list and this
+                // repo's slots (and saved provider) resurrected.
+                store.setSetting("providerOrderAt", System.currentTimeMillis())
+            }
+            val savedBefore = store.getSettingString("savedProvider", "")
+            if (savedBefore.startsWith("$canonicalId|")) {
+                // Selected fallback: first remaining ON provider,
+                // never a blank/stale remembered key. Other
+                // profiles' bundles keep this repo untouched —
+                // per-profile delete is hide-only for them.
+                store.setSetting("savedProvider", firstRemainingOnKey())
             }
             if (changed.isNotEmpty()) restoreProviderPlugins(changed)
+            notifyProviderStateHealed()
             EngineLogger.log("bridge", "repoRemove hidden in active profile ${repo.name}")
             return ok(JSONObject().put("repoId", canonicalId).put("perProfile", true))
         }
@@ -3534,6 +3601,14 @@ class ZaynEngine(
         } finally {
             if (removed) {
                 writeRepoTombstone(repo.url)
+                // Full provider-state purge: live rows, order
+                // (+stamp), saved (+first-remaining-ON fallback),
+                // every profile bundle, admin config (all
+                // accounts), API names, pin. The old clearRepoState
+                // left order/saved/bundle entries behind, so a
+                // stale snapshot or profile switch resurrected
+                // the deleted repo's providers as Home tabs.
+                purgeRepoEverywhere(canonicalId, notify = false)
                 store.clearRepoState(canonicalId)
                 // (v2.9.7) A real delete also forgets the repo
                 // from the admin desired-state config (canonical
@@ -3553,6 +3628,9 @@ class ZaynEngine(
                 // installed repos anyway — this is hygiene, not load-
                 // bearing).
                 try { EngineApp.removeKey("providersSnapshot", canonicalId) } catch (e: Exception) { }
+                // Healed state (order/saved/bundles/admin) must
+                // reach the account snapshot with the deletion.
+                notifyProviderStateHealed()
             }
         }
         EngineLogger.log("bridge", "repoRemove removed ${repo.name}")
@@ -3927,7 +4005,20 @@ class ZaynEngine(
                         .put("repo", repoJson(freshRepo))
                         .put("providers", providers)
                         .put("removedCount", removedCount)
+                        .put("healedProviders", removedCount)
                         .put("addedCount", addedCount)
+                        .put(
+                            "tombstonedKeys",
+                            JSONArray(
+                                store.providerTombstones().keys()
+                                    .asSequence()
+                                    .filter {
+                                        it.contains("|") &&
+                                            !it.substringAfter("|")
+                                                .startsWith("@")
+                                    }.toList(),
+                            ),
+                        )
                 )
             }
             is RepoPluginsResult.Err -> when (result.kind) {
@@ -3938,77 +4029,709 @@ class ZaynEngine(
         }
     }
 
+    // ---- provider-state purge helpers (manifest reconcile /
+    // repo delete / import tombstone scrub share these) ----
+    // Live rows/order/saved/admin/apiNames are EngineStore's
+    // half (purgeProviderKeys / purgeRepoProviderState), profile
+    // bundles are ZaynProfiles' half; these wrappers call both
+    // and add what neither does: providerOrderAt stamp (an
+    // unstamped scrubbed order loses the sync merge to an older
+    // stamped list and the removed provider's slot resurrects),
+    // savedProvider fallback to the first remaining ON provider
+    // (clearing to "" left Home on an arbitrary tab and the
+    // remembered key pointing at a gone provider), bundle
+    // saved/order stamps, providerPin scrub, and the healed
+    // callback. Return = entries changed (0 = nothing healed).
+
+    /** First remaining visible ON provider key, stored
+     * providerOrder first — the selected-provider fallback. */
+    private fun firstRemainingOnKey(exclude: Set<String> = emptySet()): String {
+        val hidden = store.hiddenRepoIds()
+        val installed = RepositoryManager.getRepositories()
+            .map { repoId(it.url) }.toSet()
+        val order = store.getSettingStringList("providerOrder", emptyList())
+        return store.providerRowsByKey().values
+            .filter { row ->
+                val rid = row.key.substringBefore("|", "")
+                row.on && !row.autoOff && row.key.contains("|") &&
+                    row.key !in exclude && rid in installed &&
+                    rid !in hidden &&
+                    !store.isProviderTombstoned(row.key, row.updatedAt) &&
+                    store.adminProviderVisible(
+                        rid, row.key.substringAfter("|", ""),
+                    )
+            }
+            .map { it.key }
+            .minByOrNull { key ->
+                order.indexOf(key).let { if (it == -1) Int.MAX_VALUE else it }
+            } ?: ""
+    }
+
+    private fun stampProviderOrderIfChanged(before: List<String>): Boolean {
+        if (store.getSettingStringList("providerOrder", emptyList()) == before) {
+            return false
+        }
+        store.setSetting("providerOrderAt", System.currentTimeMillis())
+        return true
+    }
+
+    /** After a purge that took the saved provider, point
+     * savedProvider at the first remaining ON provider instead
+     * of leaving it blank/stale. [beforeSaved] is the value
+     * captured before the purge helpers cleared it. */
+    private fun fixSavedProviderAfterPurge(
+        beforeSaved: String,
+        doomedKeys: Set<String>,
+        doomedRepoIds: Set<String> = emptySet(),
+    ): Boolean {
+        if (beforeSaved.isBlank()) return false
+        val hit = beforeSaved in doomedKeys ||
+            doomedRepoIds.any { beforeSaved.startsWith("$it|") }
+        if (!hit) return false
+        val fallback = firstRemainingOnKey(doomedKeys)
+        if (store.getSettingString("savedProvider", "") != fallback) {
+            store.setSetting("savedProvider", fallback)
+        }
+        return true
+    }
+
+    /** Non-active profile ids whose stored bundle mentions a
+     * doomed key/repo (read-only doc inspection, no save), so
+     * the bundle fix-up below touches only those profiles. */
+    private fun bundleProfilesContaining(
+        doomedKeys: Set<String>,
+        doomedRepoIds: Set<String> = emptySet(),
+    ): List<String> = try {
+        val doc = profiles.doc()
+        val activeId = doc.str("activeId", "")
+        val arr = doc.optJSONArray("profiles")
+        val out = mutableListOf<String>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val profile = arr.optJSONObject(i) ?: continue
+                val id = profile.str("id", "")
+                if (id.isBlank() || id == activeId) continue
+                val bundle = profile.optJSONObject("bundle") ?: continue
+                var hit = false
+                for (section in listOf("provOn", "provOnAt")) {
+                    val map = bundle.optJSONObject(section) ?: continue
+                    val keys = map.keys()
+                    while (keys.hasNext() && !hit) {
+                        val k = keys.next()
+                        if (k in doomedKeys ||
+                            doomedRepoIds.any { k.startsWith("$it|") }
+                        ) hit = true
+                    }
+                }
+                val settings = bundle.optJSONObject("settings")
+                if (!hit && settings != null) {
+                    val saved = settings.str("savedProvider", "")
+                    if (saved in doomedKeys ||
+                        doomedRepoIds.any { saved.startsWith("$it|") }
+                    ) hit = true
+                    val order = settings.optJSONArray("providerOrder")
+                    if (!hit && order != null) {
+                        for (j in 0 until order.length()) {
+                            val k = order.str(j)
+                            if (k in doomedKeys ||
+                                doomedRepoIds.any { k.startsWith("$it|") }
+                            ) {
+                                hit = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (hit) out += id
+            }
+        }
+        out
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    /** Bundle half of stamp+fallback: the bundle purge clears a
+     * doomed savedProvider to "" and leaves providerOrderAt
+     * unstamped. For profiles that actually held a doomed key,
+     * stamp the order and fall back to that bundle's first
+     * remaining ON provider (its own order first). The active
+     * profile's bundle is recaptured from the healed live
+     * stores, so it needs no edit here. */
+    private fun fixBundlesAfterPurge(
+        profileIds: List<String>,
+        doomedKeys: Set<String>,
+        doomedRepoIds: Set<String> = emptySet(),
+    ) {
+        for (id in profileIds) {
+            try {
+                profiles.adminEditProfile(id) { bundle ->
+                    val settings = bundle.optJSONObject("settings")
+                        ?: return@adminEditProfile
+                    settings.put(
+                        "providerOrderAt", System.currentTimeMillis(),
+                    )
+                    if (settings.str("savedProvider", "").isBlank()) {
+                        val provOn = bundle.optJSONObject("provOn")
+                        val orderArr = settings.optJSONArray("providerOrder")
+                        val order = if (orderArr == null) emptyList() else
+                            (0 until orderArr.length()).map { orderArr.str(it) }
+                        val onKeys = provOn?.keys()?.asSequence()
+                            ?.filter { k ->
+                                provOn.optBoolean(k, false) &&
+                                    k !in doomedKeys &&
+                                    doomedRepoIds.none { k.startsWith("$it|") }
+                            }?.toList() ?: emptyList()
+                        onKeys.minByOrNull { k ->
+                            order.indexOf(k)
+                                .let { if (it == -1) Int.MAX_VALUE else it }
+                        }?.let { settings.put("savedProvider", it) }
+                    }
+                }
+            } catch (e: Exception) {
+                EngineLogger.log(
+                    "repo",
+                    "bundle purge fix-up threw ${e.javaClass.simpleName}",
+                )
+            }
+        }
+    }
+
+    /** providerPin keys for doomed providers (the store purge
+     * helpers do not scrub the pin map). Returns entries cut. */
+    private fun scrubProviderPin(
+        doomedKeys: Set<String>,
+        doomedRepoIds: Set<String> = emptySet(),
+    ): Int = try {
+        val pin = store.settingsSnapshot(includeHeavy = false)
+            .optJSONObject("providerPin") ?: return 0
+        var removed = 0
+        for (k in pin.keys().asSequence().toList()) {
+            if (k in doomedKeys ||
+                doomedRepoIds.any { k.startsWith("$it|") }
+            ) {
+                pin.remove(k)
+                removed++
+            }
+        }
+        if (removed > 0) store.setSetting("providerPin", pin)
+        removed
+    } catch (e: Exception) {
+        0
+    }
+
+    /** Full purge of provider [keys] ("<repoId>|<name>" and
+     * "<repoId>|@<internalName>" forms): live rows, order
+     * (+stamp), saved (+fallback), bundles, admin config,
+     * remembered API names, pin. [tombstone] records removal
+     * tombstones (manifest removal / import scrub); a plain
+     * repo delete must not tombstone providers. [notify] fires
+     * onProviderStateHealed when anything changed — import
+     * passes false and reports healedProviders instead. */
+    private fun purgeProviderKeysEverywhere(
+        keys: Set<String>,
+        tombstone: Boolean,
+        notify: Boolean,
+        purgeBundles: Boolean = true,
+    ): Int {
+        val doomed = keys.filter { it.contains("|") }.toSet()
+        if (doomed.isEmpty()) return 0
+        val beforeOrder = store.getSettingStringList("providerOrder", emptyList())
+        val beforeSaved = store.getSettingString("savedProvider", "")
+        val adminHad = store.getSettingStringList("providerConfigKeys", emptyList())
+            .any { it in doomed }
+        val apiNamesHad = store.providerApiNamesMap().let { map ->
+            // apiNames keys are "<repoId>|<internalName>"; doomed
+            // internal keys carry the "@" form.
+            doomed.any { map.has(it) || map.has(it.replace("|@", "|")) }
+        }
+        val bundleProfiles = if (purgeBundles) {
+            bundleProfilesContaining(doomed)
+        } else {
+            emptyList()
+        }
+        val hadRow = store.purgeProviderKeys(doomed, tombstone)
+        val bundleRemoved = if (purgeBundles) {
+            profiles.purgeProviderKeysFromBundles(doomed)
+        } else {
+            0
+        }
+        val orderChanged = stampProviderOrderIfChanged(beforeOrder)
+        val savedFixed = fixSavedProviderAfterPurge(beforeSaved, doomed)
+        fixBundlesAfterPurge(bundleProfiles, doomed)
+        val pinRemoved = scrubProviderPin(doomed)
+        val changed = hadRow.size + bundleRemoved + pinRemoved +
+            (if (orderChanged) 1 else 0) + (if (savedFixed) 1 else 0) +
+            (if (adminHad) 1 else 0) + (if (apiNamesHad) 1 else 0)
+        if (changed > 0 && notify) notifyProviderStateHealed()
+        return changed
+    }
+
+    /** Full purge of one repo's provider state (global delete
+     * only, never the per-profile hide): rows, order (+stamp),
+     * saved (+fallback), bundles, admin config, API names, pin.
+     * Providers are NOT tombstoned — re-adding the repo must
+     * bring its providers back. */
+    private fun purgeRepoEverywhere(rid: String, notify: Boolean): Int {
+        if (rid.isBlank()) return 0
+        val beforeOrder = store.getSettingStringList("providerOrder", emptyList())
+        val beforeSaved = store.getSettingString("savedProvider", "")
+        val bundleProfiles = bundleProfilesContaining(emptySet(), setOf(rid))
+        val removedRows = store.purgeRepoProviderState(rid)
+        val bundleRemoved = profiles.purgeRepoFromBundles(rid)
+        val orderChanged = stampProviderOrderIfChanged(beforeOrder)
+        val savedFixed = fixSavedProviderAfterPurge(
+            beforeSaved, emptySet(), setOf(rid),
+        )
+        fixBundlesAfterPurge(bundleProfiles, emptySet(), setOf(rid))
+        val pinRemoved = scrubProviderPin(emptySet(), setOf(rid))
+        val changed = removedRows.size + bundleRemoved + pinRemoved +
+            (if (orderChanged) 1 else 0) + (if (savedFixed) 1 else 0)
+        if (changed > 0 && notify) notifyProviderStateHealed()
+        return changed
+    }
+
+    /** Cancel in-flight loads for purged providers and drop
+     * their load states, so a download finishing after the
+     * purge cannot rewrite the row / reload the .cs3. The
+     * generation bump refuses Room writes from a job that
+     * survives cancellation (same guard as repo delete). */
+    private fun cancelPurgedProviderLoads(
+        rid: String,
+        names: Set<String>,
+        internals: Set<String>,
+    ) {
+        val keys = names.map { "$rid|$it" } + internals.map { "$rid|@$it" }
+        for (key in keys) {
+            providerLoadGen.getOrPut(key) { AtomicLong(0) }.incrementAndGet()
+            cancelProviderLoad(key)
+            providerLoadStates.remove(key)
+        }
+        // Alias keys (name <-> @internal) hold the same job.
+        for ((legacy, canonical) in providerKeyAliases.entries.toList()) {
+            if (canonical in keys || legacy in keys) {
+                providerLoadGen.getOrPut(legacy) { AtomicLong(0) }
+                    .incrementAndGet()
+                cancelProviderLoad(legacy)
+                providerLoadStates.remove(legacy)
+            }
+        }
+    }
+
+    /** Import tombstone scrub: after merging imported
+     * removed-provider tombstones (and the snapshot's rows /
+     * order / saved / bundles / admin config), purge every
+     * tombstoned provider identity still held locally, so the
+     * healed state pushed back to the account no longer carries
+     * it. Decision-aware: a row/bundle decision NEWER than the
+     * tombstone is a re-add + toggle and is kept. Bundles scrub
+     * through the decision-aware profile scrub; live state
+     * through purgeProviderKeysEverywhere with tombstone=false
+     * (the tombstones are already recorded — restamping them
+     * to now would outrank a legitimate re-add decision made
+     * after the original removal). Returns healed provider
+     * count for backupImport's healedProviders field; the
+     * caller owns the push decision, so no healed callback. */
+    private suspend fun scrubTombstonedProviderState(): Int {
+        val tombstones = store.providerTombstones()
+        if (tombstones.length() == 0) return 0
+        val rowsByKey = store.providerRowsByKey()
+        fun decisionAt(key: String): Long = rowsByKey[key]?.updatedAt ?: 0L
+        val apiNamesMap = store.providerApiNamesMap()
+        fun rememberedNames(rid: String, internal: String): List<String> {
+            val arr = apiNamesMap.optJSONArray("$rid|$internal")
+                ?: return emptyList()
+            return (0 until arr.length()).map { arr.str(it) }
+                .filter { it.isNotBlank() }
+        }
+        val doomed = mutableSetOf<String>()
+        val doomedInternalsByRepo = mutableMapOf<String, MutableSet<String>>()
+        val tombKeys = tombstones.keys()
+        while (tombKeys.hasNext()) {
+            val key = tombKeys.next()
+            if (!key.contains("|")) continue
+            val rid = key.substringBefore("|")
+            val name = key.substringAfter("|")
+            val tombAt = tombstones.optLong(key, 0L)
+            if (tombAt <= 0L) continue
+            if (name.startsWith("@")) {
+                val internal = name.removePrefix("@")
+                // Only purge the internal identity when some
+                // local trace of it exists; a bare tombstone
+                // with nothing held heals nothing.
+                val names = rememberedNames(rid, internal)
+                val repo = findRepo(rid)
+                val hasCs3 = repo != null &&
+                    storedPluginData(repo, internal) != null
+                if (names.isNotEmpty() || hasCs3 ||
+                    apiNamesMap.has("$rid|$internal")
+                ) {
+                    doomed += key
+                    doomedInternalsByRepo.getOrPut(rid) { mutableSetOf() } +=
+                        internal
+                }
+                for (n in names) {
+                    if (decisionAt("$rid|$n") <= tombAt) doomed += "$rid|$n"
+                }
+            } else if (decisionAt(key) <= tombAt) {
+                doomed += key
+            }
+        }
+        // Snapshot identity: rows naming an API of a tombstoned
+        // internal that apiNames no longer remembers.
+        for (repo in RepositoryManager.getRepositories()) {
+            val rid = repoId(repo.url)
+            for (row in snapshotRowsFor(repo)) {
+                val internal = row.str("internalName", "")
+                if (internal.isBlank()) continue
+                val tombAt = tombstones.optLong("$rid|@$internal", 0L)
+                if (tombAt <= 0L) continue
+                for (n in listOf(
+                    row.str("name", ""), row.str("pluginName", ""),
+                )) {
+                    if (n.isNotBlank() && decisionAt("$rid|$n") <= tombAt) {
+                        doomed += "$rid|$n"
+                    }
+                }
+            }
+        }
+        if (doomed.isEmpty()) {
+            // Bundles may still hold tombstoned keys the live
+            // stores no longer do.
+            val bundleRemoved = profiles.scrubTombstonedFromBundles()
+            return if (bundleRemoved > 0) 1 else 0
+        }
+        val bundleProfiles = bundleProfilesContaining(doomed)
+        var changed = purgeProviderKeysEverywhere(
+            doomed, tombstone = false, notify = false,
+            purgeBundles = false,
+        )
+        changed += profiles.scrubTombstonedFromBundles()
+        fixBundlesAfterPurge(bundleProfiles, doomed)
+        for ((rid, internals) in doomedInternalsByRepo) {
+            val repo = findRepo(rid) ?: continue
+            val names = doomed.filter { it.startsWith("$rid|") }
+                .map { it.substringAfter("|") }
+                .filter { !it.startsWith("@") }.toSet()
+            cancelPurgedProviderLoads(rid, names, internals)
+            changed += deleteStoredPluginFiles(repo, internals)
+        }
+        if (changed == 0) return 0
+        val identities = doomed.count { !it.substringAfter("|").startsWith("@") } +
+            doomedInternalsByRepo.values.sumOf { it.size }
+        EngineLogger.log(
+            "backup",
+            "tombstone scrub healed providers=$identities changed=$changed",
+        )
+        return if (identities > 0) identities else 1
+    }
+
+    /** Delete stored .cs3 files (+ registry entries, unload)
+     * for [internals] of [repo]. A file already gone still
+     * needs its registry entry dropped — deletePlugin only
+     * unregisters when the file deletes, so recreate an empty
+     * file for it to delete. Returns files removed. */
+    private suspend fun deleteStoredPluginFiles(
+        repo: RepositoryData,
+        internals: Set<String>,
+    ): Int {
+        var removed = 0
+        for (internal in internals) {
+            val data = storedPluginData(repo, internal)
+            val file = data?.let { File(it.filePath) }
+                ?: PluginManager.getPluginPath(activity, internal, repo.url)
+            try {
+                if (!file.exists()) {
+                    file.parentFile?.mkdirs()
+                    file.createNewFile()
+                }
+                if (PluginManager.deletePlugin(file)) removed++
+                else {
+                    PluginManager.unloadPlugin(file.absolutePath)
+                    if (file.exists() && file.delete()) removed++
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                EngineLogger.log(
+                    "repo",
+                    "delete removed plugin $internal threw ${e.javaClass.simpleName}",
+                )
+            }
+        }
+        return removed
+    }
+
     /** (v2.6.4) Purge providers a successful manifest no longer
         lists. Identity comes from the OLD snapshot rows (name ->
         internalName) vs the new manifest's internalNames, so a
         multi-API plugin's per-API ON rows are purged with it and a
         renamed provider still in the manifest is never touched.
         Tombstones stop older cloud/profile snapshots resurrecting
-        the rows; the .cs3 is unloaded + deleted. */
+        the rows; the .cs3 is unloaded + deleted.
+        (v2.9.7 clean-snapshot heal) The snapshot is no longer
+        the only identity source: when it was already overwritten
+        clean (or a cloud restore re-imported the rows after the
+        snapshot healed), absent providers survived as live ON
+        rows / order / saved / bundle / admin / apiNames / .cs3
+        entries and Home kept tabbing them into provider_not_found.
+        A successful NON-EMPTY manifest now also purges every
+        absent identity those stores still hold for this repo.
+        An empty manifest still purges nothing (upstream accident
+        guard), and a failed fetch never reaches here. */
     private suspend fun reconcileRemovedProviders(
         repo: RepositoryData,
         wrappers: List<PluginWrapper>,
         providers: JSONArray,
     ): Int {
+        // Empty-manifest guard: an upstream accident returning []
+        // must not wipe every installed provider.
+        if (wrappers.isEmpty()) return 0
         val rid = repoId(repo.url)
-        val manifestInternals = wrappers.map { it.plugin.internalName }.toSet()
+        val manifestInternals = wrappers.map { it.plugin.internalName }
+            .filter { it.isNotBlank() }.toSet()
         val manifestNames = mutableSetOf<String>()
         for (w in wrappers) manifestNames += w.plugin.name
         for (i in 0 until providers.length()) {
             providers.optJSONObject(i)?.str("name", "")?.takeIf { it.isNotBlank() }
                 ?.let { manifestNames += it }
+            providers.optJSONObject(i)?.str("pluginName", "")
+                ?.takeIf { it.isNotBlank() }?.let { manifestNames += it }
+        }
+        // Remembered/loaded API names of manifest plugins are
+        // present even when this fetch's rows collapsed to the
+        // plugin name (unloaded, unremembered at row-build time):
+        // a live ON row under such a name must never purge.
+        val apiNamesMap = store.providerApiNamesMap()
+        fun rememberedNames(internal: String): List<String> {
+            val arr = apiNamesMap.optJSONArray("$rid|$internal")
+                ?: return emptyList()
+            return (0 until arr.length()).map { arr.str(it) }
+                .filter { it.isNotBlank() }
+        }
+        for (internal in manifestInternals) {
+            manifestNames += rememberedNames(internal)
+            val data = storedPluginData(repo, internal)
+            if (data != null) {
+                manifestNames += APIHolder.allProviders
+                    .filter { it.sourcePlugin == data.filePath }
+                    .map { it.name }
+            }
+        }
+        val oldRows = snapshotRowsFor(repo)
+        for (row in oldRows) {
+            if (row.str("internalName", "") in manifestInternals) {
+                row.str("name", "").takeIf { it.isNotBlank() }
+                    ?.let { manifestNames += it }
+                row.str("pluginName", "").takeIf { it.isNotBlank() }
+                    ?.let { manifestNames += it }
+            }
         }
         // Provider is back in the manifest: its tombstone goes.
         store.clearProviderTombstones(
             manifestNames.map { "$rid|$it" } + manifestInternals.map { "$rid|@$it" },
         )
-        val oldRows = snapshotRowsFor(repo)
-        if (oldRows.isEmpty()) return 0
-        // Empty-manifest guard: an upstream accident returning []
-        // must not wipe every installed provider.
-        if (wrappers.isEmpty()) return 0
-        val removedInternals = oldRows
-            .map { it.str("internalName", "") }
-            .filter { it.isNotBlank() && it !in manifestInternals }
-            .toSet()
-        if (removedInternals.isEmpty()) return 0
+        val purgeInternals = mutableSetOf<String>()
         val purgeNames = mutableSetOf<String>()
+        // (1) Snapshot identity: internals the manifest dropped.
         for (row in oldRows) {
-            if (row.str("internalName", "") !in removedInternals) continue
-            row.str("name", "").takeIf { it.isNotBlank() }?.let { purgeNames += it }
-            row.str("pluginName", "").takeIf { it.isNotBlank() }?.let { purgeNames += it }
+            val internal = row.str("internalName", "")
+            if (internal.isBlank() || internal in manifestInternals) continue
+            purgeInternals += internal
+            row.str("name", "").takeIf { it.isNotBlank() }
+                ?.let { purgeNames += it }
+            row.str("pluginName", "").takeIf { it.isNotBlank() }
+                ?.let { purgeNames += it }
         }
-        for (internal in removedInternals) {
-            purgeNames += store.providerApiNames(rid, internal)
-        }
-        purgeNames.removeAll(manifestNames)
-        for (name in purgeNames) store.deleteProviderRow(rid, name)
-        store.tombstoneProviderKeys(
-            purgeNames.map { "$rid|$it" } + removedInternals.map { "$rid|@$it" },
-        )
-        for (internal in removedInternals) {
-            store.forgetProviderApiNames(rid, internal)
-            val data = storedPluginData(repo, internal)
-            if (data != null) {
-                try {
-                    PluginManager.deletePlugin(File(data.filePath))
-                } catch (e: Exception) {
-                    EngineLogger.log("repo", "delete removed plugin $internal threw ${e.javaClass.simpleName}")
-                }
+        // (2) Remembered API names: internals absent from the
+        // manifest (clean snapshot, stale restore) purge with
+        // every name they ever expanded to.
+        val apiInternalByName = mutableMapOf<String, String>()
+        val apiKeys = apiNamesMap.keys()
+        while (apiKeys.hasNext()) {
+            val k = apiKeys.next()
+            if (!k.startsWith("$rid|")) continue
+            val internal = k.substringAfter("|")
+            val names = rememberedNames(internal)
+            for (n in names) apiInternalByName.putIfAbsent(n, internal)
+            if (internal !in manifestInternals) {
+                purgeInternals += internal
+                purgeNames += names
             }
         }
-        val order = store.getSettingStringList("providerOrder", emptyList())
-        val keptOrder = order.filter { entry ->
-            purgeNames.none { entry == "$rid|$it" }
+        for (internal in purgeInternals) {
+            purgeNames += rememberedNames(internal)
         }
-        if (keptOrder != order) store.setSetting("providerOrder", JSONArray(keptOrder))
-        val saved = store.getSettingString("savedProvider", "")
-        if (purgeNames.any { saved == "$rid|$it" }) store.setSetting("savedProvider", "")
+        // (3) Stored .cs3 registry: downloaded plugins whose
+        // internalName the manifest no longer lists, plus the
+        // API names they registered while loaded.
+        val folder = PluginManager.getPluginSanitizedFileName(repo.url)
+        val storedAbsent = PluginManager.getPluginsOnline().filter {
+            it.filePath.contains("/$folder/") &&
+                it.internalName.isNotBlank() &&
+                it.internalName !in manifestInternals
+        }
+        for (data in storedAbsent) {
+            purgeInternals += data.internalName
+            purgeNames += APIHolder.allProviders
+                .filter { it.sourcePlugin == data.filePath }
+                .map { it.name }
+            purgeNames += rememberedNames(data.internalName)
+        }
+        // (4) Live rows / order / saved / admin keys for this
+        // repo naming a provider the manifest does not list
+        // (and no manifest plugin expands to).
+        fun noteAbsentName(name: String) {
+            if (name.isBlank() || name in manifestNames) return
+            purgeNames += name
+            apiInternalByName[name]?.takeIf { it !in manifestInternals }
+                ?.let { purgeInternals += it }
+        }
+        for (key in store.providerRowsByKey().keys) {
+            if (key.startsWith("$rid|")) noteAbsentName(key.substringAfter("|"))
+        }
+        for (key in store.getSettingStringList("providerOrder", emptyList())) {
+            if (key.startsWith("$rid|")) noteAbsentName(key.substringAfter("|"))
+        }
+        store.getSettingString("savedProvider", "").takeIf {
+            it.startsWith("$rid|")
+        }?.let { noteAbsentName(it.substringAfter("|")) }
+        for (key in store.getSettingStringList("providerConfigKeys", emptyList())) {
+            if (key.startsWith("$rid|")) noteAbsentName(key.substringAfter("|"))
+        }
+        // (6) Profile bundles: a non-active profile may still
+        // hold the absent provider (ON/order/saved) when every
+        // live store is already clean — switching to it would
+        // resurrect the tab. Read-only doc inspection.
+        try {
+            val doc = profiles.doc()
+            val arr = doc.optJSONArray("profiles")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val bundle = arr.optJSONObject(i)
+                        ?.optJSONObject("bundle") ?: continue
+                    for (section in listOf("provOn", "provOnAt")) {
+                        val map = bundle.optJSONObject(section) ?: continue
+                        val keys = map.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            if (k.startsWith("$rid|")) {
+                                noteAbsentName(k.substringAfter("|"))
+                            }
+                        }
+                    }
+                    val settings = bundle.optJSONObject("settings")
+                    if (settings != null) {
+                        val order = settings.optJSONArray("providerOrder")
+                        if (order != null) {
+                            for (j in 0 until order.length()) {
+                                val k = order.str(j)
+                                if (k.startsWith("$rid|")) {
+                                    noteAbsentName(k.substringAfter("|"))
+                                }
+                            }
+                        }
+                        settings.str("savedProvider", "").takeIf {
+                            it.startsWith("$rid|")
+                        }?.let { noteAbsentName(it.substringAfter("|")) }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        // A name the manifest still lists (rename / sibling API)
+        // is never purged, whatever a stale store says. The same
+        // holds for a normalised-equivalent spelling of a listed
+        // name/internalName (plugin-name row vs API-name row):
+        // identity equivalence is not absence.
+        purgeNames.removeAll(manifestNames)
+        purgeInternals.removeAll(manifestInternals)
+        val manifestNorms = (manifestNames + manifestInternals).map {
+            normaliseName(stripProviderSuffix(it))
+        }.toSet()
+        purgeNames.removeAll {
+            normaliseName(stripProviderSuffix(it)) in manifestNorms
+        }
+        // (5) Tombstoned order/saved entries of OTHER repos: the
+        // selected/order state must not keep pointing at a
+        // provider another repo's manifest already removed.
+        val rowsByKey = store.providerRowsByKey()
+        val tombstonedKeys = mutableSetOf<String>()
+        for (key in store.getSettingStringList("providerOrder", emptyList())) {
+            if (!key.contains("|") || key.startsWith("$rid|")) continue
+            val decisionAt = rowsByKey[key]?.updatedAt ?: 0L
+            if (store.isProviderTombstoned(key, decisionAt)) {
+                tombstonedKeys += key
+            }
+        }
+        store.getSettingString("savedProvider", "").takeIf {
+            it.contains("|") && !it.startsWith("$rid|")
+        }?.let { key ->
+            val decisionAt = rowsByKey[key]?.updatedAt ?: 0L
+            if (store.isProviderTombstoned(key, decisionAt)) {
+                tombstonedKeys += key
+            }
+        }
+        // Orphan .cs3 files in the repo folder that no manifest
+        // plugin owns (download outlived its provider, registry
+        // already clean) purge even when nothing else does.
+        val expectedCs3 = manifestInternals.map {
+            PluginManager.getPluginSanitizedFileName(it) + ".cs3"
+        }.toSet()
+        val orphanCs3 = try {
+            PluginManager.getPluginPath(activity, "probe", repo.url)
+                .parentFile?.listFiles()
+                ?.filter {
+                    it.isFile && it.name.endsWith(".cs3") &&
+                        it.name !in expectedCs3
+                } ?: emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (purgeNames.isEmpty() && purgeInternals.isEmpty() &&
+            tombstonedKeys.isEmpty() && orphanCs3.isEmpty()
+        ) {
+            return 0
+        }
+        cancelPurgedProviderLoads(rid, purgeNames, purgeInternals)
+        val doomedKeys = purgeNames.map { "$rid|$it" }.toSet() +
+            purgeInternals.map { "$rid|@$it" } + tombstonedKeys
+        var changed = purgeProviderKeysEverywhere(
+            doomedKeys, tombstone = true, notify = false,
+        )
+        // .cs3 files: registry entries for absent internals, and
+        // orphan files in the repo folder no manifest plugin
+        // owns (a download that outlived its provider). A file
+        // already gone still needs its registry entry dropped —
+        // deletePlugin only unregisters when the file deletes,
+        // so recreate an empty file for it to delete.
+        var cs3Removed = deleteStoredPluginFiles(repo, purgeInternals)
+        for (file in orphanCs3) {
+            try {
+                if (PluginManager.deletePlugin(file) || file.delete()) {
+                    cs3Removed++
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+            }
+        }
+        changed += cs3Removed
+        if (changed > 0) notifyProviderStateHealed()
+        // Removed count for the Refresh result: distinct purged
+        // providers (internals + names no purged internal covers).
+        val coveredNames = purgeInternals.flatMap { rememberedNames(it) }.toSet()
+        val identityCount = purgeInternals.size +
+            purgeNames.count { it !in coveredNames } +
+            tombstonedKeys.size
+        val removedCount = if (identityCount > 0) identityCount
+            else if (cs3Removed > 0) cs3Removed else 0
         EngineLogger.log(
             "repo",
-            "reconcile removed providers repo=$rid removed=${removedInternals.joinToString(",")} purgedRows=${purgeNames.size}",
+            "reconcile removed providers repo=$rid removed=" +
+                "${purgeInternals.joinToString(",")} purgedRows=${purgeNames.size} " +
+                "cs3=$cs3Removed changed=$changed",
         )
-        return removedInternals.size
+        return removedCount
     }
 
     /**
@@ -4088,6 +4811,13 @@ class ZaynEngine(
         // second full providers-table scan in the same call).
         val onPairs = rowsByKey.values
             .filter { it.on && it.key.contains("|") }
+            // Removed-from-manifest providers never tab, even
+            // when a stale ON row survives (clean snapshot /
+            // restore race): the tombstone wins unless this
+            // row's decision is newer (re-added + toggled).
+            // The manifest reconcile purges the row itself;
+            // this read path must not resurrect it meanwhile.
+            .filter { !store.isProviderTombstoned(it.key, it.updatedAt) }
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
             // (v2.7.5 Providers lock) Locked: Home tabs only for
             // configured providers.
@@ -4160,6 +4890,11 @@ class ZaynEngine(
                 if (remembered.isNotEmpty() && pairName !in remembered) {
                     seen.add(key)
                     for (apiName in remembered) {
+                        if (store.isProviderTombstoned(
+                                "$rid|$apiName",
+                                rowsByKey["$rid|$apiName"]?.updatedAt ?: 0L,
+                            )
+                        ) continue
                         val apiKey = "$rid|$apiName"
                         if (!seen.add(apiKey)) continue
                         out.put(
@@ -4248,7 +4983,26 @@ class ZaynEngine(
         )
         val arr = JSONArray()
         for (r in sorted) arr.put(r)
-        return JSONObject().put("providers", arr)
+        // Home clears its remembered selected provider when it
+        // is tombstoned/absent instead of restoring it forever:
+        // ship the tombstone keys (name form only) and the
+        // healed savedProvider alongside the tabs.
+        val tombstoneMap = store.providerTombstones()
+        val tombstonedKeys = JSONArray()
+        val tombKeys = tombstoneMap.keys()
+        while (tombKeys.hasNext()) {
+            val k = tombKeys.next()
+            if (k.contains("|") && !k.substringAfter("|").startsWith("@")) {
+                tombstonedKeys.put(k)
+            }
+        }
+        return JSONObject()
+            .put("providers", arr)
+            .put("tombstonedKeys", tombstonedKeys)
+            .put(
+                "savedProvider",
+                store.getSettingString("savedProvider", ""),
+            )
     }
 
     /** (v2.1.28 Fix 1) Snapshot rows for one repo joined with live
@@ -4316,6 +5070,9 @@ class ZaynEngine(
             .toSet()
         for ((key, liveRow) in rowsByKey) {
             if (!key.startsWith("$rid|") || !liveRow.on) continue
+            // Tombstoned (removed from manifest) rows never
+            // repaint as ON here; reconcile purges them.
+            if (store.isProviderTombstoned(key, liveRow.updatedAt)) continue
             val name = key.substringAfter("|")
             if (name.isBlank() || name in shownNames) continue
             if (!store.adminProviderVisible(rid, name)) continue
@@ -8142,17 +8899,28 @@ class ZaynEngine(
                 "sub-provider rename migrated $old -> $new (${p.internalName})",
             )
         }
-        // Removed inners: purge + tombstone.
-        for (name in removed) {
-            store.deleteProviderRow(id, name)
-            if ("$id|$name" in order) {
-                order = order.filter { it != "$id|$name" }
-                orderChanged = true
-            }
-            if (saved == "$id|$name") saved = ""
+        // Rename migration writes first (order stamped, saved
+        // follows the rename), then removed inners purge
+        // everywhere: rows, order (+stamp), saved
+        // (+first-remaining-ON fallback), bundles, admin, pin,
+        // tombstoned, healed callback for the account push.
+        // The plugin itself stays in the manifest, so its
+        // internalName/apiNames are NOT purged — rememberProvider-
+        // ApiNames above already stored the new inner list.
+        if (orderChanged) {
+            store.setSetting("providerOrder", JSONArray(order))
+            store.setSetting("providerOrderAt", System.currentTimeMillis())
+        }
+        if (saved != store.getSettingString("savedProvider", "")) {
+            store.setSetting("savedProvider", saved)
         }
         if (removed.isNotEmpty()) {
+            cancelPurgedProviderLoads(id, removed.toSet(), emptySet())
             store.tombstoneProviderKeys(removed.map { "$id|$it" })
+            purgeProviderKeysEverywhere(
+                removed.map { "$id|$it" }.toSet(),
+                tombstone = false, notify = true,
+            )
             EngineLogger.log(
                 "plugin-auto",
                 "sub-providers removed ${removed.joinToString(",")} (${p.internalName})",
@@ -8169,12 +8937,6 @@ class ZaynEngine(
                 "plugin-auto",
                 "sub-providers added OFF ${added.joinToString(",")} (${p.internalName})",
             )
-        }
-        if (orderChanged) {
-            store.setSetting("providerOrder", JSONArray(order))
-        }
-        if (saved != store.getSettingString("savedProvider", "")) {
-            store.setSetting("savedProvider", saved)
         }
     }
 
@@ -13038,16 +13800,14 @@ class ZaynEngine(
         // cannot resurrect the removed provider.
         val incomingProvTombstones = json.optJSONObject("provTombstones")
         if (incomingProvTombstones != null) {
-            val local = store.readJsonMap("zayn/removedProviders")
-            val tKeys = incomingProvTombstones.keys()
-            while (tKeys.hasNext()) {
-                val k = tKeys.next()
-                val at = incomingProvTombstones.optLong(k, 0L)
-                if (at > local.optLong(k, 0L)) local.put(k, at)
-            }
-            store.writeJsonMap("zayn/removedProviders", local)
+            store.mergeProviderTombstones(incomingProvTombstones)
         }
         val snapshotSavedAt = json.optLong("savedAt", 0L)
+        // Providers healed by this import (synced repo deletions
+        // + tombstone scrub): returned as healedProviders so the
+        // sync caller pushes the healed state back instead of
+        // re-healing the same stale snapshot on every pull.
+        var healedProviders = 0
         var restoredRepos = 0
         var reposFailed = 0
         val reposArr = if (json.has("repos")) json.optJSONArray("repos") else null
@@ -13097,6 +13857,11 @@ class ZaynEngine(
                                 RepositoryManager.removeRepository(
                                     activity, localRepo,
                                 )
+                                // Full purge (order+stamp, saved
+                                // fallback, bundles, admin,
+                                // apiNames), not rows alone.
+                                purgeRepoEverywhere(localRid, notify = false)
+                                healedProviders++
                                 store.clearRepoState(localRid)
                                 val email = cloudEmail().lowercase()
                                 if (email.isNotBlank()) {
@@ -13233,6 +13998,8 @@ class ZaynEngine(
                 }
                 try {
                     RepositoryManager.removeRepository(activity, repo)
+                    purgeRepoEverywhere(rid, notify = false)
+                    healedProviders++
                     store.clearRepoState(rid)
                     // (v2.9.7) Synced deletion also leaves the
                     // admin desired-state config, so the admin
@@ -13267,10 +14034,17 @@ class ZaynEngine(
                 val applied = store.mergeProviderDecisionsApplied(
                     legacyProvOn, json.optJSONObject("provOnAt"),
                 )
+                healedProviders += scrubTombstonedProviderState()
                 restoreProviderPlugins(applied)
+            } else {
+                healedProviders += scrubTombstonedProviderState()
             }
             resyncNetworkFlags()
-            return ok(JSONObject().put("restored", true).put("reposInstalled", restoredRepos))
+            return ok(
+                JSONObject().put("restored", true)
+                    .put("reposInstalled", restoredRepos)
+                    .put("healedProviders", healedProviders),
+            )
         }
         // (profile isolation fix) A snapshot carrying a profiles
         // document must never merge its top-level profile-scoped
@@ -13417,6 +14191,12 @@ class ZaynEngine(
         // supersedes the top-level merge above (same data, profile
         // form). Changed provider keys join the restore below.
         val profileChanged = profiles.mergeImported(json.optJSONObject("profiles"))
+        // Tombstone scrub/reconcile: whatever the snapshot (or
+        // this device) still held for removed providers — live
+        // rows, order, saved, bundles, admin, apiNames, .cs3 —
+        // is purged now, before restore loads anything, and
+        // counted in healedProviders for the push-back.
+        healedProviders += scrubTombstonedProviderState()
         // (v2.1.30 restore consistency) Make the restored ON/OFF
         // REAL on this device (install/load ON, unload applied OFF)
         // — after apiNames merge, which the load resolution needs.
@@ -13443,7 +14223,8 @@ class ZaynEngine(
                 .put("progressMerged", progressMerged)
                 .put("downloadsMerged", downloadsMerged)
                 .put("customSitesMerged", customSitesMerged)
-                .put("apiNamesMerged", apiNamesMerged),
+                .put("apiNamesMerged", apiNamesMerged)
+                .put("healedProviders", healedProviders),
         )
     }
 
@@ -13492,13 +14273,32 @@ class ZaynEngine(
                 // like boot load order: with the 4-permit load gate
                 // above, launch order decides who downloads first,
                 // and the first Home feed needs the selected one.
-                val selectedKey = store.getSettingString("savedProvider", "")
+                // A tombstoned selected provider is not the
+                // foreground hope any more: first remaining ON
+                // takes the foreground permit instead.
+                val rawSelectedKey = store.getSettingString("savedProvider", "")
+                val decisionAt = store.providerDecisionMap()
+                val selectedKey = if (rawSelectedKey.isNotBlank() &&
+                    store.isProviderTombstoned(
+                        rawSelectedKey,
+                        decisionAt.optLong(rawSelectedKey, 0L),
+                    )
+                ) "" else rawSelectedKey
                 val onPairs = store.providerOnPairs()
                     .sortedBy { (rid, name) ->
                         if ("$rid|$name" == selectedKey) 0 else 1
                     }
                 for ((rid, name) in onPairs) {
                     val repo = findRepo(rid) ?: continue
+                    // Removed-from-manifest providers are never
+                    // reinstalled by a restore, even when a stale
+                    // ON row survived the import scrub (decision
+                    // newer than the tombstone = re-added, loads).
+                    if (store.isProviderTombstoned(
+                            "$rid|$name",
+                            decisionAt.optLong("$rid|$name", 0L),
+                        )
+                    ) continue
                     if (store.isProviderAutoOff(rid, name)) continue
                     if (resolveApi(name, null, rid) != null) continue
                     val key = canonicalProviderKey(rid, name)
