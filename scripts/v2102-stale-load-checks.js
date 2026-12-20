@@ -36,6 +36,7 @@ const home = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/HomeViewMo
 const homeEngine = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/HomeEngine.kt');
 const codec = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/FeedCacheCodec.kt');
 const browse = read('browse-ui/src/main/java/app/netlify/zaynplay/ui/browse/BrowseViewModel.kt');
+const sharedCache = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/SharedFeedCatalog.kt');
 
 // ---- (1) CI compile errors ----
 check('smart-cast: no mutable c field loop',
@@ -95,14 +96,17 @@ check('refresh/retry bump epoch before loadFeed',
   (home.match(/selectionEpoch\.incrementAndGet\(\)/g) || []).length >= 4);
 
 // ---- (4) cache-write gen/completeness + disk ----
+// Guards now live in the ONE SharedFeedCache both VMs write through.
 for (const [name, src] of [['home', home], ['browse', browse]]) {
-  check(name + ' cacheFeed gen guard', src.includes('gen != feedGen(key)'));
-  check(name + ' cacheFeed monotonic', src.includes('existing.at > atMs'));
+  check(name + ' cacheFeed gen guard',
+    src.includes('SharedFeedCache.put(') &&
+    sharedCache.includes('gen != gen(profileKey, providerKey)'));
+  check(name + ' cacheFeed monotonic', sharedCache.includes('existing.at > atMs'));
   check(name + ' cacheFeed partial completeness',
-    src.includes('!complete && existing.complete') &&
-    src.includes('!complete && newItems <= existingItems'));
+    sharedCache.includes('!complete && existing.complete') &&
+    sharedCache.includes('!complete && newItems <= existing.itemCount'));
   check(name + ' cacheFeed same-gen fuller wins',
-    src.includes('existing.gen == gen && existingItems > newItems'));
+    sharedCache.includes('existing.gen == gen && existing.itemCount > newItems'));
   check(name + ' cacheFeed profile capture',
     src.includes('profileKey != store.feedCacheProfileKey()'));
 }
@@ -110,7 +114,7 @@ check('partial writes marked complete=false',
   (home.match(/complete = false/g) || []).length >= 4 &&
   browse.includes('complete = false, gen = gen'));
 check('codec carries complete/gen/items',
-  codec.includes('.put("complete", complete)') &&
+  codec.includes('.put("complete", complete && !truncated)') &&
   codec.includes('.put("gen", gen)') &&
   codec.includes('.put("items",'));
 check('interface profile capture seam',
