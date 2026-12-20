@@ -98,8 +98,10 @@ check('failure log host+code only',
   pi.includes('"fail host=${hostOf(url)} code=${outcome.httpCode}"'));
 check('disk cache still image-only (no poisoned 7d entry)',
   pi.includes('type.startsWith("image/")') && pi.includes('type != "image/svg+xml"'));
-check('mem/flight cache keys unchanged shape',
-  pi.includes('private fun cacheKey(url: String, maxPx: Int): String = "$url@$maxPx"'));
+check('mem/flight cache keys url@size (data: payloads digest-keyed)',
+  pi.includes('private fun cacheKey(url: String, maxPx: Int): String =') &&
+  pi.includes('"${cacheBase(url)}@$maxPx"') &&
+  pi.includes('data:sha256:'));
 check('DNS modes untouched by poster fix (Automatic/manual intact)',
   pi.includes('if (mode == 9) return SmartDns') && pi.includes('fun setDnsMode(mode: Int)'));
 check('engine still resolves relative vs mainUrl at source',
