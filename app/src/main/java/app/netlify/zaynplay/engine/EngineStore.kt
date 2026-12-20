@@ -59,6 +59,19 @@ class EngineStore(context: Context) : HomeSettings {
             a setting: it is engine bookkeeping, not user configuration,
             so it stays out of SETTING_DEFAULTS / the settings UI. */
         private const val KEY_PROVIDER_API_NAMES = "zayn/providerApiNames"
+        /** (repo-declared inner suppression) Repo manifest metadata
+         * per plugin: "<repoId>|<internalName>" ->
+         * {"allowed":[...],"hidden":[...]}. Learned on every
+         * successful manifest read (providerEntries); absent =
+         * unrestricted. [KEY_SUPPRESSED_API_NAMES] is the learned
+         * concrete set "<repoId>|<apiName>" -> internalName, so
+         * paths that only know (repoId, name) — Home tabs, search,
+         * Admin apply, sync merge — can suppress without the
+         * manifest. Neither is a setting; the declared map rides
+         * the account snapshot so a fresh device suppresses before
+         * its first manifest fetch. */
+        private const val KEY_DECLARED_API_NAMES = "zayn/declaredApiNames"
+        private const val KEY_SUPPRESSED_API_NAMES = "zayn/suppressedApiNames"
         /** (v2.6.4 removed-provider reconcile) Tombstones for providers
             a successful repo manifest no longer lists: "<repoId>|<name>"
             and "<repoId>|@<internalName>" -> removal time. A cloud/profile
@@ -713,23 +726,10 @@ class EngineStore(context: Context) : HomeSettings {
         "default"
     }
 
-    // Disk feed writes are SERIALISED: Home + Browse partial /
-    // complete / retry writes for the same provider used to race
-    // on one shared ".tmp" name and whichever rename landed last
-    // won, so an older partial could overwrite a newer complete
-    // feed (or tear the file). One lock + a unique tmp name +
-    // the monotonic guard in writeFeedCacheLocked close that.
-    private val feedCacheLock = Any()
-
-    override fun feedCacheProfileKey(): String = activeProfileKey()
-
-    private fun feedCacheFile(
-        providerKey: String,
-        profileKey: String = activeProfileKey(),
-    ): java.io.File {
+    private fun feedCacheFile(providerKey: String): java.io.File {
         val dir = java.io.File(context.filesDir, "feed-cache")
         val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest("$profileKey|$providerKey".toByteArray(Charsets.UTF_8))
+            .digest("${activeProfileKey()}|$providerKey".toByteArray(Charsets.UTF_8))
         val name = digest.joinToString("") { "%02x".format(it) } + ".json"
         return java.io.File(dir, name)
     }
@@ -749,73 +749,14 @@ class EngineStore(context: Context) : HomeSettings {
     }
 
     override fun writeFeedCache(providerKey: String, json: String) {
-        writeFeedCache(providerKey, json, activeProfileKey())
-    }
-
-    override fun writeFeedCache(
-        providerKey: String,
-        json: String,
-        profileKey: String,
-    ) {
-        // The profile identity is the one captured by the caller
-        // when the feed was fetched, never re-resolved here: a
-        // switch between fetch and this async write must not
-        // file the old profile's feed under the new profile.
-        synchronized(feedCacheLock) {
-            writeFeedCacheLocked(providerKey, json, profileKey)
-        }
-    }
-
-    private fun writeFeedCacheLocked(
-        providerKey: String,
-        json: String,
-        profileKey: String,
-    ) {
         try {
             if (json.isBlank() || json.length > 2_000_000) return
-            val file = feedCacheFile(providerKey, profileKey)
+            val file = feedCacheFile(providerKey)
             val dir = file.parentFile ?: return
             if (!dir.exists()) dir.mkdirs()
-            // Monotonic guard: never let an older write replace
-            // a newer feed. Partial feeds carry a stale `at`
-            // (fetch time minus the fresh window), so a partial
-            // landing after the complete feed of the same load
-            // is older by construction and is dropped; a
-            // same-generation complete write with fewer items
-            // than the retry merge already on disk is dropped
-            // too. Legacy files without complete/gen/items keep
-            // the plain `at` comparison.
-            val incoming = try { JSONObject(json) } catch (e: Exception) { null }
-            if (incoming != null && file.isFile && file.length() in 1..2_000_000L) {
-                val existing = try {
-                    JSONObject(file.readText(Charsets.UTF_8))
-                } catch (e: Exception) {
-                    null
-                }
-                if (existing != null) {
-                    val inAt = incoming.optLong("at", 0L)
-                    val exAt = existing.optLong("at", 0L)
-                    val inComplete = incoming.optBoolean("complete", true)
-                    val exComplete = existing.optBoolean("complete", true)
-                    val inGen = incoming.optLong("gen", 0L)
-                    val exGen = existing.optLong("gen", 0L)
-                    val inItems = incoming.optInt("items", -1)
-                    val exItems = existing.optInt("items", -1)
-                    if (exAt > inAt) return
-                    if (!inComplete && exComplete && exAt >= inAt) return
-                    if (inComplete && exComplete && inGen != 0L &&
-                        inGen == exGen && exItems > inItems && inItems >= 0
-                    ) return
-                }
-            }
             // Atomic publish: a killed write never leaves a torn
-            // feed for the next cold start to paint. Unique tmp
-            // name per write (the lock already serialises, this
-            // also survives a killed process leaving a tmp).
-            val tmp = java.io.File(
-                dir,
-                file.name + "." + System.nanoTime() + ".tmp",
-            )
+            // feed for the next cold start to paint.
+            val tmp = java.io.File(dir, file.name + ".tmp")
             tmp.writeText(json, Charsets.UTF_8)
             if (!tmp.renameTo(file)) {
                 tmp.delete()
@@ -1214,7 +1155,10 @@ class EngineStore(context: Context) : HomeSettings {
     }
 
     fun isProviderOn(repoId: String, providerName: String): Boolean =
-        providerRow(repoId, providerName)?.on ?: false
+        // (repo-declared suppression) A suppressed inner is never
+        // ON anywhere, whatever a stale row says.
+        !isSuppressedApi(repoId, providerName) &&
+            (providerRow(repoId, providerName)?.on ?: false)
 
     /** (v1.0.26 item 6) Does a provider row EXIST (ON or OFF)? The
      *  default-repo seed must tell "never installed" (no row -> install
@@ -1224,6 +1168,11 @@ class EngineStore(context: Context) : HomeSettings {
         providerRow(repoId, providerName) != null
 
     fun setProviderOn(repoId: String, providerName: String, on: Boolean) {
+        // (repo-declared suppression) No write may resurrect a
+        // suppressed inner (stale Admin command, old snapshot,
+        // expansion race). The plugin's allowed inners carry the
+        // ON/OFF instead.
+        if (isSuppressedApi(repoId, providerName)) return
         upsertProviderField(repoId, providerName) { it.copy(on = on) }
     }
 
@@ -1233,6 +1182,7 @@ class EngineStore(context: Context) : HomeSettings {
      * toggle, and stamping import time would let a stale restore
      * outrank a newer explicit OFF made on another device. */
     fun setProviderOnAt(repoId: String, providerName: String, on: Boolean, at: Long) {
+        if (isSuppressedApi(repoId, providerName)) return
         if (at <= 0L) {
             setProviderOn(repoId, providerName, on)
             return
@@ -1259,6 +1209,9 @@ class EngineStore(context: Context) : HomeSettings {
             .filter { it.on && it.key.contains("|") }
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
             .filter { it.first !in hidden }
+            // (repo-declared suppression) Suppressed inners never
+            // tab / search / count.
+            .filter { !isSuppressedApi(it.first, it.second) }
             // (v2.7.5 Providers lock) Locked: only configured
             // providers are visible/searchable anywhere.
             .filter { adminProviderVisible(it.first, it.second) }
@@ -1309,7 +1262,16 @@ class EngineStore(context: Context) : HomeSettings {
      * across logout/login). */
     fun providerDecisionMap(): JSONObject {
         val out = JSONObject()
-        for (row in room.providerRows()) out.put(row.key, row.updatedAt)
+        for (row in room.providerRows()) {
+            // (repo-declared suppression) Suppressed keys never
+            // seed All-ON/OFF or ride the snapshot provOnAt.
+            val rid = row.key.substringBefore("|", "")
+            val name = row.key.substringAfter("|", "")
+            if (rid.isNotBlank() && name.isNotBlank() &&
+                isSuppressedApi(rid, name)
+            ) continue
+            out.put(row.key, row.updatedAt)
+        }
         return out
     }
 
@@ -1340,6 +1302,43 @@ class EngineStore(context: Context) : HomeSettings {
                 if (!k.contains("|")) continue
                 val incomingOn = on.optBoolean(k, false)
                 val incomingAt = at?.optLong(k, 0L) ?: 0L
+                // (repo-declared suppression) A suppressed inner
+                // never re-enters from a snapshot. Its ON decision
+                // transfers to the plugin's allowed inners (the
+                // plugin was ON), at the incoming decision time.
+                val kRid = k.substringBefore("|", "")
+                val kName = k.substringAfter("|", "")
+                if (isSuppressedApi(kRid, kName)) {
+                    if (incomingOn) {
+                        val internal = suppressedInternalFor(kRid, kName)
+                        val allowed = internal?.let {
+                            allowedApiNames(kRid, it)
+                        } ?: emptyList()
+                        for (allowedName in allowed) {
+                            val aKey = "$kRid|$allowedName"
+                            val localAllowed = room.providerRow(aKey)
+                            if (localAllowed == null) {
+                                room.upsertProvider(
+                                    ProviderRow(
+                                        aKey, true, false, null, "",
+                                        incomingAt,
+                                    ),
+                                )
+                                applied += aKey
+                            } else if (incomingAt > localAllowed.updatedAt &&
+                                !localAllowed.on
+                            ) {
+                                room.upsertProvider(
+                                    localAllowed.copy(
+                                        on = true, updatedAt = incomingAt,
+                                    ),
+                                )
+                                applied += aKey
+                            }
+                        }
+                    }
+                    continue
+                }
                 // (v2.6.4) A snapshot from before a manifest removal
                 // must not resurrect a removed provider. A decision
                 // NEWER than the removal (provider re-added + toggled
@@ -1411,6 +1410,15 @@ class EngineStore(context: Context) : HomeSettings {
                 // The OFF decision time is the tombstone time, so
                 // the captured bundle/export cannot re-export the
                 // stale ON decision.
+                // (repo-declared suppression) A suppressed inner
+                // stays OFF across profile switches too.
+                val rowRid = row.key.substringBefore("|", "")
+                val rowName = row.key.substringAfter("|", "")
+                if (rowName.isNotBlank() &&
+                    isSuppressedApi(rowRid, rowName)
+                ) {
+                    wantOn = false
+                }
                 val tombAt = providerTombstoneAt(row.key)
                 if (tombAt > 0L && wantAt <= tombAt) {
                     wantOn = false
@@ -1430,6 +1438,11 @@ class EngineStore(context: Context) : HomeSettings {
                 // (v2.6.4) Removed-from-manifest providers stay gone
                 // across profile switches too.
                 if (isProviderTombstoned(k, at.optLong(k, 0L))) continue
+                if (isSuppressedApi(
+                        k.substringBefore("|", ""),
+                        k.substringAfter("|", ""),
+                    )
+                ) continue
                 if (room.providerRow(k) == null) {
                     room.upsertProvider(
                         ProviderRow(
@@ -1755,11 +1768,18 @@ class EngineStore(context: Context) : HomeSettings {
         if (provOn == null && provOnAt == null) return 0
         val tombstones = providerTombstones()
         val repoRids = repoTombstoneRids()
-        if (tombstones.length() == 0 && repoRids.isEmpty()) return 0
         var removed = 0
         for (map in listOfNotNull(provOn, provOnAt)) {
             val keys = map.keys().asSequence().toList()
             for (k in keys) {
+                // (repo-declared suppression) Suppressed inners
+                // never ride a snapshot/bundle, whatever their
+                // decision time.
+                if (isSuppressedProviderKey(k)) {
+                    map.remove(k)
+                    removed++
+                    continue
+                }
                 val tombAt = tombstoneAtForKey(k, tombstones, repoRids)
                 if (tombAt <= 0L) continue
                 val decisionAt = provOnAt?.optLong(k, 0L) ?: 0L
@@ -1785,6 +1805,7 @@ class EngineStore(context: Context) : HomeSettings {
         for (i in 0 until order.length()) {
             val k = order.str(i)
             if (k.isBlank()) continue
+            if (isSuppressedProviderKey(k)) continue
             val tombAt = tombstoneAtForKey(k, tombstones, repoRids)
             val decisionAt = atMap?.optLong(k, 0L) ?: 0L
             if (tombAt > 0L && decisionAt <= tombAt) continue
@@ -1799,6 +1820,7 @@ class EngineStore(context: Context) : HomeSettings {
         atMap: JSONObject? = null,
     ): String {
         if (saved.isBlank()) return saved
+        if (isSuppressedProviderKey(saved)) return ""
         val tombAt = tombstoneAtForKey(
             saved, providerTombstones(), repoTombstoneRids(),
         )
@@ -1840,6 +1862,11 @@ class EngineStore(context: Context) : HomeSettings {
             val tombstones = providerTombstones()
             val repoRids = repoTombstoneRids()
             for (k in pin.keys().asSequence().toList()) {
+                if (isSuppressedProviderKey(k)) {
+                    pin.remove(k)
+                    removed++
+                    continue
+                }
                 val tombAt = tombstoneAtForKey(k, tombstones, repoRids)
                 val decisionAt = atMap?.optLong(k, 0L) ?: 0L
                 if (tombAt > 0L && decisionAt <= tombAt) {
@@ -2028,11 +2055,15 @@ class EngineStore(context: Context) : HomeSettings {
             }
         }
         purgeRepoFromAdminConfig(repoId)
+        clearDeclaredApiNamesForRepo(repoId)
         return removed
     }
 
     /** (v2.6.4) Forget remembered MainAPI names of a removed plugin. */
     fun forgetProviderApiNames(repoId: String, internalName: String) {
+        // (repo-declared suppression) A removed plugin's
+        // declaration goes with its remembered names.
+        forgetDeclaredApiNames(repoId, internalName)
         synchronized(mapLock) {
             val obj = JSONObject(apiNamesObject().toString())
             if (obj.has("$repoId|$internalName")) {
@@ -2079,11 +2110,407 @@ class EngineStore(context: Context) : HomeSettings {
 
     fun providerApiNames(repoId: String, internalName: String): List<String> {
         val arr = apiNamesObject().optJSONArray("$repoId|$internalName") ?: return emptyList()
-        return (0 until arr.length()).map { arr.str(it) }.filter { it.isNotBlank() }
+        val names = (0 until arr.length()).map { arr.str(it) }.filter { it.isNotBlank() }
+        // (repo-declared suppression) Remembered names from before
+        // the declaration (or merged from an old snapshot) must
+        // never resurface a suppressed inner.
+        return filterDeclaredApiNames(repoId, internalName, names)
     }
 
-    /** (v2.1.29 E-06) Whole remembered-names map for backup export. */
-    fun providerApiNamesMap(): JSONObject = JSONObject(apiNamesObject().toString())
+    // ---- (repo-declared inner suppression) ----
+    // A repo manifest entry may declare apiNames (whitelist: the
+    // only MainAPI names that may show) and/or hiddenApiNames
+    // (denylist: names that must never show, e.g. a broken
+    // inner). Live example: 9kMovies apiNames=["9kMovies Info"]
+    // suppresses its "9kMovies Org" inner; the plugin itself,
+    // its ON/OFF and its order slot stay. Absent/empty = the
+    // plugin is unrestricted, exactly as before this mechanism.
+
+    private fun declaredObject(): JSONObject = try {
+        prefs.getWrapper(KEY_DECLARED_API_NAMES)?.let { JSONObject(it) }
+            ?: JSONObject()
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    private fun suppressedObject(): JSONObject = try {
+        prefs.getWrapper(KEY_SUPPRESSED_API_NAMES)?.let { JSONObject(it) }
+            ?: JSONObject()
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    // Read caches keyed by the raw prefs string: isSuppressedApi
+    // runs per provider row on Home/search/count paths and must
+    // not re-parse JSON per row. Any write changes the raw
+    // string, so the cache can never go stale.
+    @Volatile private var declaredCacheRaw: String? = null
+    @Volatile private var declaredCache: Map<String, Pair<List<String>, List<String>>> =
+        emptyMap()
+    @Volatile private var suppressedCacheRaw: String? = null
+    @Volatile private var suppressedCache: Map<String, String> = emptyMap()
+
+    private fun declaredCached(): Map<String, Pair<List<String>, List<String>>> {
+        val raw = prefs.getWrapper(KEY_DECLARED_API_NAMES)
+        if (raw == declaredCacheRaw) return declaredCache
+        val obj = try {
+            raw?.let { JSONObject(it) } ?: JSONObject()
+        } catch (e: Exception) {
+            JSONObject()
+        }
+        val map = mutableMapOf<String, Pair<List<String>, List<String>>>()
+        for (k in obj.keys().asSequence()) {
+            val entry = obj.optJSONObject(k) ?: continue
+            map[k] = nameListOf(entry.optJSONArray("allowed")) to
+                nameListOf(entry.optJSONArray("hidden"))
+        }
+        declaredCacheRaw = raw
+        declaredCache = map
+        return map
+    }
+
+    private fun suppressedCached(): Map<String, String> {
+        val raw = prefs.getWrapper(KEY_SUPPRESSED_API_NAMES)
+        if (raw == suppressedCacheRaw) return suppressedCache
+        val obj = try {
+            raw?.let { JSONObject(it) } ?: JSONObject()
+        } catch (e: Exception) {
+            JSONObject()
+        }
+        val map = mutableMapOf<String, String>()
+        for (k in obj.keys().asSequence()) {
+            obj.optString(k).takeIf { it.isNotBlank() }?.let { map[k] = it }
+        }
+        suppressedCacheRaw = raw
+        suppressedCache = map
+        return map
+    }
+
+    private fun nameListOf(arr: JSONArray?): List<String> =
+        if (arr == null) emptyList()
+        else (0 until arr.length()).map { arr.str(it).trim() }
+            .filter { it.isNotBlank() }.distinct()
+
+    /** Repo-declared whitelist for one plugin (empty = none). */
+    fun allowedApiNames(repoId: String, internalName: String): List<String> =
+        declaredCached()["$repoId|$internalName"]?.first ?: emptyList()
+
+    /** Repo-declared denylist for one plugin (empty = none). */
+    fun hiddenApiNames(repoId: String, internalName: String): List<String> =
+        declaredCached()["$repoId|$internalName"]?.second ?: emptyList()
+
+    fun hasDeclaredApiNames(repoId: String, internalName: String): Boolean =
+        allowedApiNames(repoId, internalName).isNotEmpty() ||
+            hiddenApiNames(repoId, internalName).isNotEmpty()
+
+    /** Whole declared map for snapshot export. */
+    fun declaredApiNamesMap(): JSONObject = declaredObject()
+
+    /**
+     * Record one plugin's repo declaration. Both lists empty =
+     * the repo no longer restricts this plugin: the declaration
+     * and its learned suppressed set are cleared, so a repo that
+     * removes the metadata gets its inners back on the next
+     * manifest read. Returns true when anything changed.
+     */
+    fun setDeclaredApiNames(
+        repoId: String,
+        internalName: String,
+        allowed: List<String>,
+        hidden: List<String>,
+    ): Boolean {
+        if (repoId.isBlank() || internalName.isBlank()) return false
+        val cleanAllowed = allowed.map { it.trim() }
+            .filter { it.isNotBlank() }.distinct()
+        val cleanHidden = hidden.map { it.trim() }
+            .filter { it.isNotBlank() }.distinct()
+        synchronized(mapLock) {
+            val obj = declaredObject()
+            val key = "$repoId|$internalName"
+            val cur = obj.optJSONObject(key)
+            val curAllowed = nameListOf(cur?.optJSONArray("allowed"))
+            val curHidden = nameListOf(cur?.optJSONArray("hidden"))
+            if (curAllowed == cleanAllowed && curHidden == cleanHidden) {
+                return false
+            }
+            if (cleanAllowed.isEmpty() && cleanHidden.isEmpty()) {
+                obj.remove(key)
+            } else {
+                obj.put(
+                    key,
+                    JSONObject()
+                        .put("allowed", JSONArray(cleanAllowed))
+                        .put("hidden", JSONArray(cleanHidden)),
+                )
+            }
+            prefs.setWrapper(KEY_DECLARED_API_NAMES, obj.toString())
+            // (TEST-A oscillation fix) Any declaration change
+            // clears the learned suppressed set; the next filter
+            // relearns it under the new declaration. Learning
+            // itself is add-only (below), so subset reads can
+            // never shrink/flip the set or rewrite prefs.
+            clearSuppressedApiNamesLocked(repoId, internalName)
+            return true
+        }
+    }
+
+    /** Merge declared metadata from a snapshot (fresh device:
+     * suppress before the first manifest fetch). Local entries
+     * win — a manifest read is fresher than any snapshot, and a
+     * stale snapshot must not re-impose a restriction the repo
+     * has since lifted on this device. */
+    fun mergeDeclaredApiNames(incoming: JSONObject?): Int {
+        if (incoming == null || incoming.length() == 0) return 0
+        var merged = 0
+        synchronized(mapLock) {
+            val obj = declaredObject()
+            for (k in incoming.keys().asSequence().toList()) {
+                if (!k.contains("|") || obj.has(k)) continue
+                val entry = incoming.optJSONObject(k) ?: continue
+                val allowed = nameListOf(entry.optJSONArray("allowed"))
+                val hidden = nameListOf(entry.optJSONArray("hidden"))
+                if (allowed.isEmpty() && hidden.isEmpty()) continue
+                obj.put(
+                    k,
+                    JSONObject()
+                        .put("allowed", JSONArray(allowed))
+                        .put("hidden", JSONArray(hidden)),
+                )
+                merged++
+            }
+            if (merged > 0) {
+                prefs.setWrapper(KEY_DECLARED_API_NAMES, obj.toString())
+            }
+        }
+        return merged
+    }
+
+    /**
+     * Learn suppressed names of one plugin. (TEST-A oscillation
+     * fix) ADD-ONLY / monotonic: callers pass whatever subset
+     * they hold (remembered kept-only names, snapshot maps), so
+     * a subset must never shrink the learned set — the old
+     * replace semantics deleted learned entries on every
+     * kept-only read and re-added them on the next full read,
+     * rewriting prefs each catalog pass. Shrinking happens
+     * only on declaration/lifecycle change via
+     * [clearSuppressedApiNamesLocked]. No write when unchanged;
+     * another plugin's ownership of the same name is kept.
+     */
+    fun recordSuppressedApiNames(
+        repoId: String,
+        internalName: String,
+        suppressed: List<String>,
+    ) {
+        if (suppressed.isEmpty()) return
+        synchronized(mapLock) {
+            recordSuppressedApiNamesLocked(repoId, internalName, suppressed)
+        }
+    }
+
+    private fun recordSuppressedApiNamesLocked(
+        repoId: String,
+        internalName: String,
+        suppressed: List<String>,
+    ) {
+        val obj = suppressedObject()
+        var changed = false
+        for (name in suppressed) {
+            val clean = name.trim()
+            if (clean.isBlank()) continue
+            val k = "$repoId|$clean"
+            if (!obj.has(k)) {
+                obj.put(k, internalName)
+                changed = true
+            }
+        }
+        if (changed) {
+            prefs.setWrapper(KEY_SUPPRESSED_API_NAMES, obj.toString())
+        }
+    }
+
+    /** Explicit shrink: declaration/lifecycle change only. */
+    private fun clearSuppressedApiNamesLocked(
+        repoId: String,
+        internalName: String,
+    ) {
+        val obj = suppressedObject()
+        var changed = false
+        for (k in obj.keys().asSequence().toList()) {
+            if (k.startsWith("$repoId|") &&
+                obj.optString(k) == internalName
+            ) {
+                obj.remove(k)
+                changed = true
+            }
+        }
+        if (changed) {
+            prefs.setWrapper(KEY_SUPPRESSED_API_NAMES, obj.toString())
+        }
+    }
+
+    /** Internal name of the plugin that owns a suppressed API. */
+    fun suppressedInternalFor(repoId: String, name: String): String? =
+        suppressedCached()["$repoId|$name"]
+
+    /**
+     * Is this (repoId, apiName) suppressed by repo metadata?
+     * True when it was learned concrete (loaded/remembered names
+     * minus the declaration) or when a denylist names it
+     * directly. A whitelist alone cannot condemn a name whose
+     * owning plugin is unknown — that name is learned the first
+     * time the plugin's names are seen.
+     */
+    fun isSuppressedApi(repoId: String, name: String): Boolean {
+        if (repoId.isBlank() || name.isBlank()) return false
+        if (suppressedCached().containsKey("$repoId|$name")) return true
+        for ((k, lists) in declaredCached()) {
+            if (!k.startsWith("$repoId|")) continue
+            if (name in lists.second) return true
+        }
+        return false
+    }
+
+    /** Any-repo variant for legacy global-pool callers. */
+    fun isSuppressedApiName(name: String): Boolean {
+        if (name.isBlank()) return false
+        for (k in suppressedCached().keys) {
+            if (k.substringAfter("|", "") == name) return true
+        }
+        for ((_, lists) in declaredCached()) {
+            if (name in lists.second) return true
+        }
+        return false
+    }
+
+    /** "<repoId>|<name>" key form of [isSuppressedApi]. */
+    fun isSuppressedProviderKey(key: String): Boolean {
+        val rid = key.substringBefore("|", "")
+        val name = key.substringAfter("|", "")
+        return rid.isNotBlank() && name.isNotBlank() &&
+            isSuppressedApi(rid, name)
+    }
+
+    /**
+     * Apply one plugin's declaration to its known API names.
+     * Fail-open guards, so a repo typo can never make a working
+     * provider vanish: a whitelist matching NONE of the known
+     * names is ignored, and suppression that would leave zero
+     * APIs is ignored. The suppressed remainder is learned into
+     * [KEY_SUPPRESSED_API_NAMES] for (repoId, name)-only paths.
+     */
+    fun filterDeclaredApiNames(
+        repoId: String,
+        internalName: String,
+        names: List<String>,
+    ): List<String> {
+        val clean = names.map { it.trim() }
+            .filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return clean
+        val allowed = allowedApiNames(repoId, internalName)
+        val hidden = hiddenApiNames(repoId, internalName)
+        if (allowed.isEmpty() && hidden.isEmpty()) return clean
+        var kept = clean
+        if (allowed.isNotEmpty() && clean.any { it in allowed }) {
+            kept = kept.filter { it in allowed }
+        }
+        if (hidden.isNotEmpty()) {
+            kept = kept.filter { it !in hidden }
+        }
+        if (kept.isEmpty()) return clean
+        recordSuppressedApiNames(repoId, internalName, clean - kept.toSet())
+        return kept
+    }
+
+    /** Drop one plugin's declaration + learned suppressed set. */
+    fun forgetDeclaredApiNames(repoId: String, internalName: String) {
+        synchronized(mapLock) {
+            val obj = declaredObject()
+            if (obj.has("$repoId|$internalName")) {
+                obj.remove("$repoId|$internalName")
+                prefs.setWrapper(KEY_DECLARED_API_NAMES, obj.toString())
+            }
+            clearSuppressedApiNamesLocked(repoId, internalName)
+        }
+    }
+
+    /** Drop every declaration of one repo (repo removed). */
+    fun clearDeclaredApiNamesForRepo(repoId: String) {
+        synchronized(mapLock) {
+            val declared = declaredObject()
+            var changed = false
+            for (k in declared.keys().asSequence().toList()) {
+                if (k.startsWith("$repoId|")) {
+                    declared.remove(k)
+                    changed = true
+                }
+            }
+            if (changed) {
+                prefs.setWrapper(KEY_DECLARED_API_NAMES, declared.toString())
+            }
+            val suppressed = suppressedObject()
+            changed = false
+            for (k in suppressed.keys().asSequence().toList()) {
+                if (k.startsWith("$repoId|")) {
+                    suppressed.remove(k)
+                    changed = true
+                }
+            }
+            if (changed) {
+                prefs.setWrapper(KEY_SUPPRESSED_API_NAMES, suppressed.toString())
+            }
+        }
+    }
+
+    /** Re-key declarations + suppressed set on identity fold. */
+    fun rekeyDeclaredApiNames(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        synchronized(mapLock) {
+            val declared = declaredObject()
+            var changed = false
+            for (k in declared.keys().asSequence().toList()) {
+                if (!k.startsWith("$oldRepoId|")) continue
+                val nk = "$newRepoId|" + k.substringAfter("|")
+                if (!declared.has(nk)) declared.put(nk, declared.opt(k))
+                declared.remove(k)
+                changed = true
+            }
+            if (changed) {
+                prefs.setWrapper(KEY_DECLARED_API_NAMES, declared.toString())
+            }
+            val suppressed = suppressedObject()
+            changed = false
+            for (k in suppressed.keys().asSequence().toList()) {
+                if (!k.startsWith("$oldRepoId|")) continue
+                val nk = "$newRepoId|" + k.substringAfter("|")
+                if (!suppressed.has(nk)) suppressed.put(nk, suppressed.opt(k))
+                suppressed.remove(k)
+                changed = true
+            }
+            if (changed) {
+                prefs.setWrapper(KEY_SUPPRESSED_API_NAMES, suppressed.toString())
+            }
+        }
+    }
+
+    /** (v2.1.29 E-06) Whole remembered-names map for backup export.
+     * (repo-declared suppression) Filtered per plugin, so the
+     * snapshot / Admin collapse never carries a suppressed inner
+     * (provider count stays one row per plugin). */
+    fun providerApiNamesMap(): JSONObject {
+        val out = JSONObject(apiNamesObject().toString())
+        for (k in out.keys().asSequence().toList()) {
+            val rid = k.substringBefore("|", "")
+            val internal = k.substringAfter("|", "")
+            if (rid.isBlank() || internal.isBlank()) continue
+            val kept = filterDeclaredApiNames(
+                rid, internal, nameListOf(out.optJSONArray(k)),
+            )
+            if (kept.isEmpty()) out.remove(k)
+            else out.put(k, JSONArray(kept))
+        }
+        return out
+    }
 
     /** (v2.1.29 E-06) Merge imported remembered names (union per key). */
     fun mergeProviderApiNames(incoming: JSONObject?): Int {
@@ -2103,8 +2530,19 @@ class EngineStore(context: Context) : HomeSettings {
                     for (i in 0 until cur.length()) cur.str(i).takeIf { it.isNotBlank() }?.let { names += it }
                 }
                 for (i in 0 until inc.length()) inc.str(i).takeIf { it.isNotBlank() }?.let { names += it }
-                if (names.isNotEmpty()) {
-                    obj.put(k, JSONArray(names.toList()))
+                // (repo-declared suppression) An old snapshot's
+                // remembered names must not resurrect a suppressed
+                // inner on this device.
+                val kept = filterDeclaredApiNames(
+                    k.substringBefore("|", ""),
+                    k.substringAfter("|", ""),
+                    names.toList(),
+                )
+                if (kept.isNotEmpty()) {
+                    obj.put(k, JSONArray(kept))
+                    merged++
+                } else if (obj.has(k)) {
+                    obj.remove(k)
                     merged++
                 }
             }
@@ -2126,6 +2564,11 @@ class EngineStore(context: Context) : HomeSettings {
         providerEntries re-reads do not rewrite prefs every time. */
     fun rememberProviderApiNames(repoId: String, internalName: String, apiNames: List<String>) {
         if (apiNames.isEmpty()) return
+        // (repo-declared suppression) Only declared-allowed names
+        // are ever remembered; the suppressed remainder is learned
+        // by filterDeclaredApiNames for (repoId, name)-only paths.
+        val keptNames = filterDeclaredApiNames(repoId, internalName, apiNames)
+        if (keptNames.isEmpty()) return
         val key = "$repoId|$internalName"
         synchronized(mapLock) {
             val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES)
@@ -2137,8 +2580,8 @@ class EngineStore(context: Context) : HomeSettings {
             val current = obj.optJSONArray(key)?.let { arr ->
                 (0 until arr.length()).map { arr.str(it) }
             } ?: emptyList()
-            if (current.toSet() == apiNames.toSet()) return
-            obj.put(key, JSONArray(apiNames))
+            if (current.toSet() == keptNames.toSet()) return
+            obj.put(key, JSONArray(keptNames))
             prefs.setWrapper(KEY_PROVIDER_API_NAMES, obj.toString())
         }
     }
@@ -2204,6 +2647,7 @@ class EngineStore(context: Context) : HomeSettings {
 
     /** Drop all provider state for one repo (called on repoRemove). */
     fun clearRepoState(repoId: String) {
+        clearDeclaredApiNamesForRepo(repoId)
         room.deleteProvidersForRepo(repoId)
         // (cache audit) The remembered API-names map kept this repo's
         // entries forever (and they ride every backup/cloud snapshot
@@ -2329,6 +2773,7 @@ class EngineStore(context: Context) : HomeSettings {
      * rekeyProviderRows — see the coordinator's patch note. */
     fun rekeyProviderApiNames(oldRepoId: String, newRepoId: String) {
         if (oldRepoId == newRepoId) return
+        rekeyDeclaredApiNames(oldRepoId, newRepoId)
         synchronized(mapLock) {
             val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES) ?: return
             val obj = try {
@@ -2970,6 +3415,8 @@ class EngineStore(context: Context) : HomeSettings {
     /** While locked, only configured providers are visible.
      * Unlocked (the default for everyone): everything visible. */
     fun adminProviderVisible(repoId: String, name: String): Boolean {
+        // (repo-declared suppression) Never visible, locked or not.
+        if (isSuppressedApi(repoId, name)) return false
         if (!providersLocked()) return true
         val entry = lockSnapshot() ?: return false
         val repos = entry.optJSONArray("repos")
@@ -3081,6 +3528,9 @@ class EngineStore(context: Context) : HomeSettings {
      * through the account snapshot alone. */
     fun recordAdminProvider(email: String, repoId: String, name: String, on: Boolean) {
         if (repoId.isBlank() || name.isBlank() || email.isBlank()) return
+        // (repo-declared suppression) Admin config never records
+        // a suppressed inner as configured.
+        if (isSuppressedApi(repoId, name)) return
         val current = stringListOf(adminLockEntry(email)?.optJSONArray("keys"))
         // Already in the desired state: return before the
         // move-to-end below can reorder (and bump configAt) on
