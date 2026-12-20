@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.10.2-00C2A8.svg" alt="Version 2.10.2" />
+  <img src="https://img.shields.io/badge/version-2.10.3--test1-00C2A8.svg" alt="Version 2.10.3-test1" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,10 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.10.3-test1
+
+- Test build: See All lists, large-provider performance, Smart DNS and bypass, portrait playback, provider posters and popup fixes.
+
 ## What's new in v2.10.2
 
 - Mirror providers play more reliably: streams that
@@ -130,18 +134,5 @@ official website, and check the hash matches the release notes.
   offline apply in full when the app comes back online.
 - Deleted repositories and removed providers stay
   deleted across sync, profiles and restores.
-- Stability and bug fixes throughout.
-
-## What's new in v2.10.0
-
-- Mirror providers (Netflix, Prime Video, Hotstar,
-  Disney, Marvel, Star Wars, Pixar) recover from dead
-  stream servers automatically: when a title's stream
-  host stops answering, the app finds a working host
-  for the same stream and plays it — no more instant
-  "Playback error" on those titles.
-- Playback recovery no longer repeats the same dead
-  server again and again; if a stream truly cannot
-  play, the error now shows quickly and honestly.
 - Stability and bug fixes throughout.
 
