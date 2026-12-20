@@ -64,6 +64,23 @@ class EngineStore(context: Context) : HomeSettings {
             (owner: UHDmovies/CineFreak kept coming back in Providers).
             Cleared when the manifest lists the provider again. */
         private const val KEY_REMOVED_PROVIDERS = "zayn/removedProviders"
+        /** Repo deletion tombstones / explicit-add stamps:
+         * canonicalUrl -> epoch ms. Prefs-backed like
+         * [KEY_REMOVED_PROVIDERS] (wipeAccountData already
+         * treated repoTombstones as a prefs wrapper). */
+        private const val KEY_REPO_TOMBSTONES = "zayn/repoTombstones"
+        private const val KEY_REPO_ADDED_AT = "zayn/repoAddedAt"
+        /** JSON maps that live in prefs, NOT Room. readJsonMap /
+         * writeJsonMap used to fall through to Room for these
+         * keys, where unknown keys read empty and writes were
+         * dropped — so export carried no provider tombstones
+         * and import merged them into a store nothing enforced
+         * from, while tombstoneProviderKeys/isProviderTombstoned
+         * used prefs. One store now: prefs (see
+         * providerTombstones()). */
+        private val PREFS_JSON_MAP_KEYS = setOf(
+            KEY_REMOVED_PROVIDERS, KEY_REPO_TOMBSTONES, KEY_REPO_ADDED_AT,
+        )
         /** (v2.7.1 ban popup) Last-known banned state of the signed-in
             cloud account: {"name","email","at"}. Deliberately NOT a
             setting: it must not ride backup/cloud sync, settings
@@ -1080,7 +1097,24 @@ class EngineStore(context: Context) : HomeSettings {
                 // must not resurrect a removed provider. A decision
                 // NEWER than the removal (provider re-added + toggled
                 // on another device) still applies.
-                if (isProviderTombstoned(k, incomingAt)) continue
+                if (isProviderTombstoned(k, incomingAt)) {
+                    // Gate is not enough when the LOCAL row is the
+                    // stale ON (removal landed via tombstone merge
+                    // only): force it OFF at the tombstone time,
+                    // unless a local decision newer than the
+                    // tombstone proves a re-add + toggle here.
+                    val localRow = room.providerRow(k)
+                    val tombAt = providerTombstoneAt(k)
+                    if (localRow != null && localRow.on &&
+                        tombAt >= localRow.updatedAt
+                    ) {
+                        room.upsertProvider(
+                            localRow.copy(on = false, updatedAt = tombAt),
+                        )
+                        applied += k
+                    }
+                    continue
+                }
                 val local = room.providerRow(k)
                 when {
                     local == null -> {
@@ -1114,11 +1148,27 @@ class EngineStore(context: Context) : HomeSettings {
         val changed = mutableListOf<String>()
         synchronized(mapLock) {
             for (row in room.providerRows()) {
-                val wantOn = on.optBoolean(row.key, false)
+                var wantOn = on.optBoolean(row.key, false)
                 // (v2.2.0) Absent from this profile's bundle = never
                 // decided here: zero the time so another profile's
                 // decision cannot force APIs OFF via the mirror.
-                val wantAt = if (at.has(row.key)) at.optLong(row.key, 0L) else 0L
+                var wantAt = if (at.has(row.key)) at.optLong(row.key, 0L) else 0L
+                // A tombstoned provider stays OFF even when this
+                // profile's bundle still carries it ON from before
+                // the removal — the new-row gate below never saw
+                // existing rows, so a profile switch resurrected
+                // removed providers. A bundle decision NEWER than
+                // the tombstone (re-added + toggled) still wins.
+                // The OFF decision time is the tombstone time, so
+                // the captured bundle/export cannot re-export the
+                // stale ON decision.
+                val tombAt = providerTombstoneAt(row.key)
+                if (tombAt > 0L && wantAt <= tombAt) {
+                    wantOn = false
+                    if (wantAt > 0L || on.has(row.key)) {
+                        wantAt = maxOf(wantAt, tombAt)
+                    }
+                }
                 if (row.on != wantOn || row.updatedAt != wantAt) {
                     room.upsertProvider(row.copy(on = wantOn, updatedAt = wantAt))
                     if (row.on != wantOn) changed += row.key
@@ -1238,17 +1288,149 @@ class EngineStore(context: Context) : HomeSettings {
         }
     }
 
+    // ---- provider tombstones: ONE prefs store ----
+    // Enforcement (isProviderTombstoned), export (ZaynBackup) and
+    // import (readJsonMap/writeJsonMap + mergeProviderTombstones)
+    // all read/write this map. Before, export/import went through
+    // readJsonMap/writeJsonMap, which fell through to Room for
+    // "zayn/removedProviders" — unknown key there: reads empty,
+    // writes dropped — so tombstones never travelled and an
+    // imported tombstone never enforced. Legacy Room rows (if an
+    // older build ever landed any) are max-merged into prefs on
+    // first read and persisted, so nothing is lost in the unify.
+
+    /** Epoch-ms value of one tombstone-map entry, tolerating the
+     * shapes older writers used: a bare number, {"v": ms}, or
+     * {"deletedAt"/"removedAt"/"at": ms}. 0 = no usable stamp. */
+    private fun tombstoneStampOf(value: Any?): Long = when (value) {
+        is Number -> value.toLong()
+        is JSONObject -> listOf("deletedAt", "removedAt", "at", "v")
+            .firstNotNullOfOrNull { k ->
+                (value.opt(k) as? Number)?.toLong()?.takeIf { it > 0L }
+            } ?: 0L
+        is String -> value.toLongOrNull() ?: 0L
+        else -> 0L
+    }
+
+    // isProviderTombstoned runs per provider row in merges /
+    // profile applies: cache the parsed map by its raw prefs
+    // string (any write changes the raw and invalidates), and
+    // do the legacy Room merge once per key per process.
+    private val prefsMapCache = HashMap<String, Pair<String?, JSONObject>>()
+    private val prefsMapLegacyMerged = mutableSetOf<String>()
+
+    /** Prefs JSON map for [key] (one of PREFS_JSON_MAP_KEYS),
+     * max-merged with any legacy Room copy of the same key.
+     * The merged result is persisted back to prefs when the
+     * legacy copy contributed anything. Caller holds mapLock
+     * or accepts the synchronized block inside. */
+    private fun prefsJsonMap(key: String): JSONObject = synchronized(mapLock) {
+        val raw = prefs.getWrapper(key)
+        val cached = prefsMapCache[key]
+        if (cached != null && cached.first == raw &&
+            key in prefsMapLegacyMerged
+        ) {
+            return@synchronized JSONObject(cached.second.toString())
+        }
+        val out = try {
+            JSONObject(raw ?: "{}")
+        } catch (e: Exception) {
+            JSONObject()
+        }
+        // Normalise stored values to bare epoch-ms numbers.
+        val storedKeys = out.keys().asSequence().toList()
+        var changed = false
+        for (k in storedKeys) {
+            val at = tombstoneStampOf(out.opt(k))
+            if (at <= 0L) {
+                out.remove(k)
+                changed = true
+            } else if (out.opt(k) !is Number) {
+                out.put(k, at)
+                changed = true
+            }
+        }
+        // Legacy Room merge: max stamp wins per key.
+        if (key !in prefsMapLegacyMerged) {
+            try {
+                val legacy = room.readJsonMap(key)
+                val legacyKeys = legacy.keys()
+                while (legacyKeys.hasNext()) {
+                    val k = legacyKeys.next()
+                    val at = tombstoneStampOf(legacy.opt(k))
+                    if (at > out.optLong(k, 0L)) {
+                        out.put(k, at)
+                        changed = true
+                    }
+                }
+            } catch (e: Exception) {
+            }
+            prefsMapLegacyMerged += key
+        }
+        if (changed) prefs.setWrapper(key, out.toString())
+        prefsMapCache[key] = prefs.getWrapper(key) to JSONObject(out.toString())
+        out
+    }
+
+    private fun writePrefsJsonMap(key: String, map: JSONObject) {
+        synchronized(mapLock) {
+            val out = JSONObject()
+            val keys = map.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val at = tombstoneStampOf(map.opt(k))
+                if (k.isNotBlank() && at > 0L) out.put(k, at)
+            }
+            prefs.setWrapper(key, out.toString())
+        }
+    }
+
+    /** The unified removed-provider tombstones:
+     * "<repoId>|<name>" / "<repoId>|@<internalName>" -> removedAt.
+     * This is the map export carries as "provTombstones". */
+    fun providerTombstones(): JSONObject = prefsJsonMap(KEY_REMOVED_PROVIDERS)
+
+    /** Removal time for [key], or 0 when not tombstoned. */
+    fun providerTombstoneAt(key: String): Long =
+        providerTombstones().optLong(key, 0L)
+
+    /** Max-wins merge of imported tombstones into the unified
+     * prefs store (the import half of the unify; readJsonMap /
+     * writeJsonMap on "zayn/removedProviders" land here too).
+     * Returns how many entries were added/raised. */
+    fun mergeProviderTombstones(incoming: JSONObject?): Int {
+        if (incoming == null || incoming.length() == 0) return 0
+        synchronized(mapLock) {
+            val local = providerTombstones()
+            var changed = 0
+            val keys = incoming.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.contains("|")) continue
+                val at = tombstoneStampOf(incoming.opt(k))
+                if (at > local.optLong(k, 0L)) {
+                    local.put(k, at)
+                    changed++
+                }
+            }
+            if (changed > 0) {
+                prefs.setWrapper(KEY_REMOVED_PROVIDERS, local.toString())
+            }
+            return changed
+        }
+    }
+
     /** (v2.6.4 removed-provider reconcile) Record tombstones for
         provider keys a successful manifest no longer lists, so an
         older cloud/profile snapshot cannot resurrect them. */
     fun tombstoneProviderKeys(keys: Collection<String>) {
         if (keys.isEmpty()) return
         synchronized(mapLock) {
-            val obj = try {
-                JSONObject(prefs.getWrapper(KEY_REMOVED_PROVIDERS) ?: "{}")
-            } catch (e: Exception) { JSONObject() }
+            val obj = providerTombstones()
             val now = System.currentTimeMillis()
-            for (k in keys) obj.put(k, now)
+            for (k in keys) {
+                if (k.isNotBlank() && now > obj.optLong(k, 0L)) obj.put(k, now)
+            }
             prefs.setWrapper(KEY_REMOVED_PROVIDERS, obj.toString())
         }
     }
@@ -1257,8 +1439,7 @@ class EngineStore(context: Context) : HomeSettings {
     fun clearProviderTombstones(keys: Collection<String>) {
         if (keys.isEmpty()) return
         synchronized(mapLock) {
-            val raw = prefs.getWrapper(KEY_REMOVED_PROVIDERS) ?: return
-            val obj = try { JSONObject(raw) } catch (e: Exception) { return }
+            val obj = providerTombstones()
             var changed = false
             for (k in keys) if (obj.has(k)) { obj.remove(k); changed = true }
             if (changed) prefs.setWrapper(KEY_REMOVED_PROVIDERS, obj.toString())
@@ -1268,10 +1449,294 @@ class EngineStore(context: Context) : HomeSettings {
     /** True when [key] was removed from its repo manifest at/after
         [incomingAt] (0 = untimestamped snapshot: tombstone wins). */
     fun isProviderTombstoned(key: String, incomingAt: Long): Boolean {
-        val raw = prefs.getWrapper(KEY_REMOVED_PROVIDERS) ?: return false
-        val obj = try { JSONObject(raw) } catch (e: Exception) { return false }
-        val removedAt = obj.optLong(key, 0L)
+        val removedAt = providerTombstoneAt(key)
         return removedAt > 0L && incomingAt <= removedAt
+    }
+
+    // ---- tombstone scrub helpers (export / bundle hygiene) ----
+    // A key is scrubbed when a tombstone exists at/after its
+    // decision time in [atMap] (missing decision = 0 = scrub).
+    // A decision NEWER than the tombstone is a re-add + toggle
+    // and is always kept.
+
+    /** Remove tombstoned entries from [provOn] and/or [provOnAt]
+     * in place. Returns entries removed. */
+    fun scrubTombstonedProviderMaps(
+        provOn: JSONObject?,
+        provOnAt: JSONObject?,
+    ): Int {
+        if (provOn == null && provOnAt == null) return 0
+        val tombstones = providerTombstones()
+        if (tombstones.length() == 0) return 0
+        var removed = 0
+        for (map in listOfNotNull(provOn, provOnAt)) {
+            val keys = map.keys().asSequence().toList()
+            for (k in keys) {
+                val tombAt = tombstones.optLong(k, 0L)
+                if (tombAt <= 0L) continue
+                val decisionAt = provOnAt?.optLong(k, 0L) ?: 0L
+                if (decisionAt <= tombAt) {
+                    map.remove(k)
+                    removed++
+                }
+            }
+        }
+        return removed
+    }
+
+    /** [order] without tombstoned provider keys (decision times
+     * from [atMap] when given). Non-provider entries are kept. */
+    fun scrubTombstonedProviderOrder(
+        order: JSONArray?,
+        atMap: JSONObject? = null,
+    ): JSONArray {
+        val out = JSONArray()
+        if (order == null) return out
+        val tombstones = providerTombstones()
+        for (i in 0 until order.length()) {
+            val k = order.str(i)
+            if (k.isBlank()) continue
+            val tombAt = tombstones.optLong(k, 0L)
+            val decisionAt = atMap?.optLong(k, 0L) ?: 0L
+            if (tombAt > 0L && decisionAt <= tombAt) continue
+            out.put(k)
+        }
+        return out
+    }
+
+    /** [saved] provider key, or "" when it is tombstoned. */
+    fun scrubTombstonedSavedProvider(
+        saved: String,
+        atMap: JSONObject? = null,
+    ): String {
+        if (saved.isBlank()) return saved
+        val tombAt = providerTombstoneAt(saved)
+        val decisionAt = atMap?.optLong(saved, 0L) ?: 0L
+        return if (tombAt > 0L && decisionAt <= tombAt) "" else saved
+    }
+
+    /** Scrub tombstoned provider keys out of a settings object
+     * in place: providerOrder, savedProvider, providerPin keys
+     * and the admin-config mirror (providerConfigKeys).
+     * Returns entries removed/cleared. */
+    fun scrubTombstonedProviderSettings(
+        settings: JSONObject?,
+        atMap: JSONObject? = null,
+    ): Int {
+        if (settings == null) return 0
+        var removed = 0
+        val order = settings.optJSONArray("providerOrder")
+        if (order != null) {
+            val kept = scrubTombstonedProviderOrder(order, atMap)
+            removed += order.length() - kept.length()
+            settings.put("providerOrder", kept)
+        }
+        val saved = settings.str("savedProvider", "")
+        if (saved.isNotBlank() &&
+            scrubTombstonedSavedProvider(saved, atMap).isBlank()
+        ) {
+            settings.put("savedProvider", "")
+            removed++
+        }
+        val configKeys = settings.optJSONArray("providerConfigKeys")
+        if (configKeys != null) {
+            val kept = scrubTombstonedProviderOrder(configKeys, atMap)
+            removed += configKeys.length() - kept.length()
+            settings.put("providerConfigKeys", kept)
+        }
+        val pin = settings.optJSONObject("providerPin")
+        if (pin != null) {
+            val tombstones = providerTombstones()
+            for (k in pin.keys().asSequence().toList()) {
+                val tombAt = tombstones.optLong(k, 0L)
+                val decisionAt = atMap?.optLong(k, 0L) ?: 0L
+                if (tombAt > 0L && decisionAt <= tombAt) {
+                    pin.remove(k)
+                    removed++
+                }
+            }
+        }
+        return removed
+    }
+
+    // ---- purge helpers (live state + admin config) ----
+    // Profile-bundle halves live in ZaynProfiles
+    // (purgeProviderKeysFromBundles / purgeRepoFromBundles);
+    // a full purge calls both. These helpers never tombstone
+    // unless asked: a plain repo delete must not block a later
+    // re-add, while a manifest removal must (tombstone = true).
+
+    /** Remove [keys] from the admin provider configuration of
+     * EVERY account entry (the lock map is per-account; a
+     * removed provider must not stay visible under any of
+     * them), bumping configAt so the change syncs, and mirror
+     * the signed-in account into settings. Returns accounts
+     * changed. */
+    fun purgeProviderKeysFromAdminConfig(keys: Collection<String>): Int {
+        val doomed = keys.filter { it.isNotBlank() }.toSet()
+        if (doomed.isEmpty()) return 0
+        var accountsChanged = 0
+        synchronized(sharedMapLock) {
+            val map = adminLockMap()
+            val emails = map.keys().asSequence().toList()
+            for (email in emails) {
+                val entry = map.optJSONObject(email) ?: continue
+                val arr = entry.optJSONArray("keys") ?: continue
+                val kept = (0 until arr.length()).map { arr.str(it) }
+                    .filter { it.isNotBlank() && it !in doomed }
+                if (kept.size != arr.length()) {
+                    entry.put("keys", JSONArray(kept))
+                    entry.put("configAt", System.currentTimeMillis())
+                    accountsChanged++
+                }
+            }
+            if (accountsChanged > 0) {
+                prefs.setWrapper("zayn/adminLock", map.toString())
+                lockSnapAt = 0L
+            }
+        }
+        if (accountsChanged > 0) mirrorProviderConfigSettings(currentCloudEmail())
+        // Settings mirror may carry the keys even with no lock
+        // entry (fresh device snapshot): scrub it directly too.
+        val mirror = getSettingStringList("providerConfigKeys", emptyList())
+        val keptMirror = mirror.filter { it !in doomed }
+        if (keptMirror != mirror) {
+            setSetting("providerConfigKeys", JSONArray(keptMirror))
+        }
+        return accountsChanged
+    }
+
+    /** Remove one repo (its repo record + every provider key)
+     * from the admin configuration of EVERY account entry.
+     * forgetAdminRepo(email, repoId) remains the single-account
+     * form. Returns accounts changed. */
+    fun purgeRepoFromAdminConfig(repoId: String): Int {
+        if (repoId.isBlank()) return 0
+        var accountsChanged = 0
+        synchronized(sharedMapLock) {
+            val map = adminLockMap()
+            val emails = map.keys().asSequence().toList()
+            for (email in emails) {
+                val entry = map.optJSONObject(email) ?: continue
+                var changed = false
+                val repos = entry.optJSONArray("repos")
+                if (repos != null) {
+                    val kept = (0 until repos.length()).map { repos.str(it) }
+                        .filter { it.isNotBlank() && it != repoId }
+                    if (kept.size != repos.length()) {
+                        entry.put("repos", JSONArray(kept))
+                        changed = true
+                    }
+                }
+                val keys = entry.optJSONArray("keys")
+                if (keys != null) {
+                    val kept = (0 until keys.length()).map { keys.str(it) }
+                        .filter { it.isNotBlank() && !it.startsWith("$repoId|") }
+                    if (kept.size != keys.length()) {
+                        entry.put("keys", JSONArray(kept))
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    entry.put("configAt", System.currentTimeMillis())
+                    accountsChanged++
+                }
+            }
+            if (accountsChanged > 0) {
+                prefs.setWrapper("zayn/adminLock", map.toString())
+                lockSnapAt = 0L
+            }
+        }
+        if (accountsChanged > 0) mirrorProviderConfigSettings(currentCloudEmail())
+        val mirrorKeys = getSettingStringList("providerConfigKeys", emptyList())
+        val keptKeys = mirrorKeys.filter { !it.startsWith("$repoId|") }
+        if (keptKeys != mirrorKeys) {
+            setSetting("providerConfigKeys", JSONArray(keptKeys))
+        }
+        val mirrorRepos = getSettingStringList("providerConfigRepos", emptyList())
+        val keptRepos = mirrorRepos.filter { it != repoId }
+        if (keptRepos != mirrorRepos) {
+            setSetting("providerConfigRepos", JSONArray(keptRepos))
+        }
+        return accountsChanged
+    }
+
+    /** Purge provider [keys] ("<repoId>|<name>", "@<internal>"
+     * forms accepted) from live state: Room rows deleted,
+     * providerOrder/savedProvider/providerPin scrubbed, admin
+     * config purged for every account, remembered API names
+     * forgotten for "@" keys. With [tombstone] the keys are
+     * also tombstoned so snapshots cannot resurrect them.
+     * Returns keys that had a live row or were ON. Profile
+     * bundles are ZaynProfiles' half — call
+     * purgeProviderKeysFromBundles with the same keys. */
+    fun purgeProviderKeys(
+        keys: Collection<String>,
+        tombstone: Boolean = false,
+    ): List<String> {
+        val doomed = keys.filter { it.contains("|") }.toSet()
+        if (doomed.isEmpty()) return emptyList()
+        if (tombstone) tombstoneProviderKeys(doomed)
+        val hadRow = mutableListOf<String>()
+        synchronized(mapLock) {
+            for (k in doomed) {
+                if (room.providerRow(k) != null) hadRow += k
+                ZaynDatabase.get(context).providerDao().delete(k)
+            }
+        }
+        val order = getSettingStringList("providerOrder", emptyList())
+        val keptOrder = order.filter { it !in doomed }
+        if (keptOrder != order) setSetting("providerOrder", JSONArray(keptOrder))
+        if (getSettingString("savedProvider", "") in doomed) {
+            setSetting("savedProvider", "")
+        }
+        for (k in doomed) {
+            val name = k.substringAfter("|")
+            if (name.startsWith("@")) {
+                forgetProviderApiNames(k.substringBefore("|"), name.removePrefix("@"))
+            }
+        }
+        purgeProviderKeysFromAdminConfig(doomed)
+        return hadRow
+    }
+
+    /** Purge every provider of [repoId] from live state + admin
+     * config (rows, order, saved, API names, config keys/repos).
+     * Global-delete helper only — a per-profile repo delete is
+     * hiddenRepos, never this. hiddenRepos itself is left
+     * alone so profile isolation survives a later re-add.
+     * Returns live provider keys removed. Bundles:
+     * ZaynProfiles.purgeRepoFromBundles. */
+    fun purgeRepoProviderState(repoId: String): List<String> {
+        if (repoId.isBlank()) return emptyList()
+        val removed = synchronized(mapLock) {
+            val keys = room.providerRows()
+                .map { it.key }
+                .filter { it.startsWith("$repoId|") }
+            room.deleteProvidersForRepo(repoId)
+            keys
+        }
+        val order = getSettingStringList("providerOrder", emptyList())
+        val keptOrder = order.filter { !it.startsWith("$repoId|") }
+        if (keptOrder != order) setSetting("providerOrder", JSONArray(keptOrder))
+        if (getSettingString("savedProvider", "").startsWith("$repoId|")) {
+            setSetting("savedProvider", "")
+        }
+        // Remembered API names for the repo (clearRepoState's
+        // other half, without deleting rows twice).
+        synchronized(mapLock) {
+            val obj = JSONObject(apiNamesObject().toString())
+            val doomed = obj.keys().asSequence()
+                .filter { it.startsWith("$repoId|") }.toList()
+            if (doomed.isNotEmpty()) {
+                doomed.forEach { obj.remove(it) }
+                prefs.setWrapper(KEY_PROVIDER_API_NAMES, obj.toString())
+                apiNamesCacheRaw = null
+                apiNamesCacheObj = null
+            }
+        }
+        purgeRepoFromAdminConfig(repoId)
+        return removed
     }
 
     /** (v2.6.4) Forget remembered MainAPI names of a removed plugin. */
@@ -1616,6 +2081,9 @@ class EngineStore(context: Context) : HomeSettings {
     fun readJsonMap(key: String): JSONObject {
         return when (key) {
             KEY_ACCOUNTS -> secure.accountsMap()
+            // Prefs-backed tombstone/stamp maps (unified store;
+            // legacy Room copy max-merged in prefsJsonMap).
+            in PREFS_JSON_MAP_KEYS -> prefsJsonMap(key)
             KEY_PROV_ON, KEY_PROV_AUTO_OFF, KEY_PROV_HEALTH, KEY_PROV_HEALTH_DETAIL -> {
                 val out = JSONObject()
                 for (row in room.providerRows()) {
@@ -1641,6 +2109,11 @@ class EngineStore(context: Context) : HomeSettings {
 
     fun writeJsonMap(key: String, map: JSONObject) {
         when (key) {
+            // Whole-map replace of a prefs tombstone/stamp map:
+            // import merges max-wins into the read map first,
+            // and clearRepoTombstone relies on a removed key
+            // staying removed, so this must not max-merge.
+            in PREFS_JSON_MAP_KEYS -> writePrefsJsonMap(key, map)
             KEY_ACCOUNTS -> {
                 // Per-entry upsert (no deletion — a restore never writes
                 // accounts; this path exists for API compat only).
@@ -1697,6 +2170,10 @@ class EngineStore(context: Context) : HomeSettings {
     fun mapEntry(key: String, entryId: String): JSONObject? {
         return when (key) {
             KEY_ACCOUNTS -> secure.accountEntry(entryId)
+            in PREFS_JSON_MAP_KEYS -> {
+                val at = prefsJsonMap(key).optLong(entryId, 0L)
+                if (at > 0L) JSONObject().put(entryId, at) else null
+            }
             KEY_PROV_ON, KEY_PROV_AUTO_OFF, KEY_PROV_HEALTH, KEY_PROV_HEALTH_DETAIL -> {
                 val row = room.providerRow(entryId) ?: return null
                 when (key) {
@@ -1717,6 +2194,17 @@ class EngineStore(context: Context) : HomeSettings {
     fun putMapEntry(key: String, entryId: String, entry: JSONObject) {
         when (key) {
             KEY_ACCOUNTS -> secure.putAccount(entryId, entry)
+            in PREFS_JSON_MAP_KEYS -> synchronized(mapLock) {
+                val at = tombstoneStampOf(entry.opt(entryId))
+                    .takeIf { it > 0L } ?: tombstoneStampOf(entry)
+                if (at > 0L) {
+                    val map = prefsJsonMap(key)
+                    if (at > map.optLong(entryId, 0L)) {
+                        map.put(entryId, at)
+                        prefs.setWrapper(key, map.toString())
+                    }
+                }
+            }
             KEY_PROV_ON, KEY_PROV_AUTO_OFF, KEY_PROV_HEALTH, KEY_PROV_HEALTH_DETAIL -> {
                 synchronized(mapLock) {
                     val row = room.providerRow(entryId)
@@ -1737,6 +2225,13 @@ class EngineStore(context: Context) : HomeSettings {
     fun removeMapEntry(key: String, entryId: String) {
         when (key) {
             KEY_ACCOUNTS -> secure.removeAccount(entryId)
+            in PREFS_JSON_MAP_KEYS -> synchronized(mapLock) {
+                val map = prefsJsonMap(key)
+                if (map.has(entryId)) {
+                    map.remove(entryId)
+                    prefs.setWrapper(key, map.toString())
+                }
+            }
             KEY_PROV_ON, KEY_PROV_AUTO_OFF, KEY_PROV_HEALTH, KEY_PROV_HEALTH_DETAIL -> {
                 // Removing one provider field clears that field only.
                 synchronized(mapLock) {
@@ -1873,7 +2368,7 @@ class EngineStore(context: Context) : HomeSettings {
         setCustomSites(JSONObject())
         for (k in listOf(
             KEY_PROVIDER_API_NAMES, KEY_REMOVED_PROVIDERS,
-            "zayn/repoTombstones", "zayn/profiles",
+            KEY_REPO_TOMBSTONES, KEY_REPO_ADDED_AT, "zayn/profiles",
             // (v2.9.0 F7/F19) Settings stamps, custom-site
             // tombstones and the shared HTTP cache are account
             // state too: the next account must not inherit the
@@ -2295,23 +2790,21 @@ class EngineStore(context: Context) : HomeSettings {
                 lockSnapAt = 0L
             }
             // Provider-removal tombstones key on repoId too.
-            val raw = prefs.getWrapper(KEY_REMOVED_PROVIDERS)
-            if (raw != null) {
-                try {
-                    val tomb = JSONObject(raw)
-                    val out = JSONObject()
-                    val ks = tomb.keys()
-                    while (ks.hasNext()) {
-                        val k = ks.next()
-                        val nk = if (k.startsWith("$oldRepoId|")) {
-                            "$newRepoId|" + k.substringAfter("|")
-                        } else k
-                        val at = tomb.optLong(k, 0L)
-                        if (at > out.optLong(nk, 0L)) out.put(nk, at)
-                    }
-                    prefs.setWrapper(KEY_REMOVED_PROVIDERS, out.toString())
-                } catch (e: Exception) {
+            // Unified read (legacy Room merged) so a fold cannot
+            // drop tombstones that only existed in the old store.
+            val tomb = providerTombstones()
+            if (tomb.length() > 0) {
+                val out = JSONObject()
+                val ks = tomb.keys()
+                while (ks.hasNext()) {
+                    val k = ks.next()
+                    val nk = if (k.startsWith("$oldRepoId|")) {
+                        "$newRepoId|" + k.substringAfter("|")
+                    } else k
+                    val at = tomb.optLong(k, 0L)
+                    if (at > out.optLong(nk, 0L)) out.put(nk, at)
                 }
+                prefs.setWrapper(KEY_REMOVED_PROVIDERS, out.toString())
             }
             // Custom-site tombstones likewise.
             val cs = customSiteTombstones()
