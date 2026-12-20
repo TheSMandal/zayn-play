@@ -1267,7 +1267,7 @@ class ZaynDownloads(
             val request = Request.Builder()
                 .url(link.url)
                 .apply {
-                    link.getAllHeaders().forEach { (k, v) -> header(k, v) }
+                    ZaynHeaderManager.headersFor(link).forEach { (k, v) -> header(k, v) }
                     if (downloaded > 0) header("Range", "bytes=$downloaded-")
                 }
                 .build()
@@ -1395,7 +1395,7 @@ class ZaynDownloads(
                     .url(link.url)
                     .method(method, null)
                     .apply {
-                        link.getAllHeaders().forEach { (k, v) -> header(k, v) }
+                        ZaynHeaderManager.headersFor(link).forEach { (k, v) -> header(k, v) }
                         if (range) header("Range", "bytes=0-0")
                     }
                     .build()
@@ -1849,7 +1849,7 @@ class ZaynDownloads(
     private fun fetchText(id: String, url: String, link: ExtractorLink): String {
         val request = Request.Builder()
             .url(url)
-            .apply { link.getAllHeaders().forEach { (k, v) -> header(k, v) } }
+            .apply { ZaynHeaderManager.headersFor(link).forEach { (k, v) -> header(k, v) } }
             .build()
         val call = downloadClient().newCall(request)
         trackCall(id, call)
@@ -1956,7 +1956,7 @@ class ZaynDownloads(
             val request = Request.Builder()
                 .url(url)
                 .apply {
-                    link.getAllHeaders().forEach { (k, v) -> header(k, v) }
+                    ZaynHeaderManager.headersFor(link).forEach { (k, v) -> header(k, v) }
                     if (partial > 0) header("Range", "bytes=$reqOffset-")
                     if (partial > 0 && validator != null) header("If-Range", validator)
                 }
