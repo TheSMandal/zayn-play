@@ -1883,6 +1883,60 @@ function detailHiddenRepos(holder) {
     .map((v) => v.trim().slice(0, 200)));
 }
 
+// (v2.10.1 identity split fix) The app's provOn keys hash the
+// CANONICAL repo URL (RepositoryManager.canonicalRepoUrl: trim,
+// strip query/fragment + trailing slashes, lowercase scheme/host,
+// strip default port, raw.githubusercontent.com folded to the
+// jsDelivr identity, path case preserved). The snapshot export
+// carried the ORIGINAL raw link in repos[].url and this worker
+// hashed that raw spelling, minting a phantom repo id: manifest
+// rows injected under the phantom id next to the real API rows
+// (15 plugins showed as 30 ON), and All ON flipped phantom rows
+// the app never reads. Replicate canonicalRepoUrl exactly and
+// hash only that form, for every spelling (raw / jsDelivr /
+// github web / bare host) after normalizeRepoInput.
+export function canonicalRepoUrl(rawUrl) {
+  let u = String(rawUrl || "").trim();
+  u = u.split("?")[0].split("#")[0];
+  while (u.length > 1 && u.endsWith("/")) u = u.slice(0, -1);
+  const schemeEnd = u.indexOf("://");
+  if (schemeEnd > 0) {
+    const scheme = u.slice(0, schemeEnd).toLowerCase();
+    const rest = u.slice(schemeEnd + 3);
+    const hostEnd = rest.indexOf("/");
+    let host = (hostEnd >= 0 ? rest.slice(0, hostEnd) : rest).toLowerCase();
+    const path = hostEnd >= 0 ? rest.slice(hostEnd) : "";
+    if (scheme === "https" && host.endsWith(":443")) host = host.slice(0, -4);
+    if (scheme === "http" && host.endsWith(":80")) host = host.slice(0, -3);
+    u = `${scheme}://${host}${path}`;
+  }
+  const m = u.match(
+    /^https?:\/\/raw\.githubusercontent\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+)\/(.*)$/);
+  if (m) {
+    const withoutRefs = m[3].replace(/^refs\/heads\//, "");
+    const branch = withoutRefs.split("/")[0];
+    const path = withoutRefs.slice(branch.length + 1);
+    u = path
+      ? `https://cdn.jsdelivr.net/gh/${m[1]}/${m[2]}@${branch}/${path}`
+      : `https://cdn.jsdelivr.net/gh/${m[1]}/${m[2]}@${branch}`;
+  }
+  return u;
+}
+
+// Canonical repo id for any URL spelling: normalize first
+// (github web / bare host -> raw manifest), then hash the
+// canonical identity — the exact id the app's provOn keys use.
+// A shortcode has no canonical URL until resolved; hashing the
+// code itself is only a placeholder the injection replaces with
+// the resolved manifest URL's id.
+export async function canonicalRepoIdForUrl(rawUrl) {
+  const normalized = normalizeRepoInput(rawUrl) ||
+    String(rawUrl || "").trim();
+  if (!normalized) return "";
+  const hex = await sha256Hex(canonicalRepoUrl(normalized));
+  return `repo-${hex.slice(0, 16)}`;
+}
+
 async function detailRepoNameMap(repos) {
   const map = {};
   for (const r of detailArr(repos)) {
@@ -1891,9 +1945,7 @@ async function detailRepoNameMap(repos) {
     const name = detailStr(repo.name, 200);
     if (!url || !name) continue;
     try {
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
-      const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-      map[`repo-${hex.slice(0, 16)}`] = name;
+      map[await canonicalRepoIdForUrl(url)] = name;
     } catch { /* name resolution is display-only; never fail detail */ }
   }
   return map;
@@ -1906,59 +1958,108 @@ async function detailRepoIdsByUrlAsync(repos) {
     const url = detailStr(repo.url, 500);
     if (!url) continue;
     try {
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
-      const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-      map[url] = `repo-${hex.slice(0, 16)}`;
+      map[url] = await canonicalRepoIdForUrl(url);
     } catch { /* display only */ }
   }
   return map;
 }
 
-function detailProvidersMerged(map, atMap, repoNames = {}, hiddenRepos = null) {
+// (v2.10.1) Plugin-row collapse: the app's provOn keys are
+// per-MainAPI names (CNC Verse alone is 7 inners), while the
+// manifest lists 15 PLUGINS. Merging provOn by exact name next
+// to injected plugin-name rows double-counted every plugin
+// whose display name differs from its API names (only 6 of 15
+// match exactly — 21 API rows + 15 plugin rows - 6 = 30 ON).
+// The admin list is therefore built from the manifest plugin
+// rows: one row per plugin, ON when any of its remembered API
+// names (snapshot providerApiNames, "<rid>|<internalName>" ->
+// [apiNames]) or its plugin-name key is ON — the app's own
+// plugin semantics (repoProvidersLocal rememberedOn). API keys
+// no plugin claims (manifest fetch failed, apiNames not yet
+// remembered) stay as honest rows of their own; keys under a
+// repo id that is not a known repo (phantom raw-hash ids from
+// before the canonical fix, deleted-repo leftovers) are
+// dropped when the known repo set is available.
+function detailProvidersMerged(map, atMap, repoNames = {}, hiddenRepos = null,
+    pluginRowsByRid = null, providerApiNames = null, knownRids = null) {
+  const provOn = detailObj(map);
+  const at = detailObj(atMap);
+  const apiNamesMap = detailObj(providerApiNames);
   const byName = new Map();
-  for (const [key, value] of Object.entries(detailObj(map))) {
-    const idx = key.indexOf("|");
-    const repoId = detailStr(idx >= 0 ? key.slice(0, idx) : "", 200);
-    // (v2.9.7) A repo deleted (hidden) in this profile must
-    // not list its providers in that profile's admin view.
-    if (hiddenRepos && repoId && hiddenRepos.has(repoId)) continue;
-    const name = detailStr(idx >= 0 ? key.slice(idx + 1) : key, 200).trim();
-    if (!name) continue;
+  const claimed = new Set();
+  const entryFor = (name, repoId) => {
     const id = name.toLowerCase();
     let entry = byName.get(id);
     if (!entry) {
       entry = {
-        repo_id: repoId,
-        repo_ids: [],
-        repo_names: [],
-        name,
-        on: 0,
-        toggled_at: 0,
+        repo_id: repoId, repo_ids: [], repo_names: [],
+        name, on: 0, toggled_at: 0,
       };
       byName.set(id, entry);
     }
-    if (repoId && !entry.repo_ids.includes(repoId)) entry.repo_ids.push(repoId);
+    if (repoId && !entry.repo_ids.includes(repoId)) {
+      entry.repo_ids.push(repoId);
+    }
     const repoName = repoNames[repoId];
-    if (repoName && !entry.repo_names.includes(repoName)) entry.repo_names.push(repoName);
+    if (repoName && !entry.repo_names.includes(repoName)) {
+      entry.repo_names.push(repoName);
+    }
+    if (!entry.repo_id && repoId) entry.repo_id = repoId;
+    return entry;
+  };
+  for (const [rid, plugins] of Object.entries(detailObj(pluginRowsByRid))) {
+    if (hiddenRepos && hiddenRepos.has(rid)) continue;
+    if (knownRids && knownRids.size && !knownRids.has(rid)) continue;
+    for (const plugin of detailArr(plugins)) {
+      const p = detailObj(plugin);
+      const name = detailStr(p.name, 200).trim();
+      if (!name) continue;
+      const internal = detailStr(p.internalName, 200).trim();
+      const apis = detailArr(apiNamesMap[`${rid}|${internal}`])
+        .filter((v) => typeof v === "string" && v.trim())
+        .map((v) => v.trim().slice(0, 200));
+      const names = [...new Set([name, ...apis])];
+      const entry = entryFor(name, rid);
+      for (const n of names) {
+        const key = `${rid}|${n}`;
+        claimed.add(key);
+        if (provOn[key] === true) entry.on = 1;
+        entry.toggled_at = Math.max(entry.toggled_at, detailNum(at[key]));
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(provOn)) {
+    if (claimed.has(key)) continue;
+    const idx = key.indexOf("|");
+    const repoId = detailStr(idx >= 0 ? key.slice(0, idx) : "", 200);
+    if (hiddenRepos && repoId && hiddenRepos.has(repoId)) continue;
+    if (knownRids && knownRids.size && repoId &&
+        !knownRids.has(repoId)) continue;
+    const name = detailStr(idx >= 0 ? key.slice(idx + 1) : key, 200).trim();
+    if (!name) continue;
+    const entry = entryFor(name, repoId);
     if (value === true) {
       entry.on = 1;
       entry.name = name; // prefer the ON copy's casing
-      if (!entry.repo_id) entry.repo_id = repoId;
     }
-    entry.toggled_at = Math.max(entry.toggled_at, detailNum(detailObj(atMap)[key]));
+    entry.toggled_at = Math.max(entry.toggled_at, detailNum(at[key]));
   }
   return [...byName.values()];
 }
-function detailProvidersOn(map, atMap, repoNames = {}, hiddenRepos = null) {
-  const all = detailProvidersMerged(map, atMap, repoNames, hiddenRepos);
+function detailProvidersOn(map, atMap, repoNames = {}, hiddenRepos = null,
+    pluginRowsByRid = null, providerApiNames = null, knownRids = null) {
+  const all = detailProvidersMerged(map, atMap, repoNames, hiddenRepos,
+    pluginRowsByRid, providerApiNames, knownRids);
   const on = all.filter((p) => p.on === 1);
   on.sort((a, b) => a.name.localeCompare(b.name));
   return { on: on.slice(0, 300), off_count: all.length - on.length };
 }
-// All providers (ON and OFF, deduped by name) so the admin control
-// tab can toggle any of them: ON first then by name.
-function detailProvidersAll(map, atMap, repoNames = {}, hiddenRepos = null) {
-  const all = detailProvidersMerged(map, atMap, repoNames, hiddenRepos);
+// All providers (ON and OFF, one row per plugin, deduped by
+// name) so the admin control tab can toggle any of them.
+function detailProvidersAll(map, atMap, repoNames = {}, hiddenRepos = null,
+    pluginRowsByRid = null, providerApiNames = null, knownRids = null) {
+  const all = detailProvidersMerged(map, atMap, repoNames, hiddenRepos,
+    pluginRowsByRid, providerApiNames, knownRids);
   all.sort((a, b) => a.name.localeCompare(b.name));
   return all.slice(0, 500);
 }
@@ -2146,19 +2247,8 @@ export function normalizeRepoInput(rawInput) {
 // are ONE repo — no duplicate card, delete/set-all still match.
 function repoIdentityNorm(rawUrl) {
   const normalized = normalizeRepoInput(rawUrl);
-  let u = (normalized || String(rawUrl || "").trim())
-    .toLowerCase().replace(/\/+$/, "");
-  const m = u.match(
-    /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/(.+)$/);
-  if (m) {
-    const rest = m[3].replace(/^refs\/heads\//, "");
-    const branch = rest.split("/")[0];
-    const path = rest.slice(branch.length + 1);
-    u = path
-      ? `https://cdn.jsdelivr.net/gh/${m[1]}/${m[2]}@${branch}/${path}`
-      : `https://cdn.jsdelivr.net/gh/${m[1]}/${m[2]}@${branch}`;
-  }
-  return u;
+  return canonicalRepoUrl(normalized || String(rawUrl || "").trim())
+    .toLowerCase();
 }
 
 // (v2.9.7 delete-stays-deleted) Snapshot repo tombstones
@@ -2331,6 +2421,10 @@ export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
   const manifest = await fetchManifestJson(
     url, MANIFEST_REPO_MAX_BYTES, fetchImpl);
   if (!manifest) return null;
+  // (v2.10.1) Keep internalName beside the display name: it is
+  // the key into the snapshot's providerApiNames map, which is
+  // how a plugin row collapses its per-API provOn keys (CNC
+  // Verse -> its 7 inners) into ONE admin row.
   const collect = (entries, into, seen) => {
     for (const entry of detailArr(entries)) {
       if (into.length >= MANIFEST_MAX_PROVIDERS) break;
@@ -2339,14 +2433,23 @@ export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
       const id = name.toLowerCase();
       if (seen.has(id)) continue;
       seen.add(id);
-      into.push(name);
+      const internalName = detailStr(detailObj(entry).internalName, 200).trim();
+      into.push({
+        name,
+        internalName: /[\u0000-\u001f\u007f|]/.test(internalName)
+          ? "" : internalName,
+      });
     }
   };
   // A repo URL pointing straight at a plugin list (bare array).
   if (Array.isArray(manifest)) {
-    const providers = [];
-    collect(manifest, providers, new Set());
-    return { name: "", description: "", iconUrl: "", providers };
+    const plugins = [];
+    collect(manifest, plugins, new Set());
+    return {
+      name: "", description: "", iconUrl: "",
+      providers: plugins.map((pl) => pl.name), plugins,
+      resolvedUrl: url,
+    };
   }
   const lists = detailArr(detailObj(manifest).pluginLists)
     .filter((v) => typeof v === "string" && v.trim())
@@ -2358,11 +2461,11 @@ export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
     .filter(Boolean);
   const fetched = await Promise.all(lists.map((listUrl) =>
     fetchManifestJson(listUrl, MANIFEST_LIST_MAX_BYTES, fetchImpl)));
-  const providers = [];
+  const plugins = [];
   const seen = new Set();
   for (const list of fetched) {
-    if (Array.isArray(list)) collect(list, providers, seen);
-    if (providers.length >= MANIFEST_MAX_PROVIDERS) break;
+    if (Array.isArray(list)) collect(list, plugins, seen);
+    if (plugins.length >= MANIFEST_MAX_PROVIDERS) break;
   }
   const rawIcon = detailStr(detailObj(manifest).iconUrl, 500).trim();
   return {
@@ -2372,7 +2475,11 @@ export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
     // admin card shows the real repo icon, never a placeholder
     // tile for a repo whose manifest was fetched.
     iconUrl: /^https:\/\//i.test(rawIcon) ? rawIcon : "",
-    providers,
+    providers: plugins.map((pl) => pl.name),
+    plugins,
+    // The manifest URL actually fetched (shortcode resolved):
+    // its canonical hash is the repo id the app will store.
+    resolvedUrl: url,
   };
 }
 
@@ -2386,22 +2493,19 @@ export async function fetchRepoManifestProviders(rawUrl, fetchImpl = fetch) {
 // Never throws: a failed fetch simply injects nothing.
 export async function injectManifestProviders(
   snap, repoUrls, repoIdByUrl = {}, fetchImpl = fetch,
-  allowNorms = null) {
+  allowNorms = null, targetOpts = null) {
   const info = {};
   const root = detailObj(snap);
-  const holders = [root];
+  const activeId = detailStr(detailObj(root.profiles).activeId, 100);
+  // Holders with their profile identity: root is the active
+  // profile's mirror, each bundle is its own profile.
+  const holders = [{ id: activeId, holder: root, isRoot: true }];
   for (const prof of detailArr(detailObj(root.profiles).profiles)) {
     const pr = detailObj(prof);
     if (!pr.bundle || typeof pr.bundle !== "object") pr.bundle = {};
-    holders.push(pr.bundle);
+    holders.push({ id: detailStr(pr.id, 100), holder: pr.bundle });
   }
   const normUrl = repoIdentityNorm;
-  const snapshotRepos = new Map();
-  for (const r of detailArr(root.repos)) {
-    const repo = detailObj(r);
-    const u = detailStr(repo.url, 500).trim();
-    if (u) snapshotRepos.set(normUrl(u), repo);
-  }
   const unique = new Map();
   for (const raw of detailArr(repoUrls)) {
     const url = detailStr(raw, 500).trim();
@@ -2413,39 +2517,77 @@ export async function injectManifestProviders(
   // caller proved an explicit newer admin re-add (allowNorms).
   const tombstones = repoTombstoneMap(root);
   const addedAtByNorm = snapshotRepoAddedAt(root);
+  const targetsByNorm = targetOpts && targetOpts.byNorm;
+  const targetsByRid = targetOpts && targetOpts.byRid;
   const jobs = [];
   for (const [norm, url] of unique) {
-    const repoId = repoIdByUrl[url] || "";
-    // Shortcodes resolve inside fetchRepoManifestProviders.
-    if (!repoId || !normalizeRepoInput(url)) continue;
+    if (!normalizeRepoInput(url)) continue;
     const tombAt = tombstones.get(norm) || 0;
     if (tombAt > 0 && (addedAtByNorm.get(norm) || 0) <= tombAt &&
         !(allowNorms && allowNorms.has(norm))) continue;
-    const needy = holders.filter((holder) => {
-      const provOn = detailObj(holder.provOn);
-      return !Object.keys(provOn).some((k) => k.startsWith(`${repoId}|`));
-    });
-    const existing = snapshotRepos.get(norm);
-    const placeholderName = !existing ||
-      !detailStr(existing.name, 200).trim() ||
-      detailStr(existing.name, 200).trim() === repoDisplayName(url) ||
-      !detailStr(existing.iconUrl, 500).trim();
-    if (!needy.length && !placeholderName) continue;
     jobs.push((async () => {
       const manifest = await fetchRepoManifestProviders(url, fetchImpl);
       if (!manifest) return;
-      if (manifest.name || manifest.description || manifest.iconUrl) {
-        info[norm] = {
-          name: manifest.name, description: manifest.description,
-          iconUrl: manifest.iconUrl || "",
-        };
+      // (v2.10.1) The repo id is the canonical hash. A
+      // shortcode resolves to its manifest URL first — hashing
+      // the code minted a phantom id the app never uses.
+      const isShortcode = /^[A-Za-z0-9!_-]{1,64}$/
+        .test(normalizeRepoInput(url));
+      let repoId = repoIdByUrl[url] || "";
+      if (isShortcode && manifest.resolvedUrl) {
+        repoId = await canonicalRepoIdForUrl(manifest.resolvedUrl);
+        if (!root.__resolvedRepoUrls ||
+            typeof root.__resolvedRepoUrls !== "object") {
+          root.__resolvedRepoUrls = {};
+        }
+        root.__resolvedRepoUrls[norm] = manifest.resolvedUrl;
+      } else if (!repoId) {
+        repoId = await canonicalRepoIdForUrl(url);
       }
-      for (const holder of needy) {
+      if (!repoId) return;
+      const plugins = detailArr(manifest.plugins).length
+        ? manifest.plugins
+        : detailArr(manifest.providers).map((name) => ({ name, internalName: "" }));
+      info[norm] = {
+        name: manifest.name, description: manifest.description,
+        iconUrl: manifest.iconUrl || "", rid: repoId, plugins,
+      };
+      // Plugin rows ride the view snapshot for the collapse in
+      // detailProvidersMerged + the overlay expansion, whether
+      // or not any holder needed injection.
+      if (!root.__pluginRows || typeof root.__pluginRows !== "object") {
+        root.__pluginRows = {};
+      }
+      root.__pluginRows[repoId] = plugins;
+      // (v2.10.1) Inject OFF rows ONLY into holders that are
+      // both unseeded for this repo AND a target of the repo:
+      // the profile a pending command aims at, or (no command)
+      // a profile where the repo is not hidden. Injecting into
+      // every bundle showed a repo added for one profile inside
+      // every other profile too.
+      let targets = null;
+      if (targetsByNorm && targetsByNorm.has(norm)) {
+        targets = targetsByNorm.get(norm);
+      } else if (targetsByRid && targetsByRid.has(repoId)) {
+        targets = targetsByRid.get(repoId);
+      }
+      for (const { id, holder, isRoot } of holders) {
+        const provOn = detailObj(holder.provOn);
+        const seeded = Object.keys(provOn)
+          .some((k) => k.startsWith(`${repoId}|`));
+        if (seeded) continue;
+        if (targets) {
+          if (!targets.has(id) && !(isRoot && targets.has(activeId))) {
+            continue;
+          }
+        } else if (detailHiddenRepos(holder).has(repoId)) {
+          continue;
+        }
         if (!holder.provOn || typeof holder.provOn !== "object") {
           holder.provOn = {};
         }
-        for (const name of manifest.providers) {
-          const key = `${repoId}|${name}`;
+        for (const plugin of plugins) {
+          const key = `${repoId}|${plugin.name}`;
           if (!Object.prototype.hasOwnProperty.call(holder.provOn, key)) {
             holder.provOn[key] = false;
           }
@@ -2554,6 +2696,227 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
       }
     }
   }
+
+  // (v2.10.1) Plugin expansion + honest reflection.
+  const pluginRows = detailObj(root.__pluginRows);
+  const apiNamesMap = detailObj(root.providerApiNames);
+  const knownRids = new Set(Object.keys(pluginRows));
+  for (const r of detailArr(root.repos)) {
+    const rid = repoIdByUrl[detailStr(detailObj(r).url, 500)];
+    if (rid) knownRids.add(rid);
+  }
+  const apiNamesFor = (rid, internal) =>
+    detailArr(apiNamesMap[`${rid}|${internal}`])
+      .filter((v) => typeof v === "string" && v.trim())
+      .map((v) => v.trim().slice(0, 200));
+  // Every provOn name one plugin row stands for: display name
+  // plus its remembered MainAPI names. A name that is itself
+  // one API of a plugin expands to just itself (exact toggle).
+  const expansionFor = (rid, name) => {
+    const plugins = detailArr(pluginRows[rid]);
+    for (const plugin of plugins) {
+      const pl = detailObj(plugin);
+      const pname = detailStr(pl.name, 200).trim();
+      const internal = detailStr(pl.internalName, 200).trim();
+      if (name === pname || (internal && name === internal)) {
+        return [...new Set([pname, ...apiNamesFor(rid, internal)])];
+      }
+    }
+    if (apiNamesMap[`${rid}|${name}`]) {
+      return [...new Set([name, ...apiNamesFor(rid, name)])];
+    }
+    return [name];
+  };
+  const ridForUrl = (url) => {
+    if (!url) return "";
+    const matched = detailArr(root.repos).map((r) => detailObj(r))
+      .find((r) => normUrl(r.url) === normUrl(url));
+    return (matched && repoIdByUrl[detailStr(matched.url, 500)]) ||
+      repoIdByUrl[url] || "";
+  };
+  // A set_provider repo_id from before the canonical fix can be
+  // a phantom raw-hash id; resolve it through the one repo
+  // whose plugin list actually carries that provider name.
+  const ridForSetProvider = (cmd, name) => {
+    const raw = detailStr(cmd.repo_id, 200).trim();
+    if (raw && knownRids.has(raw)) return raw;
+    if (raw && (raw.includes("://") || raw.includes("/"))) {
+      const byUrl = ridForUrl(raw);
+      if (byUrl) return byUrl;
+    }
+    const hits = [];
+    for (const rid of knownRids) {
+      const plugins = detailArr(pluginRows[rid]);
+      const hit = plugins.some((plugin) => {
+        const pl = detailObj(plugin);
+        return detailStr(pl.name, 200).trim() === name ||
+          detailStr(pl.internalName, 200).trim() === name ||
+          apiNamesFor(rid, detailStr(pl.internalName, 200).trim())
+            .includes(name);
+      });
+      if (hit) hits.push(rid);
+    }
+    if (hits.length === 1) return hits[0];
+    return raw;
+  };
+  const stampAt = (provOnAt, key, atMs) => {
+    provOnAt[key] = Math.max(detailNum(provOnAt[key]), atMs);
+  };
+  // Seed + flip every plugin row of one repo in one holder, so
+  // All ON/OFF reaches providers the holder never seeded (the
+  // old flip only touched existing keys — phantom injected
+  // rows flipped, real unseeded API rows did not).
+  const flipRepoPlugins = (holder, rid, on, atMs) => {
+    const [provOn, provOnAt] = provMaps(holder);
+    for (const plugin of detailArr(pluginRows[rid])) {
+      const pname = detailStr(detailObj(plugin).name, 200).trim();
+      if (!pname) continue;
+      for (const n of expansionFor(rid, pname)) {
+        const key = `${rid}|${n}`;
+        provOn[key] = on;
+        stampAt(provOnAt, key, atMs);
+      }
+    }
+  };
+  // (v2.10.1 honest reflected content) The old check retired
+  // the overlay by TIME (applied && command at <= snapshot
+  // savedAt): the app acked before its snapshot push landed,
+  // so a snapshot saved after the command but carrying the
+  // pre-command state retired the overlay and the admin view
+  // reverted. A command is reflected only when the snapshot
+  // CONTENT of the target profile(s) actually matches the
+  // desired state — or a newer decision stamp proves the user
+  // manually superseded it after the command (manual wins).
+  const commandReflected = (cmd) => {
+    const version = Number(cmd.version) || 0;
+    if (version > appliedVersion) return false;
+    const atMs = (Number(cmd.at) || 0) * 1000;
+    const type = detailStr(cmd.type, 60);
+    // Primary holder only: the active bundle mirrors root and
+    // a stale mirror must not veto root truth.
+    const pid = String(cmd.profile_id || "");
+    const targetBundle = (pid && pid !== activeId)
+      ? bundles.find((b) => b.id === pid)
+      : null;
+    const holders = targetBundle ? [targetBundle.bundle] : [root];
+    if (type === "set_provider" && typeof cmd.on === "boolean") {
+      const name = detailStr(cmd.name, 200).trim();
+      const rid = ridForSetProvider(cmd, name);
+      if (!name || !rid) return true;
+      const names = expansionFor(rid, name);
+      for (const holder of holders) {
+        const provOn = detailObj(holder.provOn);
+        const provOnAt = detailObj(holder.provOnAt);
+        let present = 0;
+        for (const n of names) {
+          const key = `${rid}|${n}`;
+          if (!Object.prototype.hasOwnProperty.call(provOn, key)) continue;
+          present++;
+          if (provOn[key] !== cmd.on) {
+            // Newer manual decision supersedes; older/stale
+            // content means the snapshot has not reflected
+            // the command yet — keep the overlay.
+            if (detailNum(provOnAt[key]) > atMs) continue;
+            return false;
+          }
+        }
+        if (cmd.on && present === 0) return false;
+        if (cmd.on && !names.some((n) => provOn[`${rid}|${n}`] === true)) {
+          const superseded = names.some((n) =>
+            detailNum(provOnAt[`${rid}|${n}`]) > atMs);
+          if (!superseded) return false;
+        }
+      }
+      return true;
+    }
+    if (type === "set_all_providers" && typeof cmd.on === "boolean") {
+      const scopeUrl = detailStr(cmd.repo_url, 500).trim();
+      const scopeRid = scopeUrl ? ridForUrl(scopeUrl) : "";
+      if (scopeUrl && !scopeRid) return true;
+      const rids = scopeRid ? [scopeRid] : [...knownRids];
+      for (const holder of holders) {
+        const provOn = detailObj(holder.provOn);
+        const provOnAt = detailObj(holder.provOnAt);
+        for (const rid of rids) {
+          const plugins = detailArr(pluginRows[rid]);
+          if (plugins.length) {
+            for (const plugin of plugins) {
+              const pname = detailStr(detailObj(plugin).name, 200).trim();
+              if (!pname) continue;
+              const names = expansionFor(rid, pname);
+              const pluginOn = names.some(
+                (n) => provOn[`${rid}|${n}`] === true);
+              const anyFalse = names.some((n) =>
+                Object.prototype.hasOwnProperty.call(provOn, `${rid}|${n}`) &&
+                provOn[`${rid}|${n}`] !== true);
+              const exact = cmd.on ? (pluginOn && !anyFalse) : !pluginOn;
+              if (!exact) {
+                const superseded = names.some((n) =>
+                  detailNum(provOnAt[`${rid}|${n}`]) > atMs &&
+                  provOn[`${rid}|${n}`] !== cmd.on);
+                if (!superseded) return false;
+              }
+            }
+          }
+          for (const key of Object.keys(provOn)) {
+            if (!key.startsWith(`${rid}|`)) continue;
+            if (provOn[key] !== cmd.on &&
+                detailNum(provOnAt[key]) <= atMs) return false;
+          }
+        }
+        if (!scopeRid) {
+          for (const key of Object.keys(provOn)) {
+            if (!key.includes("|")) continue;
+            if (provOn[key] !== cmd.on &&
+                detailNum(provOnAt[key]) <= atMs) return false;
+          }
+        }
+      }
+      return true;
+    }
+    if (type === "add_repo") {
+      const url = detailStr(cmd.url, 500).trim();
+      if (!url) return true;
+      const norm = normUrl(url);
+      const resolved = detailObj(root.__resolvedRepoUrls)[norm];
+      const present = detailArr(root.repos).some((r) =>
+        normUrl(detailObj(r).url) === norm ||
+        (resolved && normUrl(detailObj(r).url) === normUrl(resolved)));
+      const tombAt = tombstones.get(norm) || 0;
+      if (!present) return tombAt > atMs; // deleted after: superseded
+      const rid = ridForUrl(url) || ridForUrl(resolved || "");
+      if (rid) {
+        for (const holder of holders) {
+          if (detailHiddenRepos(holder).has(rid)) {
+            const hiddenAt = detailNum(
+              detailObj(holder.settings).hiddenReposAt);
+            if (hiddenAt <= atMs) return false; // overlay unhides
+          }
+        }
+      }
+      return true;
+    }
+    if (type === "delete_repo") {
+      const url = detailStr(cmd.url, 500).trim();
+      if (!url) return true;
+      const present = detailArr(root.repos).some(
+        (r) => normUrl(detailObj(r).url) === normUrl(url));
+      if (!present) return true;
+      if ((addedAtByNorm.get(normUrl(url)) || 0) > atMs) return true;
+      const rid = ridForUrl(url);
+      if (!rid) return false;
+      return holders.every(
+        (holder) => detailHiddenRepos(holder).has(rid));
+    }
+    if (type === "set_setting" && cmd.key === "providersLocked") {
+      const settingsAt = detailNum(detailObj(root.settingsAt).providersLocked);
+      const current = detailObj(root.settings).providersLocked;
+      if (current === cmd.value) return true;
+      return settingsAt > atMs;
+    }
+    return true;
+  };
+
   const sorted = [...detailArr(commands)].sort(
     (a, b) => (Number(a.version) || 0) - (Number(b.version) || 0));
   // A later delete_repo for the same repo cancels an earlier
@@ -2566,26 +2929,38 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
   for (const cmd of sorted) {
     const version = Number(cmd.version) || 0;
     const at = Number(cmd.at) || 0;
-    const reflected = version <= appliedVersion && at <= snapshotSec;
-    if (reflected) continue;
+    // snapshotSec no longer retires the overlay (see
+    // commandReflected): content, not time, is the proof.
+    void snapshotSec;
+    if (commandReflected(cmd)) continue;
     const type = detailStr(cmd.type, 60);
     if (type === "set_provider") {
       const name = detailStr(cmd.name, 200).trim();
       if (!name || typeof cmd.on !== "boolean") continue;
+      // (v2.10.1) Canonical repo + API expansion: one plugin
+      // toggle flips the plugin key AND every remembered API
+      // key (CNC Verse -> 7 inners) in the target profile(s)
+      // only — never a same-named provider in another repo,
+      // never phantom raw-hash rows.
+      const rid = ridForSetProvider(cmd, name);
       for (const holder of targetsFor(cmd)) {
         const [provOn, provOnAt] = provMaps(holder);
-        let hit = false;
         const hitRids = new Set();
-        for (const key of Object.keys(provOn)) {
-          if (key.slice(key.indexOf("|") + 1) === name) {
-            provOn[key] = cmd.on; provOnAt[key] = at * 1000; hit = true;
-            hitRids.add(key.slice(0, key.indexOf("|")));
+        if (rid) {
+          for (const n of expansionFor(rid, name)) {
+            const key = `${rid}|${n}`;
+            provOn[key] = cmd.on;
+            stampAt(provOnAt, key, at * 1000);
           }
-        }
-        if (!hit && detailStr(cmd.repo_id, 200).trim()) {
-          const key = `${detailStr(cmd.repo_id, 200).trim()}|${name}`;
-          provOn[key] = cmd.on; provOnAt[key] = at * 1000;
-          hitRids.add(detailStr(cmd.repo_id, 200).trim());
+          hitRids.add(rid);
+        } else {
+          for (const key of Object.keys(provOn)) {
+            if (key.slice(key.indexOf("|") + 1) === name) {
+              provOn[key] = cmd.on;
+              stampAt(provOnAt, key, at * 1000);
+              hitRids.add(key.slice(0, key.indexOf("|")));
+            }
+          }
         }
         if (cmd.on) unhideIfNewer(holder, hitRids, at * 1000);
       }
@@ -2602,16 +2977,27 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
         .find((r) => normUrl(r.url) === normUrl(scopeUrl)) : null;
       const scopeRid = (scopeMatched &&
           repoIdByUrl[detailStr(scopeMatched.url, 500)]) ||
-        (scopeUrl ? (repoIdByUrl[scopeUrl] || "") : "");
+        (scopeUrl ? ridForUrl(scopeUrl) : "");
       // A scoped command whose repo cannot be resolved must flip
       // nothing — never fall through to flipping every provider.
       if (scopeUrl && !scopeRid) continue;
       for (const holder of targetsFor(cmd)) {
         const [provOn, provOnAt] = provMaps(holder);
+        // Seed plugin/API rows first: All ON must reach
+        // providers this holder never seeded, not only the
+        // keys that happen to exist already.
+        if (scopeRid) {
+          flipRepoPlugins(holder, scopeRid, cmd.on, at * 1000);
+        } else {
+          for (const rid of knownRids) {
+            flipRepoPlugins(holder, rid, cmd.on, at * 1000);
+          }
+        }
         for (const key of Object.keys(provOn)) {
           if (!key.includes("|")) continue;
           if (scopeRid && !key.startsWith(`${scopeRid}|`)) continue;
-          provOn[key] = cmd.on; provOnAt[key] = at * 1000;
+          provOn[key] = cmd.on;
+          stampAt(provOnAt, key, at * 1000);
         }
         if (cmd.on) {
           unhideIfNewer(
@@ -2643,8 +3029,10 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
       const existed = root.repos.some(
         (r) => normUrl(detailObj(r).url) === norm);
       if (!existed) {
+        const resolved = detailObj(root.__resolvedRepoUrls)[norm];
         root.repos.push({
-          name: repoDisplayName(url), url, description: "",
+          name: repoDisplayName(resolved || url),
+          url: resolved || url, description: "",
           addedAt: at * 1000,
         });
       }
@@ -2652,7 +3040,11 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
       // there (newer-than-hide only) and a brand-new repo stays
       // hidden in the active profile.
       const pid = detailStr(cmd.profile_id, 100).trim();
-      const rid = repoIdByUrl[url] || "";
+      const rid = ridForUrl(url) ||
+        ridForUrl(detailObj(root.__resolvedRepoUrls)[norm] || "") ||
+        Object.keys(pluginRows).find((k) =>
+          detailArr(root.repos).some((r) =>
+            normUrl(detailObj(r).url) === norm)) || "";
       if (pid && pid !== activeId && rid) {
         for (const b of bundles) {
           if (b.id === pid) unhideIfNewer(b.bundle, new Set([rid]), at * 1000);
@@ -2674,7 +3066,7 @@ export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec,
         .map((r) => detailObj(r))
         .find((r) => normUrl(r.url) === normUrl(url));
       const rid = (matched && repoIdByUrl[detailStr(matched.url, 500)]) ||
-        repoIdByUrl[url] || "";
+        ridForUrl(url);
       // (v2.9.7) Per-profile delete mirrors the app: hide +
       // providers OFF in the targeted profile only; the repo
       // leaves the account view (and a tombstone is stamped)
@@ -2812,16 +3204,14 @@ async function handleAdminUserDetail(request, env) {
       const u = detailStr(detailObj(r).url, 500).trim();
       if (u) manifestUrls.push(u);
     }
-    // (v2.8.6) Only add_repo commands not yet reflected in the
-    // snapshot need a manifest fetch: once the app applied +
-    // synced, the snapshot row (jsDelivr identity) carries the
-    // providers, and re-resolving the command's shortcode/raw
-    // spelling on every detail load would only duplicate rows.
-    const appliedVersion = ctl ? (Number(ctl.applied_version) || 0) : 0;
-    const snapSecForManifest = Math.max(
-      detailNum(row.last_sync),
-      Math.floor(detailNum(snap.savedAt) / 1000),
-    );
+    // (v2.10.1) An add_repo command needs its manifest fetched
+    // whenever the snapshot does not already carry the repo —
+    // ack-before-push meant an applied add could be missing
+    // from the snapshot, and the time-based skip then showed
+    // a repo card with no providers. When the snapshot row
+    // exists its own spelling is already in manifestUrls.
+    const snapshotNorms = new Set(detailArr(snap.repos)
+      .map((r) => repoIdentityNorm(detailObj(r).url)));
     // (v2.9.7) A pending add the user has since deleted
     // (snapshot tombstone newer than the command, or a later
     // delete command) gets no manifest fetch/injection; an
@@ -2830,8 +3220,7 @@ async function handleAdminUserDetail(request, env) {
     const manifestAllowNorms = new Set();
     for (const c of commands) {
       if (c && c.type === "add_repo" && typeof c.url === "string" &&
-          !((Number(c.version) || 0) <= appliedVersion &&
-            (Number(c.at) || 0) <= snapSecForManifest)) {
+          !snapshotNorms.has(repoIdentityNorm(c.url))) {
         const norm = repoIdentityNorm(c.url);
         const tombAt = detailTombstones.get(norm) || 0;
         const laterDelete = commands.some((other) =>
@@ -2843,8 +3232,35 @@ async function handleAdminUserDetail(request, env) {
         manifestUrls.push(c.url);
       }
     }
+    // (v2.10.1) Injection targets: a command aimed at one
+    // profile seeds only that profile's holder (root = active
+    // mirror), never every bundle.
+    const activeProfileId = detailStr(
+      detailObj(snap.profiles).activeId, 100);
+    const targetsByNorm = new Map();
+    const targetsByRid = new Map();
+    const addTarget = (map, key, pid) => {
+      if (!key) return;
+      if (!map.has(key)) map.set(key, new Set());
+      map.get(key).add(pid || activeProfileId);
+    };
+    for (const c of commands) {
+      if (!c) continue;
+      const pid = detailStr(c.profile_id, 100).trim();
+      if (typeof c.url === "string" && c.url) {
+        addTarget(targetsByNorm, repoIdentityNorm(c.url), pid);
+      }
+      if (typeof c.repo_url === "string" && c.repo_url) {
+        addTarget(targetsByNorm, repoIdentityNorm(c.repo_url), pid);
+      }
+      if (c.type === "set_provider" &&
+          typeof c.repo_id === "string" && c.repo_id.trim()) {
+        addTarget(targetsByRid, c.repo_id.trim(), pid);
+      }
+    }
     const manifestInfo = await injectManifestProviders(
-      snap, manifestUrls, cmdRepoIds, fetch, manifestAllowNorms);
+      snap, manifestUrls, cmdRepoIds, fetch, manifestAllowNorms,
+      { byNorm: targetsByNorm, byRid: targetsByRid });
     const snapshotSec = Math.max(
       detailNum(row.last_sync),
       Math.floor(detailNum(snap.savedAt) / 1000),
@@ -2857,9 +3273,14 @@ async function handleAdminUserDetail(request, env) {
     // placeholder an offline add_repo card carries; a name the
     // user's app already synced is never overwritten.
     const normRepoUrl = repoIdentityNorm;
+    const infoByRid = {};
+    for (const info of Object.values(manifestInfo)) {
+      if (info && info.rid) infoByRid[info.rid] = info;
+    }
     for (const r of detailArr(snap.repos)) {
       const repo = detailObj(r);
-      const info = manifestInfo[normRepoUrl(repo.url)];
+      const info = manifestInfo[normRepoUrl(repo.url)] ||
+        infoByRid[cmdRepoIds[detailStr(repo.url, 500)] || ""];
       if (!info) continue;
       const current = detailStr(repo.name, 200).trim();
       if (info.name && (!current || current === repoDisplayName(repo.url))) {
@@ -2881,8 +3302,14 @@ async function handleAdminUserDetail(request, env) {
   const settings = detailObj(snap.settings);
   const repoNames = await detailRepoNameMap(snap.repos);
   const repoIdsByUrl = await detailRepoIdsByUrlAsync(snap.repos);
+  // (v2.10.1) Plugin collapse inputs: manifest plugin rows +
+  // remembered API names + the known repo set (phantom /
+  // deleted-repo provOn keys never list).
+  const pluginRowsByRid = detailObj(snap.__pluginRows);
+  const knownRids = new Set(Object.values(repoIdsByUrl).filter(Boolean));
   const providers = detailProvidersOn(
-    snap.provOn, snap.provOnAt, repoNames, detailHiddenRepos(snap));
+    snap.provOn, snap.provOnAt, repoNames, detailHiddenRepos(snap),
+    pluginRowsByRid, snap.providerApiNames, knownRids);
   const profilesDoc = detailObj(snap.profiles);
   const activeId = detailStr(profilesDoc.activeId, 100);
   const defaultId = detailStr(profilesDoc.defaultId, 100);
@@ -2893,7 +3320,8 @@ async function handleAdminUserDetail(request, env) {
     const hist = detailHistory(bundle.progress);
     const prov = detailProvidersOn(
       bundle.provOn, bundle.provOnAt, repoNames,
-      detailHiddenRepos(bundle));
+      detailHiddenRepos(bundle), pluginRowsByRid,
+      snap.providerApiNames, knownRids);
     return {
       id: detailStr(prof.id, 100),
       name: detailStr(prof.name, 120),
@@ -2908,7 +3336,8 @@ async function handleAdminUserDetail(request, env) {
       providers_on: prov.on,
       providers_all: detailProvidersAll(
         bundle.provOn, bundle.provOnAt, repoNames,
-        detailHiddenRepos(bundle)),
+        detailHiddenRepos(bundle), pluginRowsByRid,
+        snap.providerApiNames, knownRids),
       hidden_repos: [...detailHiddenRepos(bundle)].slice(0, 100),
       settings: detailSettings(bundle.settings),
       search_history: detailSearchHistory(bundle.settings),
@@ -2968,7 +3397,8 @@ async function handleAdminUserDetail(request, env) {
         repoIdentityNorm(r.url)) === i),
     providers_on: providers.on,
     providers_all: detailProvidersAll(
-      snap.provOn, snap.provOnAt, repoNames, detailHiddenRepos(snap)),
+      snap.provOn, snap.provOnAt, repoNames, detailHiddenRepos(snap),
+      pluginRowsByRid, snap.providerApiNames, knownRids),
     hidden_repos: [...detailHiddenRepos(snap)].slice(0, 100),
     providers_off_count: providers.off_count,
     library: detailLibrary(snap.library),
@@ -4003,7 +4433,7 @@ export default {
       const method = request.method.toUpperCase();
 
       if (method === "GET" && path === "/") {
-        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.10.0" });
+        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.10.1" });
       }
       // (v2.9.0) Public update-manifest mirror (no auth).
       if (method === "GET" && path === "/app/update.json") {
