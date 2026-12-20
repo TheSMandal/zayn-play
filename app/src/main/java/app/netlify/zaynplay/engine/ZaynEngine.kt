@@ -9505,6 +9505,8 @@ class ZaynEngine(
             } finally {
                 repoAutoRefreshActive.set(false)
             }
+        }
+    }
 
     private val pluginUpdateDrainActive = AtomicBoolean(false)
 
@@ -9551,8 +9553,6 @@ class ZaynEngine(
             } finally {
                 pluginUpdateDrainActive.set(false)
             }
-        }
-    }
         }
     }
 
