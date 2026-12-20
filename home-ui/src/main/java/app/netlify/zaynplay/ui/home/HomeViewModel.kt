@@ -1726,7 +1726,7 @@ class HomeViewModel(
                             val data = callData("repoProviders", JSONObject().put("repoId", repoId))
                             succeeded.add(repoId)
                             noteTombstonedKeys(data)
-                            val rows = data.optJSONArray("providers") ?: return@withPermit emptyList<HomeProvider>()
+                            val rows = data.optJSONArray("providers") ?: return@run emptyList<HomeProvider>()
                             for (j in 0 until rows.length()) {
                                 val r = rows.optJSONObject(j) ?: continue
                                 r.str("name", "").takeIf { it.isNotBlank() }
