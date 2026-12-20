@@ -23,6 +23,7 @@ import app.netlify.zaynplay.engine.EngineLogger
 import com.lagradost.cloudstream3.InternalAPI
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.PopupGuard
 import com.lagradost.cloudstream3.MainAPI.Companion.settingsForProvider
 import app.netlify.zaynplay.engine.EngineEvents.afterPluginsLoadedEvent
 import app.netlify.zaynplay.engine.EngineEvents.lastError
@@ -63,6 +64,8 @@ import java.nio.ByteBuffer
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
 
@@ -131,6 +134,55 @@ object PluginManager {
         return fileLock.withLock { block() }
     }
 
+    // (scaling) Process-wide bounds for plugin download + dex
+    // load, enforced HERE so every caller is bounded — boot
+    // scan, All-ON instant path (which bypasses the engine's
+    // providerLoadGate), update sweep, feed rescue, health
+    // probe. Before, only some callers gated: All-ON with
+    // stored .cs3 files ran every dex load at once, and
+    // loadAllLocalPlugins amap'd unbounded. Permits match the
+    // existing budgets (boot semaphore 4; engine 3 bulk + 1
+    // reserved foreground = 4), so a foreground/selected load
+    // is never queued behind more bulk work than today, while
+    // total concurrent dex-in-RAM + load() work is capped.
+    // Lock order: downloadGate -> pluginFileLocks -> dexGate.
+    // Nothing holding dexGate takes downloadGate/file locks
+    // (loadPlugin only unloads + registers + persists), so no
+    // cycle. Cancellation while queued releases the queue slot
+    // (Semaphore.withPermit), superseded toggles stay cheap.
+    private val pluginDownloadGate = Semaphore(4)
+    private val pluginDexGate = Semaphore(4)
+
+    // (scaling) MainAPIs whose init() already ran. loadPlugin
+    // used to call APIHolder.initAll() after EVERY load —
+    // O(plugins x APIs) init() calls at boot / All-ON, each
+    // re-applying the same clone-site override. init() is
+    // idempotent and per-API, so only newly registered APIs
+    // need it. Weak keys: unloaded APIs are not pinned.
+    private val initDoneApis: MutableSet<MainAPI> =
+        Collections.synchronizedSet(
+            Collections.newSetFromMap(WeakHashMap<MainAPI, Boolean>()),
+        )
+
+    /** init() only APIs not yet initialised (optionally only
+     * one plugin file's). Preserves initAll's apiMap reset so
+     * a name changed by an override is re-indexed lazily. */
+    private fun initNewApis(filePath: String? = null) {
+        var changed = false
+        for (api in APIHolder.allProviders) {
+            if (filePath != null && api.sourcePlugin != filePath) continue
+            if (initDoneApis.add(api)) {
+                try {
+                    api.init()
+                } catch (t: Throwable) {
+                    EngineLogger.log("load", "api init threw ${api.name} ${t.javaClass.simpleName}")
+                }
+                changed = true
+            }
+        }
+        if (changed) APIHolder.apiMap = null
+    }
+
     // (v0.2.2) Last download / load failure, as a stable code the bridge
     // reports to the UI instead of a generic "network_error". Codes:
     // download_failed | http_<code> | download_empty | hash_mismatch |
@@ -181,7 +233,7 @@ object PluginManager {
 
     /** MainAPIs currently registered by one .cs3 path. */
     fun apiCountFor(filePath: String): Int =
-        APIHolder.allProviders.filter { it.sourcePlugin == filePath }.size
+        APIHolder.allProviders.count { it.sourcePlugin == filePath }
 
     /**
      * (v2.6.2 StreamPlay) Fire the upstream
@@ -203,9 +255,12 @@ object PluginManager {
             val observers = MainActivity.afterPluginsLoadedEvent.size
             MainActivity.afterPluginsLoadedEvent.invoke(false)
             try {
-                APIHolder.initAll()
+                // Only APIs registered inside a callback are new;
+                // re-initAll() here re-ran init() on every API
+                // after every single-plugin load.
+                initNewApis()
             } catch (t: Throwable) {
-                EngineLogger.log("load", "initAll after afterPluginsLoadedEvent threw ${t.javaClass.simpleName}")
+                EngineLogger.log("load", "initNewApis after afterPluginsLoadedEvent threw ${t.javaClass.simpleName}")
             }
             EngineLogger.log(
                 "load",
@@ -268,11 +323,18 @@ object PluginManager {
         lock.withLock {
             if (data.isOnline) {
                 val plugins = getPluginsOnline()
+                // (scaling) Unchanged record = no whole-list
+                // rewrite. Boot loads every stored plugin and
+                // each load persisted the ENTIRE PLUGINS_KEY
+                // JSON again (O(N^2) bytes written per boot /
+                // All-ON), even though nothing changed.
+                if (plugins.any { it == data }) return@withLock
                 val newPlugins = plugins.filter { it.filePath != data.filePath } + data
                 setKey(PLUGINS_KEY, newPlugins)
                 pluginsOnlineMemo = null
             } else {
                 val plugins = getPluginsLocal()
+                if (plugins.any { it == data }) return@withLock
                 setKey(PLUGINS_KEY_LOCAL, plugins.filter { it.filePath != data.filePath } + data)
             }
         }
@@ -633,7 +695,9 @@ object PluginManager {
 
     @Throws
     private fun assertNonRecursiveCallstack() {
-        if (Thread.currentThread().stackTrace.any { it.methodName == "loadPlugin" }) {
+        if (Thread.currentThread().stackTrace.any {
+                it.methodName == "loadPlugin" || it.methodName == "loadPluginGated"
+            }) {
             throw Error("You tried to call a function that will recursively call loadPlugin, this will cause crashes or memory leaks. Do not do this, there is better ways to implement the feature than reloading plugins. Are you sure you read the compile error or docs?")
         }
     }
@@ -713,7 +777,11 @@ object PluginManager {
         // Make sure all local plugins are fully refreshed.
         removeKey(PLUGINS_KEY_LOCAL)
 
+        // (scaling) Bounded like the online boot scan: local
+        // plugins amap'd unbounded (every dex in RAM at once).
+        val localLoadGate = Semaphore(4)
         sortedPlugins?.sortedBy { it.name }?.amap { file ->
+          localLoadGate.withPermit {
             try {
                 val destinationFile = File(pluginDirectory, file.name)
 
@@ -739,6 +807,7 @@ object PluginManager {
                 Log.e(TAG, "Failed to copy the file")
                 logError(t)
             }
+          }
         }
 
         loadedLocalPlugins = true
@@ -938,7 +1007,14 @@ object PluginManager {
     // this call (see the lock above); loadPlugin does not take it
     // itself. The slots are still written (forensics/logging) but no
     // caller reads them for a result any more.
-    internal suspend fun loadPlugin(context: Context, file: File, data: PluginData): Triple<Boolean, String?, String?> {
+    internal suspend fun loadPlugin(context: Context, file: File, data: PluginData): Triple<Boolean, String?, String?> =
+        // (scaling) One dex-load permit per load, whoever the
+        // caller is (see pluginDexGate). Already-loaded no-op
+        // paths never reach here (loadStoredPluginIfNeeded
+        // checks the map first), so instant ON stays instant.
+        pluginDexGate.withPermit { loadPluginGated(context, file, data) }
+
+    private suspend fun loadPluginGated(context: Context, file: File, data: PluginData): Triple<Boolean, String?, String?> {
         val fileName = file.nameWithoutExtension
         // A stale detail from an earlier load must never leak into
         // this call's result (manifest failures below set a code but
@@ -1175,25 +1251,61 @@ object PluginManager {
                     "mlsbd", "movielinkbd", "cinevood", "nepu",
                     "animeworldindia", "multimovies",
                 )
-                val normalizedPluginName = data.internalName.lowercase()
+                fun normalizedName(raw: String?): String = (raw ?: "")
+                    .lowercase()
                     .replace(Regex("[^a-z0-9]"), "")
                     .removeSuffix("provider")
-                val loadContext =
-                    if (normalizedPluginName in activityContextPlugins &&
+                val normalizedPluginName = normalizedName(data.internalName)
+                // Generic Donate/Telegram/Announcer suppression
+                // for EVERY provider (PopupGuard): every plugin
+                // except the captcha-solver allowlist above loads
+                // with a sanitized wrapper whose
+                // applicationContext is a delegating dummy
+                // Application (not the real one). An announcer /
+                // donation module in ANY plugin (proven shape:
+                // com.allforu.Announcer.init(context) in
+                // MicroTV/HindiDrama registering Application
+                // lifecycle callbacks, then showing a Telegram/
+                // Donate AlertDialog from getMainPage) therefore
+                // never receives the Activity and its
+                // registration is swallowed, while resources/
+                // prefs/files/services delegate to the real app
+                // context, so registration, feed, search,
+                // details and loadLinks are unchanged. The
+                // captcha allowlist keeps the real Activity
+                // exactly as before; CNC/Phisher/Raghav donation
+                // starvation is subsumed (still no Activity at
+                // load, CommonActivity gate + fragment backstop
+                // behind it).
+                val captchaActivityLoad =
+                    normalizedPluginName in activityContextPlugins &&
                         context is Activity
-                    ) {
-                        EngineLogger.log(
-                            "load",
-                            "plugin ${data.internalName} loaded with Activity context (own captcha solver allowlist)",
-                        )
-                        context
-                    } else {
-                        context.applicationContext
-                    }
+                val loadContext = if (captchaActivityLoad) {
+                    EngineLogger.log(
+                        "load",
+                        "plugin ${data.internalName} loaded with Activity context (own captcha solver allowlist)",
+                    )
+                    context
+                } else {
+                    PopupGuard.sanitizedLoadContext(context.applicationContext)
+                }
                 val loadFinished = withTimeoutOrNull(30_000) {
                     try {
                         pluginInstance.load(loadContext)
                     } catch (e: ClassCastException) {
+                        // Hard-cast load() plugins (30 proven
+                        // dexes, incl. 9 CNC) still retry once
+                        // with the real context so registration
+                        // never breaks; the dummy Application
+                        // satisfies an
+                        // `applicationContext as Application`
+                        // cast, so a ClassCast here is a hard
+                        // Activity cast. A donation/announcer
+                        // module in such a plugin then holds the
+                        // Activity, so the MainActivity fragment
+                        // backstop (class/tag/content signals)
+                        // and the CommonActivity gate are the
+                        // layers that suppress its popup.
                         APIHolder.apis.filter { api -> api.sourcePlugin == filePath }.forEach {
                             removePluginMapping(it)
                         }
@@ -1230,7 +1342,9 @@ object PluginManager {
             // the missing class in lastLoadDetail.
             // (v0.2.1-g) Apply MainAPI.init() / clone-site overrides to the
             // freshly registered APIs (APIHolder.initAll was never called).
-            APIHolder.initAll()
+            // (scaling) Only this file's new APIs — initAll()
+            // re-ran init() on every loaded API per load.
+            initNewApis(filePath)
             // (v0.2.1-j) Persist the PluginData ONLY after a successful
             // load. The old code persisted before load() ran, leaving a
             // stored-but-unloaded record when load() threw.
@@ -1480,12 +1594,18 @@ object PluginManager {
         onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null,
         onPhase: ((phase: String) -> Unit)? = null,
     ): Triple<Boolean, String?, String?> {
-        // (v0.2.7) Hold the per-file lock across the whole
-        // download+load: no other load of this file (boot scan,
-        // health probe, another test) can interleave, and no load
-        // can delete the file out from under another load.
-        return withPluginFileLock(file) {
-            downloadPluginDetailedLocked(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, expectedFileSize, onProgress, onPhase)
+        // (scaling) Bound concurrent .cs3 downloads process-
+        // wide (see pluginDownloadGate); queued callers hold
+        // no file lock yet, so a queued duplicate re-checks
+        // already-current inside the lock and skips.
+        return pluginDownloadGate.withPermit {
+            // (v0.2.7) Hold the per-file lock across the whole
+            // download+load: no other load of this file (boot scan,
+            // health probe, another test) can interleave, and no load
+            // can delete the file out from under another load.
+            withPluginFileLock(file) {
+                downloadPluginDetailedLocked(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, expectedFileSize, onProgress, onPhase)
+            }
         }
     }
 
@@ -1599,3 +1719,4 @@ object PluginManager {
     }
 
 }
+
