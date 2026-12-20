@@ -3678,10 +3678,9 @@ class HomeViewModel(
                     })
                 }
             } finally {
+                val selfJob = currentCoroutineContext()[Job]
                 synchronized(loadMoreJobs) {
-                    if (loadMoreJobs[guardKey] ===
-                        currentCoroutineContext()[Job]
-                    ) {
+                    if (loadMoreJobs[guardKey] === selfJob) {
                         loadMoreJobs.remove(guardKey)
                     }
                 }
