@@ -91,6 +91,10 @@ class ZaynPrefsStore private constructor(private val context: Context) {
      * the in-memory state never claims "saved" for a value the disk
      * does not hold, and returns false so the caller can surface it. */
     fun setWrapper(fullKey: String, wrapper: String): Boolean = synchronized(writeLock) {
+        // No-op suppression: rewriting the identical wrapper still
+        // rewrote the whole DataStore file (sync pulls / mirrors
+        // re-wrote unchanged state on every pass).
+        if (cache[fullKey] == wrapper) return true
         val previous = cache[fullKey]
         cache[fullKey] = wrapper
         return try {
@@ -111,12 +115,16 @@ class ZaynPrefsStore private constructor(private val context: Context) {
      * Returns how many entries landed (all or none). */
     fun setWrappersBatch(entries: Map<String, String>): Int = synchronized(writeLock) {
         if (entries.isEmpty()) return 0
-        val previous = entries.keys.associateWith { cache[it] }
-        for ((k, v) in entries) cache[k] = v
+        // Only changed entries reach disk; an all-unchanged batch
+        // is a successful no-op (returns the full count).
+        val changed = entries.filter { (k, v) -> cache[k] != v }
+        if (changed.isEmpty()) return entries.size
+        val previous = changed.keys.associateWith { cache[it] }
+        for ((k, v) in changed) cache[k] = v
         try {
             runBlocking {
                 dataStore.edit { prefs ->
-                    for ((k, v) in entries) prefs[stringPreferencesKey(k)] = v
+                    for ((k, v) in changed) prefs[stringPreferencesKey(k)] = v
                 }
             }
             entries.size
@@ -132,6 +140,7 @@ class ZaynPrefsStore private constructor(private val context: Context) {
     /** @return true when the removal reached the DataStore file. Same
      * cache-rollback rule as setWrapper (W8-W1). */
     fun removeWrapper(fullKey: String): Boolean = synchronized(writeLock) {
+        if (!cache.containsKey(fullKey)) return true
         val previous = cache[fullKey]
         cache.remove(fullKey)
         return try {
