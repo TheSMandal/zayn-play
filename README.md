@@ -113,6 +113,9 @@ official website, and check the hash matches the release notes.
 - Account sync is safer when two devices sync at
   once: one device can no longer silently overwrite
   the other's newest changes.
+- Providers Refresh now always reads the fresh
+  repository list, so providers removed from a
+  repository disappear immediately.
 - Stability and bug fixes throughout.
 
 ## What's new in v2.9.8
