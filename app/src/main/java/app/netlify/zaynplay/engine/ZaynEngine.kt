@@ -4201,7 +4201,8 @@ class ZaynEngine(
     private fun scrubProviderPin(
         doomedKeys: Set<String>,
         doomedRepoIds: Set<String> = emptySet(),
-    ): Int = try {
+    ): Int {
+      return try {
         val pin = store.settingsSnapshot(includeHeavy = false)
             .optJSONObject("providerPin") ?: return 0
         var removed = 0
@@ -4215,8 +4216,9 @@ class ZaynEngine(
         }
         if (removed > 0) store.setSetting("providerPin", pin)
         removed
-    } catch (e: Exception) {
+      } catch (e: Exception) {
         0
+      }
     }
 
     /** Full purge of provider [keys] ("<repoId>|<name>" and
