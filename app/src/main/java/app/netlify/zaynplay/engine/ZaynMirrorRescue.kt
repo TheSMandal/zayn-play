@@ -41,11 +41,52 @@ object ZaynMirrorRescue {
         val relayHost: String? = null,
         val appendMasterQuery: Boolean = false,
         val refererOverride: String? = null,
+        // Rescue-only hd=on cookie merge. The FIRST play is
+        // CloudStream-exact (provider headers only, no invented
+        // cookie); hd=on is a recovery variant, never the
+        // default identity the CDN sees.
+        val addHdCookie: Boolean = true,
     ) {
         val isIdentity: Boolean
             get() = !stripEmbeddedHost && !swapCdnFamily &&
                 !knownServerMap && relayHost == null &&
-                !appendMasterQuery && refererOverride == null
+                !appendMasterQuery && refererOverride == null &&
+                !addHdCookie
+    }
+
+    /** Body classification for a manifest/child fetch. The
+     * proven Hotstar failure is HTTP 200 with the plain-text
+     * body "File Has been Removed." — status alone called it
+     * alive/HTML and the ladder repeated probes per variant.
+     * Classification is logged (never the body itself) so a
+     * phone log proves removed-file vs HTML vs playlist. */
+    enum class BodyClass {
+        PLAYLIST, REMOVED_FILE, HTML, JSON, EMPTY, TEXT, TOO_LARGE,
+    }
+
+    fun classifyBody(body: String, tooLarge: Boolean = false): BodyClass {
+        if (tooLarge) return BodyClass.TOO_LARGE
+        val head = body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (head.startsWith("#EXTM3U")) return BodyClass.PLAYLIST
+        if (head.isBlank()) return BodyClass.EMPTY
+        val lower = head.lowercase()
+        // Short plain-text removed/deleted notices only: a
+        // long page mentioning removal is HTML/TEXT, and a
+        // playlist was already returned above.
+        if (head.length <= 512 &&
+            Regex("""\bfile\b[^.\n]{0,40}\b(removed|deleted)\b""")
+                .containsMatchIn(lower)
+        ) {
+            return BodyClass.REMOVED_FILE
+        }
+        return when {
+            lower.startsWith("<!doctype html") ||
+                lower.startsWith("<html") ||
+                head.startsWith("<") -> BodyClass.HTML
+            head.startsWith("{") || head.startsWith("[") ->
+                BodyClass.JSON
+            else -> BodyClass.TEXT
+        }
     }
 
     data class Candidate(val url: String, val transform: Transform)
@@ -154,7 +195,10 @@ object ZaynMirrorRescue {
      * (transforms that do not change this URL) are dropped by
      * the caller via URL dedup. */
     fun transforms(): List<Transform> = listOf(
-        Transform("original"),
+        // CloudStream-exact identity first: provider headers
+        // only. hd=on is the second, rescue-only variant.
+        Transform("original", addHdCookie = false),
+        Transform("original+hd"),
         Transform("strip-embedded", stripEmbeddedHost = true),
         Transform("known-server", knownServerMap = true),
         Transform("strip+known", stripEmbeddedHost = true, knownServerMap = true),
@@ -192,7 +236,8 @@ object ZaynMirrorRescue {
             val url = apply(t, childUrl, masterUrl)
             // Referer variants share the URL but differ in
             // headers, so dedup on url+referer, not url alone.
-            val key = url + "|" + (t.refererOverride ?: "")
+            val key = url + "|" + (t.refererOverride ?: "") +
+                "|" + t.addHdCookie
             if (seen.add(key)) out.add(Candidate(url, t))
         }
         return out
