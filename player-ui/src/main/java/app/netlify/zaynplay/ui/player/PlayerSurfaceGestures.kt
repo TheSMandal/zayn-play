@@ -25,9 +25,12 @@ import kotlin.math.roundToLong
  * previous) when the runtime enables it (portrait layout AND
  * portrait video, series with episodes, no panel/opening/error/
  * lock/PiP). Same activation slop and dominance ratio as the
- * side vertical gestures; release commits only past the commit
- * threshold, so dragging back under it cancels. Pinch and
- * hold-to-speed abandon it exactly as they abandon seek/BV.
+ * side vertical gestures. The video slides with the finger in
+ * real time; release past the commit threshold (or a fast flick
+ * in the drag direction) slides it out and switches episode,
+ * dragging back under the threshold springs it back to centre.
+ * Pinch and hold-to-speed abandon it exactly as they abandon
+ * seek/BV (pinch springs the video back too).
  */
 internal fun Modifier.playerSurfaceTapGestures(
     layoutSize: IntSize,
@@ -84,8 +87,9 @@ internal fun Modifier.playerSurfaceDragGestures(
     commitPinchZoomState: State<() -> Unit>,
     // Portrait centre episode swipe (runtime-guarded).
     centreEpisodeSwipeEnabledState: State<Boolean>,
-    showCentreEpisodeSwipePreviewState: State<(Int, Float) -> Unit>,
+    showCentreEpisodeSwipePreviewState: State<(Int, Float, Float) -> Unit>,
     commitCentreEpisodeSwipeState: State<(Int) -> Unit>,
+    cancelCentreEpisodeSwipeState: State<() -> Unit>,
 ): Modifier =
     pointerInput(
         gestureController,
@@ -139,6 +143,10 @@ internal fun Modifier.playerSurfaceDragGestures(
                 height * PlayerCentreEpisodeSwipeCommitHeightFraction,
                 viewConfiguration.touchSlop * PlayerVerticalGestureTouchSlopMultiplier,
             )
+            val centreEpisodeSwipeActivationPx = maxOf(
+                viewConfiguration.touchSlop * PlayerVerticalGestureTouchSlopMultiplier,
+                height * PlayerVerticalGestureMinHeightFraction,
+            )
 
             val initialBrightness = if (region == PlayerSideGesture.Brightness) {
                 controller?.currentBrightness()
@@ -153,6 +161,10 @@ internal fun Modifier.playerSurfaceDragGestures(
 
             var totalDx = 0f
             var totalDy = 0f
+            // (TEST-D2 portrait swipe) Smoothed finger velocity
+            // (px/s) for the flick-to-commit release.
+            var velocityYPxPerSec = 0f
+            var lastMoveUptimeMs = down.uptimeMillis
             var gestureMode: PlayerGestureMode? = null
             // (v2.1.53 pinch zoom) Once a second finger lands the
             // gesture is a pinch: the single-finger seek/BV mode is
@@ -172,6 +184,11 @@ internal fun Modifier.playerSurfaceDragGestures(
                 if (pressed.size >= 2) {
                     if (!pinchActive) {
                         pinchActive = true
+                        // (TEST-D2) Pinch abandoning a centre swipe
+                        // springs the video back to centre.
+                        if (gestureMode == PlayerGestureMode.CentreEpisodeSwipe) {
+                            cancelCentreEpisodeSwipeState.value()
+                        }
                         gestureMode = null
                         deactivateHoldToSpeedState.value()
                         clearLiveGestureFeedbackState.value()
@@ -201,6 +218,13 @@ internal fun Modifier.playerSurfaceDragGestures(
                 val delta = change.position - change.previousPosition
                 totalDx += delta.x
                 totalDy += delta.y
+                val moveDtMs = change.uptimeMillis - lastMoveUptimeMs
+                if (moveDtMs > 0L) {
+                    val instantVelocity = delta.y * 1000f / moveDtMs.toFloat()
+                    velocityYPxPerSec =
+                        velocityYPxPerSec * 0.65f + instantVelocity * 0.35f
+                    lastMoveUptimeMs = change.uptimeMillis
+                }
 
                 if (gestureMode == null) {
                     val holdToSpeedActive = isHoldToSpeedGestureActiveState.value
@@ -309,12 +333,14 @@ internal fun Modifier.playerSurfaceDragGestures(
 
                     PlayerGestureMode.CentreEpisodeSwipe -> {
                         // Up (dy < 0) = next, down = previous.
-                        // Preview follows the CURRENT drag, so
-                        // dragging back (or reversing) updates /
-                        // un-arms it before release.
+                        // The video slides with the CURRENT drag
+                        // (totalDy), so dragging back (or reversing)
+                        // moves it back and un-arms the commit
+                        // before release.
                         showCentreEpisodeSwipePreviewState.value(
                             if (totalDy < 0f) 1 else -1,
                             abs(totalDy) / centreEpisodeSwipeCommitPx,
+                            totalDy,
                         )
                     }
                 }
@@ -329,13 +355,19 @@ internal fun Modifier.playerSurfaceDragGestures(
             } else if (gestureMode == PlayerGestureMode.CentreEpisodeSwipe &&
                 !isHoldToSpeedGestureActiveState.value
             ) {
-                // Commit only past the threshold at RELEASE:
-                // dragging back under it cancels (preview just
-                // clears), however far the drag once went.
-                if (abs(totalDy) >= centreEpisodeSwipeCommitPx) {
+                // Commit past the distance threshold at RELEASE,
+                // or on a fast flick in the drag direction past
+                // the activation slop. Dragging back under the
+                // threshold (however far the drag once went) or
+                // flicking back cancels: the video springs back
+                // to centre and no episode switch happens.
+                val flickCommit = abs(totalDy) > centreEpisodeSwipeActivationPx &&
+                    abs(velocityYPxPerSec) >= PlayerCentreEpisodeSwipeFlingVelocityPxPerSec &&
+                    (velocityYPxPerSec < 0f) == (totalDy < 0f)
+                if (abs(totalDy) >= centreEpisodeSwipeCommitPx || flickCommit) {
                     commitCentreEpisodeSwipeState.value(if (totalDy < 0f) 1 else -1)
                 } else {
-                    clearLiveGestureFeedbackState.value()
+                    cancelCentreEpisodeSwipeState.value()
                 }
             }
         }
