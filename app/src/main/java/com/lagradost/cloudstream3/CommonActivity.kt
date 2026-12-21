@@ -69,7 +69,7 @@ object CommonActivity {
             // donation fragments on attach) closes that limit — the
             // gate stays as the first layer, the backstop as the
             // second.
-            if (isDonationCaller()) return null
+            if (isSuppressedCaller()) return null
             return _activity?.get()
         }
         private set(value) {
@@ -77,18 +77,26 @@ object CommonActivity {
         }
 
     /**
-     * (v1.0.21, widened v1.0.22 D) True when a class with `donat` in its name is on
-     * the current call stack — i.e. the getActivity() caller is
-     * plugin donation code showing (or about to show) its modal.
-     * The check runs on every getActivity() call; callers are
-     * infrequent (donation gates, CF-solver polls, toasts), so the
-     * stack walk costs nothing measurable.
+     * (v1.0.21, widened generic) True when Donate/Telegram/
+     * Announcer code is on the current call stack — class OR
+     * method name contains donat/telegram/announc/allforu, in
+     * any package (PopupGuard.isSuppressedCaller). Proven
+     * shapes: Phisher/Raghav DonationManager fetching the
+     * Activity here at show time, com.allforu.Announcer. The
+     * check runs on every getActivity() call; callers are
+     * infrequent (donation gates, CF-solver polls, toasts), so
+     * the stack walk costs nothing measurable. Every other
+     * caller — Cloudflare/captcha solver waitForActivity
+     * polls, CfWebView dialogs, legitimate provider dialogs,
+     * showToast, getAppContext helpers — keeps the live
+     * Activity unchanged. A popup manager with none of those
+     * signals in any class/method name would slip past this
+     * gate; the sanitized load/host contexts (lifecycle steal
+     * swallowed for every provider) and the MainActivity
+     * fragment backstop (class/tag/content) are the other
+     * layers.
      */
-    private fun isDonationCaller(): Boolean {
-        return Thread.currentThread().stackTrace.any { frame ->
-            frame.className.contains("donat", ignoreCase = true)
-        }
-    }
+    private fun isSuppressedCaller(): Boolean = PopupGuard.isSuppressedCaller()
 
     @MainThread
     fun setActivityInstance(newActivity: Activity?) {
@@ -124,6 +132,13 @@ object CommonActivity {
     }
 
     fun showToast(message: String?, duration: Int? = null) {
+        // Generic popup guard: Donate/Telegram toasts from any
+        // provider are dropped; legitimate toasts pass through.
+        if (PopupGuard.isSuppressedCaller() ||
+            PopupGuard.isSuppressedToastText(message)
+        ) {
+            return
+        }
         val act = activity ?: return
         act.runOnUiThread {
             showToast(act, message, duration)
@@ -156,6 +171,11 @@ object CommonActivity {
     /** duration is Toast.LENGTH_SHORT if null */
     @MainThread
     fun showToast(act: Activity?, message: String?, duration: Int? = null) {
+        if (PopupGuard.isSuppressedCaller() ||
+            PopupGuard.isSuppressedToastText(message)
+        ) {
+            return
+        }
         if (act == null || message == null) {
             Log.w(TAG, "invalid showToast act = $act message = $message")
             return
