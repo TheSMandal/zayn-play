@@ -313,11 +313,16 @@ fun HomeScreen(viewModel: HomeViewModel) {
         // every section below an inserted/removed one (partial feed
         // arrivals), forcing those rails to recompose from scratch.
         val keyedSections = remember(state.dynamicSections) {
+            // Exact rail identity (raw index + name + occurrence):
+            // same-named rails from different raw indices, or two
+            // same-named lists from one section reply, never share
+            // a Lazy key or swap scroll state.
             val seen = mutableMapOf<String, Int>()
             state.dynamicSections.map { sec ->
-                val n = seen.getOrDefault(sec.name, 0)
-                seen[sec.name] = n + 1
-                sec to "section|${sec.name}|$n"
+                val base = "section|${sec.index}|${sec.name}|${sec.occurrence}"
+                val n = seen.getOrDefault(base, 0)
+                seen[base] = n + 1
+                sec to if (n == 0) base else "$base|dup$n"
             }
         }
         LazyColumn(
@@ -391,29 +396,29 @@ fun HomeScreen(viewModel: HomeViewModel) {
                     // Continue Watching (hidden when empty, JS buildCW).
                     if (state.rowCw && state.cw.isNotEmpty()) {
                         item(key = "cw-head", contentType = "rail-head") {
-                            RailHead(pal, sizes, "Continue Watching", onSeeAll = { viewModel.openSeeAll("cw") })
+                            RailHead(pal, sizes, "Continue Watching", onSeeAll = { viewModel.openSeeAllCw() })
                         }
                         item(key = "cw-rail", contentType = "rail") {
                             CwRail(pal, sizes, state, viewModel, isTv)
                         }
                     }
                     if (state.dynamicSections.isNotEmpty()) {
-                        // (v2.1.29 P7 + Bug 11) See All carries the
-                        // section NAME, never the filtered-list index.
+                        // See All carries the EXACT tapped section
+                        // (provider/index/name/occurrence/page/items).
                         // (v2.6.5) Key from keyedSections above.
                         items(
                             keyedSections,
                             key = { it.second },
                             contentType = { "section" },
                         ) { (section, _) ->
-                            RailHead(pal, sizes, section.name, onSeeAll = { viewModel.openSeeAll("section|" + section.name) })
+                            RailHead(pal, sizes, section.name, onSeeAll = { viewModel.openSeeAllSection(section) })
                             ContentRail(pal, sizes, section.items, state, viewModel, isTv, section = section)
                         }
                     } else {
                         // Fixed shells (only when there are no named sections).
                         if (state.rowTrend && state.trending.isNotEmpty()) {
                             item(key = "trending-head", contentType = "rail-head") {
-                                RailHead(pal, sizes, state.trendingLabel, onSeeAll = { viewModel.openSeeAll("trending") })
+                                RailHead(pal, sizes, state.trendingLabel, onSeeAll = { viewModel.openSeeAllFixed("trending", state.trending, state.trendingLabel) })
                             }
                             item(key = "trending-rail", contentType = "rail") {
                                 ContentRail(pal, sizes, state.trending, state, viewModel, isTv)
@@ -421,7 +426,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
                         }
                         if (state.series.isNotEmpty()) {
                             item(key = "series-head", contentType = "rail-head") {
-                                RailHead(pal, sizes, "Series", onSeeAll = { viewModel.openSeeAll("series") })
+                                RailHead(pal, sizes, "Series", onSeeAll = { viewModel.openSeeAllFixed("series", state.series, "Series") })
                             }
                             item(key = "series-rail", contentType = "rail") {
                                 ContentRail(pal, sizes, state.series, state, viewModel, isTv)
@@ -429,7 +434,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
                         }
                         if (state.movies.isNotEmpty()) {
                             item(key = "movies-head", contentType = "rail-head") {
-                                RailHead(pal, sizes, "Movies", onSeeAll = { viewModel.openSeeAll("movies") })
+                                RailHead(pal, sizes, "Movies", onSeeAll = { viewModel.openSeeAllFixed("movies", state.movies, "Movies") })
                             }
                             item(key = "movies-rail", contentType = "rail") {
                                 ContentRail(pal, sizes, state.movies, state, viewModel, isTv)
