@@ -7,8 +7,11 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.animation.ValueAnimator
 import android.view.TextureView
 import android.view.View
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import androidx.media3.common.C
 import kotlin.math.log10
 import kotlin.math.roundToInt
@@ -199,6 +202,39 @@ class ZaynPlayer(
     // hasActiveMedia() (bridge IO thread) — it must be volatile.
     @Volatile private var player: ExoPlayer? = null
     private var textureView: TextureView? = null
+    // (TEST-D2 portrait swipe) Follow-finger episode swipe: the
+    // whole TextureView slides via translationY (independent of
+    // the aspect transform matrix, which keeps owning Fit/Fill).
+    // Drag offsets arrive on the bridge thread and are coalesced
+    // into one main-thread write of the LATEST offset, so a fast
+    // finger never queues stale positions; commit/cancel run a
+    // ValueAnimator on the main thread. Any new play, stage hide
+    // or orientation flip back to landscape resets it to 0, so a
+    // leftover offset can never shift a later video.
+    @Volatile private var swipeOffsetPx = 0f
+    @Volatile private var swipeOffsetPostPending = false
+    private var swipeAnimator: ValueAnimator? = null
+    // (TEST-D2 portrait fix) Recompute the aspect transform on
+    // EVERY view size change, portrait included. The transform
+    // matrix carries the view size it was computed against
+    // (scale + centre pivot); a rotation resize that does not
+    // recompute it leaves the old landscape matrix on the new
+    // portrait view and shoves the picture off the right edge
+    // (proven on Samim's TEST-D screenshot: Fit for a 9:16 video
+    // computed on the 2048x924 landscape view is sx=0.254 about
+    // pivot x=1024; kept on the 924-wide portrait view the frame
+    // starts at x=764, exactly the visible right sliver).
+    private val textureLayoutListener =
+        View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 3 && h > 3 && (w != oldRight - oldLeft || h != oldBottom - oldTop)) {
+                if (w >= h && swipeAnimator == null && swipeOffsetPx != 0f) {
+                    resetSwipeOffset()
+                }
+                applyAspectTransform()
+            }
+        }
     /** (repo-fix-2 stale frame) True while the current play has not yet
      *  rendered a frame. A TextureView keeps the previous title's last
      *  frame after stop(), so the surface must stay hidden until THIS
@@ -1528,6 +1564,18 @@ class ZaynPlayer(
         // a POSITIVE size proves the sink was told its output size.
         override fun onSurfaceSizeChanged(width: Int, height: Int) {
             EngineLogger.log("player", "surface size ${width}x${height}")
+            // (TEST-D2 portrait fix) The aspect transform is
+            // recomputed for EVERY real size, portrait included,
+            // BEFORE the settled-landscape bookkeeping below.
+            // isSettledSurfaceSize (w >= h) is only about the
+            // SURFACE_AVAILABLE diagnostic; returning early for a
+            // portrait size used to skip the transform recompute,
+            // so the Fit matrix computed against the pre-rotation
+            // landscape view (sx=0.254, pivot at the landscape
+            // centre) stayed on the portrait view and pushed the
+            // video to a right-edge sliver. Fill (identity) hid
+            // this until TEST-D forced portrait Fit.
+            if (width > 3 && height > 3) applyAspectTransform()
             // (v1.0.12 §3/§8) Transient sizes are expected rotation churn,
             // not a fault — only the settled landscape size counts.
             if (!isSettledSurfaceSize(width, height)) {
@@ -1547,8 +1595,8 @@ class ZaynPlayer(
             // (v1.0.12 §8 L11) Surface Updated — each settled size change.
             diag("L11", "Surface Updated")
             // (v1.0.22 C ITEM 7) The view was resized (stage rect) — the
-            // aspect transform was computed against the old size.
-            applyAspectTransform()
+            // aspect transform recompute now happens at the top of
+            // this callback for every real size (TEST-D2 above).
         }
 
         override fun onRenderedFirstFrame() {
@@ -2189,8 +2237,14 @@ class ZaynPlayer(
      *  retired. On release only, the view is detached via
      *  setVideoTextureView(null) in releaseNow. */
     fun setTextureView(view: TextureView?) {
+        textureView?.removeOnLayoutChangeListener(textureLayoutListener)
         textureView = view
-        if (view != null) player?.setVideoTextureView(view)
+        if (view != null) {
+            view.addOnLayoutChangeListener(textureLayoutListener)
+            view.translationY = 0f
+            swipeOffsetPx = 0f
+            player?.setVideoTextureView(view)
+        }
         if (view != null && player != null) {
             transitionTo(SurfaceLifecycle.SURFACE_ATTACHED, "setTextureView")
             diag("L4", "Surface Attached")
@@ -2225,6 +2279,66 @@ class ZaynPlayer(
         userZoom = scale.coerceIn(1f, 3f)
         applyAspectTransform()
         return userZoom
+    }
+
+    /** (TEST-D2 portrait swipe) Drag-follow offset: the video
+     *  tracks the finger 1:1 (the runtime applies boundary
+     *  resistance before sending). Coalesced to the latest value
+     *  on the main thread; grabbing the video mid spring-back
+     *  cancels the animator and follows the finger at once. */
+    fun setSwipeOffsetPx(offsetPx: Float) {
+        swipeOffsetPx = offsetPx
+        if (swipeOffsetPostPending) return
+        swipeOffsetPostPending = true
+        mainHandler.post {
+            swipeOffsetPostPending = false
+            swipeAnimator?.cancel()
+            swipeAnimator = null
+            textureView?.translationY = swipeOffsetPx
+        }
+    }
+
+    /** (TEST-D2 portrait swipe) Animated slide: commit exits the
+     *  video fully up/down (accelerating), cancel springs back
+     *  to centre with a slight overshoot. Runs from wherever the
+     *  finger left the video, so release has no jump. */
+    fun animateSwipeOffsetPx(targetPx: Float, durationMs: Long, springBack: Boolean) {
+        mainHandler.post {
+            val tv = textureView ?: return@post
+            swipeAnimator?.cancel()
+            swipeAnimator = null
+            val start = tv.translationY
+            if (start == targetPx) {
+                swipeOffsetPx = targetPx
+                return@post
+            }
+            swipeAnimator = ValueAnimator.ofFloat(start, targetPx).apply {
+                duration = durationMs.coerceIn(0L, 600L)
+                interpolator = if (springBack) {
+                    OvershootInterpolator(0.55f)
+                } else {
+                    AccelerateInterpolator(1.15f)
+                }
+                addUpdateListener { anim ->
+                    val value = anim.animatedValue as Float
+                    swipeOffsetPx = value
+                    textureView?.translationY = value
+                }
+                start()
+            }
+        }
+    }
+
+    /** (TEST-D2 portrait swipe) Centre the video immediately:
+     *  new play, stage hide and landscape flip all reset, so no
+     *  swipe offset can leak into another video or orientation. */
+    fun resetSwipeOffset() {
+        swipeOffsetPx = 0f
+        mainHandler.post {
+            swipeAnimator?.cancel()
+            swipeAnimator = null
+            textureView?.translationY = 0f
+        }
     }
 
     // (v1.0.22 C ITEM 7) Own the TextureView transform for the current
@@ -3057,6 +3171,10 @@ class ZaynPlayer(
             lastDisplayVideoH = 0
             // (v2.1.53 pinch zoom) A new play starts un-zoomed.
             userZoom = 1f
+            // (TEST-D2 portrait swipe) A new play starts centred:
+            // the committed swipe's exit offset ends here, while
+            // the surface is still gated hidden for the new frame.
+            resetSwipeOffset()
             applyAspectTransform()
             ensurePlayer(cacheSizeBytes)
             // (v1.0.9) NO raw-Surface attach here: setVideoSurface calls
