@@ -277,8 +277,8 @@ check('cloud automatic + system-mode fallback kept',
 check('cnc resolver follows dns mode', cnc.includes('PosterLoader.dnsForMode(mode)'));
 
 // 19. No version bump / build side effects from this audit.
-check('version 2.10.3/3010',
-  read('app/build.gradle.kts').includes('versionCode = 3010'));
+check('version 2.11.0/3100',
+  read('app/build.gradle.kts').includes('versionCode = 3100'));
 
 console.log(`smart-dns checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
