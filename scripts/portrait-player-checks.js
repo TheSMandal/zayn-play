@@ -190,10 +190,11 @@ for (const g of ['stageVisible', 'initialLoadCompleted', 'openingAnimationComple
   check('guard: ' + g, elig.includes(g));
 }
 const commit = slice(runtime, 'fun commitCentreEpisodeSwipe(', 'fun dismissNextEpisode()');
-check('commit: re-checks guards, rapid latch, boundary no-op',
-  commit.includes('if (!centreEpisodeSwipeEnabled) return') &&
+check('commit: re-checks guards, rapid latch, boundary springs back',
+  commit.includes('if (!centreEpisodeSwipeEnabled)') &&
   commit.includes('PlayerCentreEpisodeSwipeLatchMs') &&
-  commit.includes('centreSwipeTarget(direction) ?: return'));
+  commit.includes('val target = centreSwipeTarget(direction)') &&
+  commit.includes('if (target == null)'));
 check('gesture: centre 40-60% start zone only',
   gestures.includes('down.position.x >= width * PlayerLeftGestureBoundary') &&
   gestures.includes('down.position.x <= width * PlayerRightGestureBoundary') &&
@@ -204,9 +205,9 @@ check('gesture: edges excluded from centre swipe',
 check('gesture: up=next down=previous, threshold at release',
   gestures.includes('commitCentreEpisodeSwipeState.value(if (totalDy < 0f) 1 else -1)') &&
   gestures.includes('abs(totalDy) >= centreEpisodeSwipeCommitPx'));
-check('gesture: drag-back cancels (preview clears, no commit)',
-  /abs\(totalDy\) >= centreEpisodeSwipeCommitPx[\s\S]{0,200}else \{\s*\n\s*clearLiveGestureFeedbackState\.value\(\)/
-    .test(gestures));
+check('gesture: drag-back cancels (springs back, no commit)',
+  gestures.includes('cancelCentreEpisodeSwipeState.value()') &&
+  gestures.includes('flickCommit'));
 check('gesture: pinch abandons mode + clears preview (existing path)',
   gestures.includes('pinchActive = true') &&
   slice(gestures, 'if (pressed.size >= 2)', 'val change =')
@@ -220,7 +221,7 @@ check('gesture: brightness/volume/seek paths preserved',
   gestures.includes('PlayerGestureMode.HorizontalSeek') &&
   gestures.includes('commitHorizontalSeekState.value(horizontalSeekPreviewMs)'));
 check('constants: commit fraction + latch defined',
-  support.includes('PlayerCentreEpisodeSwipeCommitHeightFraction = 0.16f') &&
+  support.includes('PlayerCentreEpisodeSwipeCommitHeightFraction = 0.12f') &&
   support.includes('PlayerCentreEpisodeSwipeLatchMs = 800L'));
 check('screen: swipe callbacks wired',
   screen.includes('centreEpisodeSwipeEnabledState = gestureCallbacks.centreEpisodeSwipeEnabled') &&
@@ -245,13 +246,135 @@ function eligible(s) {
     ['panel open', { panel: 1 }], ['opening', { opened: 0 }],
     ['error', { error: 1 }], ['locked', { locked: 1 }], ['pip', { pip: 1 }],
   ]) check('sim: no-op when ' + n, !eligible({ ...base, ...patch }));
-  // Commit: threshold 16% of 2400 = 384; final dy decides.
-  const commitPx = Math.max(2400 * 0.16, 72);
+  // Commit: threshold 12% of 2400 = 288; final dy decides.
+  const commitPx = Math.max(2400 * 0.12, 72);
   const release = dy => Math.abs(dy) >= commitPx ? (dy < 0 ? 1 : -1) : 0;
   check('sim: up past threshold = next, down = previous',
-    release(-400) === 1 && release(400) === -1);
+    release(-300) === 1 && release(300) === -1);
   check('sim: drag back under threshold cancels', release(-120) === 0 && release(0) === 0);
 }
+
+// ---- TEST-D2: portrait surface positioning (proven cause) ----
+// Samim's TEST-D screenshot (924x2048): video sliver from x~765.
+// Fit matrix computed on the pre-rotation landscape view
+// (2048x924) for a 9:16 video, then kept on the portrait view
+// because onSurfaceSizeChanged returned early for w<h.
+const zaynEngine = read('app/src/main/java/app/netlify/zaynplay/engine/ZaynEngine.kt');
+const watermark = read(P + 'PlayerWatermark.kt');
+check('d2 engine: surface resize recomputes transform before settled guard',
+  engine.indexOf('if (width > 3 && height > 3) applyAspectTransform()') >= 0 &&
+  engine.indexOf('if (width > 3 && height > 3) applyAspectTransform()') <
+    engine.indexOf('if (!isSettledSurfaceSize(width, height))'));
+check('d2 engine: layout listener recomputes transform on any resize',
+  engine.includes('textureLayoutListener') &&
+  engine.includes('addOnLayoutChangeListener(textureLayoutListener)') &&
+  engine.includes('removeOnLayoutChangeListener(textureLayoutListener)'));
+check('d2 engine: swipe offset coalesced + animator + reset paths',
+  engine.includes('fun setSwipeOffsetPx(offsetPx: Float)') &&
+  engine.includes('swipeOffsetPostPending') &&
+  engine.includes('fun animateSwipeOffsetPx(targetPx: Float, durationMs: Long, springBack: Boolean)') &&
+  engine.includes('OvershootInterpolator(0.55f)') &&
+  engine.includes('AccelerateInterpolator(1.15f)') &&
+  (engine.match(/resetSwipeOffset\(\)/g) || []).length >= 3);
+check('d2 bridge: playerSwipeOffset dispatched + handled',
+  zaynEngine.includes('"playerSwipeOffset" -> playerSwipeOffset(params)') &&
+  zaynEngine.includes('player.animateSwipeOffsetPx(') &&
+  zaynEngine.includes('player.setSwipeOffsetPx('));
+check('d2 runtime: preview follows finger, boundary resisted',
+  runtime.includes('fun showCentreEpisodeSwipePreview(direction: Int, progress: Float, dyPx: Float)') &&
+  runtime.includes('dyPx * PlayerCentreEpisodeSwipeBoundaryResistance') &&
+  runtime.includes('dyPx.coerceIn(-heightPx, heightPx)'));
+check('d2 runtime: commit slides out then switches, cancel springs back',
+  commit.includes('PlayerCentreEpisodeSwipeExitMs') &&
+  commit.includes('delay(PlayerCentreEpisodeSwipeExitMs + 40L)') &&
+  commit.includes('switchToEpisode(target)') &&
+  runtime.includes('fun cancelCentreEpisodeSwipe()') &&
+  runtime.includes('PlayerCentreEpisodeSwipeCancelMs'));
+check('d2 gesture: velocity tracked, flick commits, pinch springs back',
+  gestures.includes('velocityYPxPerSec') &&
+  gestures.includes('PlayerCentreEpisodeSwipeFlingVelocityPxPerSec') &&
+  slice(gestures, 'if (pressed.size >= 2)', 'val change =')
+    .includes('cancelCentreEpisodeSwipeState.value()'));
+check('d2 watermark: portrait controls lift, landscape corner unchanged',
+  screen.includes('128.dp') && screen.includes('portraitLayout') &&
+  watermark.includes('bottomPadding: Dp = 6.dp'));
+check('d2 constants: fling/resistance/exit/cancel defined',
+  support.includes('PlayerCentreEpisodeSwipeFlingVelocityPxPerSec = 1400f') &&
+  support.includes('PlayerCentreEpisodeSwipeBoundaryResistance = 0.35f') &&
+  support.includes('PlayerCentreEpisodeSwipeExitMs = 240L') &&
+  support.includes('PlayerCentreEpisodeSwipeCancelMs = 300L'));
+
+// Executable geometry: Android Matrix.setScale(sx, sy, px, py)
+// maps x -> px + (x - px) * sx. Fit: k=min(vw/cw, vh/ch),
+// sx=cw*k/vw, sy=ch*k/vh (applyAspectTransform else-branch).
+function fitMatrix(vw, vh, cw, ch) {
+  const k = Math.min(vw / cw, vh / ch);
+  return { sx: cw * k / vw, sy: ch * k / vh, px: vw / 2, py: vh / 2 };
+}
+function frameOnView(m, viewW, viewH) {
+  return {
+    left: m.px + (0 - m.px) * m.sx, right: m.px + (viewW - m.px) * m.sx,
+    top: m.py + (0 - m.py) * m.sy, bottom: m.py + (viewH - m.py) * m.sy,
+  };
+}
+{
+  // TEST-D defect reproduced: 9:16 video, Fit computed on the
+  // landscape view (2048x924), stale on portrait (924x2048).
+  const stale = frameOnView(fitMatrix(2048, 924, 720, 1280), 924, 2048);
+  check('sim d2: stale landscape Fit = right sliver at ~82.7% (screenshot)',
+    Math.abs(stale.left - 764.1) < 1 && stale.right > 924 &&
+    Math.abs(stale.top) < 1 && Math.abs(stale.bottom - 2048) < 1);
+  // TEST-D2: recomputed on the portrait view -> centred, full
+  // width, letterboxed top/bottom, fully visible.
+  const fixed = frameOnView(fitMatrix(924, 2048, 720, 1280), 924, 2048);
+  check('sim d2: portrait Fit centred + fully visible',
+    Math.abs(fixed.left) < 1 && Math.abs(fixed.right - 924) < 1 &&
+    fixed.top > 0 && fixed.bottom < 2048 &&
+    Math.abs((fixed.top + fixed.bottom) / 2 - 1024) < 1);
+  // Landscape regression: 16:9 Fit on landscape view unchanged;
+  // Fill identity on either orientation is the full view.
+  const land = frameOnView(fitMatrix(2048, 924, 1920, 1080), 2048, 924);
+  check('sim d2: landscape Fit unchanged (centred, full height)',
+    Math.abs(land.top) < 1 && Math.abs(land.bottom - 924) < 1 &&
+    land.left > 0 && land.right < 2048);
+  // Portrait video on portrait view with Fill identity: full view.
+  const fill = frameOnView({ sx: 1, sy: 1, px: 462, py: 1024 }, 924, 2048);
+  check('sim d2: Fill identity full view', fill.left === 0 && fill.right === 924);
+}
+// Executable swipe math: follow / resistance / clamp / release.
+{
+  const H = 2048, commitPx = Math.max(H * 0.12, 72), activationPx = Math.max(72, H * 0.06);
+  const applied = (dy, hasTarget) => hasTarget
+    ? Math.max(-H, Math.min(H, dy)) : dy * 0.35;
+  check('sim d2: video follows finger 1:1 toward episode',
+    applied(-300, true) === -300 && applied(450, true) === 450);
+  check('sim d2: boundary drag resisted, clamped at full height',
+    applied(400, false) === 140 && applied(-5000, true) === -H);
+  const release = (dy, vel) => {
+    const flick = Math.abs(dy) > activationPx && Math.abs(vel) >= 1400 &&
+      (vel < 0) === (dy < 0);
+    return (Math.abs(dy) >= commitPx || flick) ? (dy < 0 ? 1 : -1) : 0;
+  };
+  check('sim d2: past threshold commits, drag-back cancels',
+    release(-260, 0) === 1 && release(260, 0) === -1 &&
+    release(-100, 0) === 0 && release(0, 0) === 0);
+  check('sim d2: fast flick commits below threshold, flick-back cancels',
+    release(-150, -1800) === 1 && release(150, 1800) === -1 &&
+    release(-150, 1800) === 0 && release(-80, -1800) === 0);
+  // Cancel spring: OvershootInterpolator(0.55) from -200 to 0
+  // ends exactly at 0 with a small positive overshoot mid-way.
+  const overshoot = t => { const u = t - 1; return u * u * ((0.55 + 1) * u + 0.55) + 1; };
+  const at = t => -200 + 200 * overshoot(t);
+  check('sim d2: cancel springs back to centre with overshoot',
+    Math.abs(at(1)) < 0.001 && at(0.8) > 0 && at(0.8) < 20);
+  // Commit exit: AccelerateInterpolator(1.15) from -260 to -H
+  // is monotonic and ends fully offscreen.
+  const accel = t => Math.pow(t, 2 * 1.15);
+  const exitAt = t => -260 + (-H + 260) * accel(t);
+  check('sim d2: commit exit monotonic, ends fully out',
+    exitAt(0) === -260 && exitAt(1) === -H && exitAt(0.5) < -260 && exitAt(0.5) > -H);
+}
+
 
 console.log(`portrait player checks: ${ok} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
