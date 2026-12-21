@@ -227,6 +227,12 @@ object ZaynBackup {
             // across devices instead of union-merge resurrection.
             .put("customSiteTombstones", store.customSiteTombstones())
             .put("providerApiNames", providerApiNames)
+            // (repo-declared suppression) Declared apiNames /
+            // hiddenApiNames metadata rides the snapshot so a
+            // fresh device suppresses broken inners before its
+            // first manifest fetch. providerApiNames above is
+            // already filtered to kept inners only.
+            .put("declaredApiNames", store.declaredApiNamesMap())
             // (v2.1.36 sub-profiles) All profiles ride the snapshot.
             // Cloud (includeProfilePhoto=true, account-private) keeps
             // PIN hashes + photos so reinstall+login restores locks
