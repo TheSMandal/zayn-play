@@ -29,6 +29,7 @@ object FeedCacheCodec {
                 JSONObject()
                     .put("name", sec.name)
                     .put("index", sec.index)
+                    .put("occurrence", sec.occurrence)
                     .put("page", sec.page)
                     .put("hasNext", sec.hasNext)
                     .put("items", items),
@@ -73,6 +74,7 @@ object FeedCacheCodec {
                         name = sec.str("name", ""),
                         items = items.distinctBy { it.id },
                         index = sec.optInt("index", -1),
+                        occurrence = sec.optInt("occurrence", 0),
                         page = sec.optInt("page", 1),
                         hasNext = sec.optBoolean("hasNext", true),
                     ),
