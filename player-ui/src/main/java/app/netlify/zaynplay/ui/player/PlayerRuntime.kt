@@ -220,10 +220,31 @@ internal class ZaynPlayerRuntime(
     // ---- Resize / speed ----
     var resizeMode by mutableStateOf(PlayerResizeMode.Fit)
 
-    // (v2.3.9 owner) Portrait videos play in portrait mode
-    // (the activity rotates; engine aspect modes stay exact),
-    // so the resize label is always the real saved/tapped mode
-    // — the v2.3.5 auto-fill label mirroring is gone.
+    // Portrait video defaults to Fit on EVERY open / episode
+    // switch, whatever the saved (landscape) aspect setting or
+    // the previous video's mode was: onStageVisible arms a
+    // one-shot for that mount, and the first valid
+    // rotation-corrected display size of the NEW engine play
+    // (playGeneration moved past the arm-time baseline, so the
+    // previous episode's stale snapshots during resolve never
+    // consume it) forces Fit + pinch zoom 1 + the Fit label
+    // when height > width. The saved setting is NOT rewritten,
+    // so a later landscape video restores it as before.
+    // Landscape/square consume the one-shot and change nothing.
+    // Same-video server/quality/retry never re-arm (no
+    // onStageVisible on those paths), and an explicit resize
+    // tap / pinch before the size lands cancels the one-shot,
+    // so the user's explicit choice is never reset.
+    private var playMountGeneration = 0
+    private var portraitFitArmGeneration = -1
+    private var portraitFitArmBaselinePlayGeneration = -1
+    private var portraitFitForcedGeneration = -1
+    private var explicitAspectGeneration = -1
+    /** Wall time of the last engine snapshot: a download open
+     *  starts playback BEFORE the stage mounts, so its playing
+     *  snapshots are already arriving (1 s ticker) at mount; a
+     *  stale snapshot from an exited play is not recent. */
+    private var lastSnapshotAtMs = 0L
 
     // (v2.1.53 pinch zoom) Two-finger pinch factor (1 = aspect mode
     // as-is, up to 3x). Proven missing before: no transform gesture
@@ -238,6 +259,10 @@ internal class ZaynPlayerRuntime(
      *  [commitPinchZoom] when the fingers lift. */
     fun onPinchZoom(factorDelta: Float) {
         if (playerControlsLocked) return
+        // An explicit pinch before the portrait-Fit one-shot
+        // lands is the user's choice for this video: cancel the
+        // one-shot so it cannot reset the zoom under them.
+        portraitFitArmGeneration = -1
         val next = (pinchZoom * factorDelta).coerceIn(1f, 3f)
         if (next == pinchZoom) return
         pinchZoom = next
@@ -336,6 +361,10 @@ internal class ZaynPlayerRuntime(
     var autoPlayNextEnabled by mutableStateOf(false)
     private var autoNextFired = false
     var episodes by mutableStateOf<List<PlayerEpisode>>(emptyList())
+    /** Previous row within the same dub/order as Next (see
+     *  setEpisodes); null at the first episode. Fed only by
+     *  setEpisodes, so a movie/download clears it with the list. */
+    var previousEpisode by mutableStateOf<PlayerEpisode?>(null)
     // (v2.1.29) Id (list index string) of the episode now playing,
     // for the Episodes-panel highlight — matched by id, never by
     // episode number (S1E1 and S2E1 share a number).
@@ -468,6 +497,9 @@ internal class ZaynPlayerRuntime(
         val rate = json.optDouble("rate", 1.0).toFloat()
         val videoW = json.optInt("videoW", 0)
         val videoH = json.optInt("videoH", 0)
+        val displayVideoW = json.optInt("displayVideoW", 0)
+        val displayVideoH = json.optInt("displayVideoH", 0)
+        val playGeneration = json.optInt("playGeneration", -1)
         if (json.has("error") && !json.isNull("error")) {
             showControlPlaybackError(json.str("errorClass", ""))
         }
@@ -484,7 +516,12 @@ internal class ZaynPlayerRuntime(
             playbackSpeed = rate,
             videoWidth = videoW,
             videoHeight = videoH,
+            displayVideoWidth = displayVideoW,
+            displayVideoHeight = displayVideoH,
+            playGeneration = playGeneration,
         )
+        lastSnapshotAtMs = System.currentTimeMillis()
+        maybeForcePortraitFit(displayVideoW, displayVideoH, playGeneration)
         // (v2.1.44 quality auto-update) The engine's qualityLabel
         // is the LINK's claimed quality / last manually pinned
         // rendition: on an adaptive stream the picture can switch
@@ -565,6 +602,41 @@ internal class ZaynPlayerRuntime(
         // exists and the user has not dismissed it for this play.
         showNextEpisodeCard = durMs > 0L && durMs - posMs <= 30_000L &&
             nextEpisodeInfo != null && !nextEpisodeDismissed
+    }
+
+    /** Portrait-Fit one-shot (see the resize fields): consume
+     *  on the first valid rotation-corrected display size that
+     *  belongs to a NEW engine play (generation past the
+     *  arm-time baseline). Snapshots from the previous video
+     *  during an episode switch's resolve carry the baseline
+     *  generation and never consume it; an invalid (0) size
+     *  never consumes it either. Portrait forces Fit + zoom 1
+     *  (the resize label follows resizeMode) WITHOUT writing
+     *  the saved aspectRatio setting; landscape/square leave
+     *  the saved mode exactly as restored. No gesture pill:
+     *  the opening screen owns this moment. */
+    private fun maybeForcePortraitFit(
+        displayVideoW: Int,
+        displayVideoH: Int,
+        playGeneration: Int,
+    ) {
+        if (portraitFitArmGeneration < 0) return
+        if (displayVideoW <= 0 || displayVideoH <= 0) return
+        if (playGeneration <= portraitFitArmBaselinePlayGeneration) return
+        val generation = portraitFitArmGeneration
+        portraitFitArmGeneration = -1
+        if (displayVideoH <= displayVideoW) return
+        portraitFitForcedGeneration = generation
+        resizeMode = PlayerResizeMode.Fit
+        pinchZoom = 1f
+        scope.launch {
+            runCatching {
+                engine.call(
+                    "playerAspect",
+                    JSONObject().put("ratio", "fit").put("explicit", false),
+                )
+            }
+        }
     }
 
     /** (v2.2.1 opening handoff) The ONE place the initial load
@@ -820,6 +892,11 @@ internal class ZaynPlayerRuntime(
     }
 
     fun cycleResizeMode() {
+        // Explicit choice for this video: cancel any pending
+        // portrait-Fit one-shot and stop a late saved-aspect
+        // restore for this mount from overwriting the tap.
+        portraitFitArmGeneration = -1
+        explicitAspectGeneration = playMountGeneration
         val nextMode = resizeMode.next()
         resizeMode = nextMode
         // (v2.1.53 pinch zoom) The resize button resets the pinch
@@ -1139,6 +1216,10 @@ internal class ZaynPlayerRuntime(
             },
             onPinchZoom = rememberUpdatedState(::onPinchZoom),
             commitPinchZoom = rememberUpdatedState(::commitPinchZoom),
+            centreEpisodeSwipeEnabled = rememberUpdatedState(centreEpisodeSwipeEnabled),
+            showCentreEpisodeSwipePreview = rememberUpdatedState(::showCentreEpisodeSwipePreview),
+            commitCentreEpisodeSwipe = rememberUpdatedState(::commitCentreEpisodeSwipe),
+            cancelCentreEpisodeSwipe = rememberUpdatedState(::cancelCentreEpisodeSwipe),
         )
     }
 
@@ -1615,6 +1696,16 @@ internal class ZaynPlayerRuntime(
                 dub == null || row.dub == dub
             }
         }
+        // Previous mirrors Next exactly, backwards: same dub
+        // when the current row carries one, else the prior row.
+        previousEpisode = if (current == null) {
+            null
+        } else {
+            val dub = current.dub?.takeIf { it.isNotBlank() }
+            list.take(currentIndex).lastOrNull { row ->
+                dub == null || row.dub == dub
+            }
+        }
         nextEpisodeInfo = next?.let { row ->
             NextEpisodeInfo(
                 videoId = row.id,
@@ -1643,13 +1734,194 @@ internal class ZaynPlayerRuntime(
         onEpisodeSelected?.invoke(episode)
     }
 
+    /** The ONE episode-switch path (panel tap, Next card,
+     *  autoplay, centre swipe): MainActivity saves progress and
+     *  re-plays the row through the ordinary starter. */
+    private fun switchToEpisode(episode: PlayerEpisode) {
+        showNextEpisodeCard = false
+        onEpisodeSelected?.invoke(episode)
+    }
+
     fun playNextEpisode() {
         // (v2.1.29) Manual next: the same switch path as a panel
         // tap, with the next row computed in setEpisodes.
         val nextId = nextEpisodeInfo?.videoId ?: return
         val next = episodes.firstOrNull { it.id == nextId } ?: return
-        showNextEpisodeCard = false
-        onEpisodeSelected?.invoke(next)
+        switchToEpisode(next)
+    }
+
+    fun playPreviousEpisode() {
+        val previous = previousEpisode ?: return
+        switchToEpisode(previous)
+    }
+
+    // ---- Portrait centre episode swipe ----
+    // Centre (40-60% width) vertical swipe, ONLY while the
+    // layout is portrait AND the video is portrait: up = next
+    // episode, down = previous. Landscape/tablet-landscape/
+    // square layouts, landscape/square video, movies and
+    // downloads (no episode feed) are all no-ops, as are
+    // panels, the opening screen, an error, locked controls,
+    // PiP, timeline scrubbing and a server switch in flight.
+    // The gesture layer owns slop/threshold/drag-back-cancel;
+    // preview and commit re-check every guard here, and a
+    // rapid second commit is latched out.
+    private var lastCentreEpisodeSwipeCommitMs = 0L
+    /** Engine play generation at the last committed swipe: the
+     *  switch resolve keeps the old episode's snapshots (and the
+     *  opening gate stays lifted on an episode switch), so a
+     *  second swipe is blocked until the new play's generation
+     *  actually starts, not just for the rapid latch window. */
+    private var centreSwipeCommitPlayGeneration = Int.MIN_VALUE
+
+    val centreEpisodeSwipeEnabled: Boolean
+        get() = stageVisible && initialLoadCompleted && openingAnimationCompleted &&
+            snapshot.playGeneration != centreSwipeCommitPlayGeneration &&
+            errorMessage == null && !playerControlsLocked && !isInPip &&
+            !isPanelOpen && !isScrubbingTimeline && !serverSwitching &&
+            isSeries && episodes.isNotEmpty() && currentEpisodeId != null &&
+            (nextEpisodeInfo != null || previousEpisode != null) &&
+            layoutSize.width > 0 && layoutSize.height > layoutSize.width &&
+            snapshot.displayVideoWidth > 0 &&
+            snapshot.displayVideoHeight > snapshot.displayVideoWidth
+
+    private fun centreSwipeTarget(direction: Int): PlayerEpisode? =
+        if (direction > 0) {
+            nextEpisodeInfo?.videoId?.let { id -> episodes.firstOrNull { it.id == id } }
+        } else {
+            previousEpisode
+        }
+
+    /** (TEST-D2) Send the follow-finger slide offset to the
+     *  engine surface. Bridge calls from this scope run in order
+     *  on the main thread, and the engine coalesces to the latest
+     *  offset, so the video tracks the finger with no queue lag. */
+    private fun sendSwipeOffset(offsetPx: Float) {
+        scope.launch {
+            runCatching {
+                engine.call(
+                    "playerSwipeOffset",
+                    JSONObject().put("offsetPx", offsetPx.toDouble()),
+                )
+            }
+        }
+    }
+
+    private fun animateSwipeOffset(targetPx: Float, durationMs: Long, springBack: Boolean) {
+        scope.launch {
+            runCatching {
+                engine.call(
+                    "playerSwipeOffset",
+                    JSONObject()
+                        .put("animateToPx", targetPx.toDouble())
+                        .put("durationMs", durationMs)
+                        .put("springBack", springBack),
+                )
+            }
+        }
+    }
+
+    /** Live preview: the video itself slides with the finger
+     *  (dyPx, 1:1 toward a real episode; resisted toward a
+     *  first/last boundary) and the existing gesture pill (top
+     *  centre) shows episode code + Next/Previous, grey until
+     *  the drag passes the commit threshold (progress >= 1),
+     *  white once releasing would commit. A boundary direction
+     *  shows no pill. */
+    fun showCentreEpisodeSwipePreview(direction: Int, progress: Float, dyPx: Float) {
+        if (!centreEpisodeSwipeEnabled) {
+            clearLiveGestureFeedback()
+            sendSwipeOffset(0f)
+            return
+        }
+        val target = centreSwipeTarget(direction)
+        val heightPx = layoutSize.height.toFloat()
+        if (heightPx > 0f) {
+            sendSwipeOffset(
+                if (target == null) {
+                    dyPx * PlayerCentreEpisodeSwipeBoundaryResistance
+                } else {
+                    dyPx.coerceIn(-heightPx, heightPx)
+                },
+            )
+        }
+        if (target == null) {
+            clearLiveGestureFeedback()
+            return
+        }
+        val targetSeason = target.season
+        val targetEpisode = target.episode
+        val code = when {
+            targetSeason != null && targetEpisode != null ->
+                PlayerStrings.episodeCodeFull(targetSeason, targetEpisode)
+            targetEpisode != null -> PlayerStrings.episodeCodeEpisodeOnly(targetEpisode)
+            else -> target.title
+        }
+        liveGestureFeedback = GestureFeedbackState(
+            message = code,
+            icon = GestureFeedbackIcon.Speed,
+            secondaryMessage = if (direction > 0) {
+                PlayerStrings.NEXT_EPISODE
+            } else {
+                PlayerStrings.PREVIOUS_EPISODE
+            },
+            secondaryMessageColor = if (progress >= 1f) {
+                Color(0xFFFFFFFF)
+            } else {
+                Color(0xFFA3A3A3)
+            },
+        )
+    }
+
+    /** Commit: the video slides fully out in the swipe
+     *  direction first (from wherever the finger left it), then
+     *  the ordinary episode switch runs; the engine centres the
+     *  surface again on the new play while it is still gated
+     *  hidden for the first frame. Any guard/latch/boundary
+     *  failure springs the video back instead of switching. */
+    fun commitCentreEpisodeSwipe(direction: Int) {
+        clearLiveGestureFeedback()
+        if (!centreEpisodeSwipeEnabled) {
+            animateSwipeOffset(0f, PlayerCentreEpisodeSwipeCancelMs, springBack = true)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastCentreEpisodeSwipeCommitMs < PlayerCentreEpisodeSwipeLatchMs) {
+            animateSwipeOffset(0f, PlayerCentreEpisodeSwipeCancelMs, springBack = true)
+            return
+        }
+        val target = centreSwipeTarget(direction)
+        if (target == null) {
+            animateSwipeOffset(0f, PlayerCentreEpisodeSwipeCancelMs, springBack = true)
+            return
+        }
+        lastCentreEpisodeSwipeCommitMs = now
+        centreSwipeCommitPlayGeneration = snapshot.playGeneration
+        val heightPx = layoutSize.height.toFloat().takeIf { it > 0f } ?: 0f
+        animateSwipeOffset(
+            if (direction > 0) -heightPx else heightPx,
+            PlayerCentreEpisodeSwipeExitMs,
+            springBack = false,
+        )
+        scope.launch {
+            delay(PlayerCentreEpisodeSwipeExitMs + 40L)
+            // Back pressed during the slide-out, or another switch
+            // already started a new play: never switch twice.
+            if (!stageVisible) {
+                sendSwipeOffset(0f)
+                return@launch
+            }
+            if (snapshot.playGeneration != centreSwipeCommitPlayGeneration) return@launch
+            switchToEpisode(target)
+        }
+    }
+
+    /** Cancel (dragged back under the threshold, pinch took
+     *  over, or the gesture was abandoned): the video springs
+     *  back to centre; playback and episode are untouched. */
+    fun cancelCentreEpisodeSwipe() {
+        clearLiveGestureFeedback()
+        animateSwipeOffset(0f, PlayerCentreEpisodeSwipeCancelMs, springBack = true)
     }
 
     fun dismissNextEpisode() {
@@ -1699,11 +1971,39 @@ internal class ZaynPlayerRuntime(
         }
     }
 
-    fun onStageHidden() { stageVisible = false }
+    fun onStageHidden() {
+        stageVisible = false
+        // (TEST-D2 portrait swipe) Never leave the surface
+        // shifted for the next mount.
+        sendSwipeOffset(0f)
+    }
 
     /** Called when the stage rect flips visible: a new play mounts with
      *  controls shown and the loading overlay up until the first frame. */
     fun onStageVisible() {
+        // Portrait-Fit one-shot for THIS mount (every open and
+        // every episode switch re-enters here; same-video
+        // server/quality/retry do not). Baseline = the engine
+        // play generation known now, so only the new play's
+        // first valid display size can consume it. A download
+        // open already started playback before mounting (recent
+        // playing snapshots, stage was hidden): its current
+        // display size IS this mount's, so consume at once.
+        val wasStageVisible = stageVisible
+        playMountGeneration++
+        portraitFitArmGeneration = playMountGeneration
+        portraitFitArmBaselinePlayGeneration = snapshot.playGeneration
+        if (!wasStageVisible && snapshot.isPlaying &&
+            System.currentTimeMillis() - lastSnapshotAtMs <= 2_000L &&
+            snapshot.displayVideoWidth > 0 && snapshot.displayVideoHeight > 0
+        ) {
+            portraitFitArmBaselinePlayGeneration = snapshot.playGeneration - 1
+            maybeForcePortraitFit(
+                snapshot.displayVideoWidth,
+                snapshot.displayVideoHeight,
+                snapshot.playGeneration,
+            )
+        }
         stageVisible = true
         controlsVisible = true
         // (test build 3) Only re-arm the loading overlay for a genuinely
@@ -1746,6 +2046,7 @@ internal class ZaynPlayerRuntime(
      *  the EngineStore defaults as fallback; a failed read keeps the
      *  current values (the defaults on a first play). */
     fun loadPlayerSettings() {
+        val mountGeneration = playMountGeneration
         scope.launch {
             val reply = runCatching { engine.call("settingsGet", JSONObject()) }.getOrNull() ?: return@launch
             val settings = reply.optJSONObject("data")?.optJSONObject("settings") ?: return@launch
@@ -1760,7 +2061,7 @@ internal class ZaynPlayerRuntime(
             skipIntroEnabled = settings.optBoolean("skipIntro", true)
             isBengaliUi = settings.str("appLang", "English").also { ZaynI18n.setLanguage(it) } in listOf("Bengali", "বাংলা")
             subtitleLanguageCode = subtitleCodeForSetting(settings.str("subLang", "বাংলা"))
-            applySavedAspectRatio(settings.str("aspectRatio", "fill"))
+            applySavedAspectRatio(settings.str("aspectRatio", "fill"), mountGeneration)
             // (v2.1.29) Default playback speed (playSpeed pick,
             // default "1"): applied once per play mount, even when
             // it is 1 — the engine keeps lastRate in-process, so a
@@ -1804,7 +2105,17 @@ internal class ZaynPlayerRuntime(
      *  picture. "169" / "43" are engine-only modes with no cycle
      *  step: they are applied to the engine, and the current mode
      *  label is kept (no UI can store them any more). */
-    private fun applySavedAspectRatio(ratio: String) {
+    private fun applySavedAspectRatio(ratio: String, mountGeneration: Int) {
+        // A reply from a previous mount, a mount whose portrait
+        // video already forced Fit, or a mount where the user
+        // already tapped the resize button: the saved mode must
+        // not overwrite any of those. (When the reply lands
+        // before the first video size, it applies as before and
+        // the portrait one-shot overrides it for portrait only;
+        // the saved value itself is never rewritten.)
+        if (mountGeneration != playMountGeneration) return
+        if (portraitFitForcedGeneration == mountGeneration) return
+        if (explicitAspectGeneration == mountGeneration) return
         val mode = when (ratio.lowercase()) {
             "fit" -> PlayerResizeMode.Fit
             "fill" -> PlayerResizeMode.Fill
@@ -1867,6 +2178,12 @@ internal data class PlayerSurfaceGestureCallbacks(
     // (v2.1.53 pinch zoom)
     val onPinchZoom: State<(Float) -> Unit>,
     val commitPinchZoom: State<() -> Unit>,
+    // Portrait centre episode swipe (direction: +1 next / -1
+    // previous; preview progress 1 = past the commit threshold).
+    val centreEpisodeSwipeEnabled: State<Boolean>,
+    val showCentreEpisodeSwipePreview: State<(Int, Float, Float) -> Unit>,
+    val commitCentreEpisodeSwipe: State<(Int) -> Unit>,
+    val cancelCentreEpisodeSwipe: State<() -> Unit>,
 )
 
 /** (v2.6.5 playback) App subtitle languages Addic7ed carries
