@@ -21,6 +21,12 @@ import java.util.concurrent.TimeUnit
  * are cached, failures retry on the next request.
  */
 class CachedDns(private val primary: Dns) : Dns {
+    // (WiFi/mobile audit) Answers belong to the network
+    // they were resolved on: SmartDns bumps its generation
+    // on a debounced network change and this manual/system
+    // cache drops old-network answers (5 min TTL otherwise
+    // rode across WiFi<->mobile). Resolver choice exact.
+    @Volatile private var seenGeneration: Long = -1L
     private val cache =
         ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
     // Per-host single-flight WITHOUT holding a lock across the
@@ -33,6 +39,12 @@ class CachedDns(private val primary: Dns) : Dns {
         ConcurrentHashMap<String, CompletableFuture<List<InetAddress>>>()
 
     override fun lookup(hostname: String): List<InetAddress> {
+        val generation =
+            app.netlify.zaynplay.ui.home.SmartDns.networkGeneration.get()
+        if (generation != seenGeneration) {
+            seenGeneration = generation
+            cache.clear()
+        }
         cache[hostname]?.let { (ips, ts) ->
             if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
         }
@@ -54,7 +66,14 @@ class CachedDns(private val primary: Dns) : Dns {
         try {
             val ips = primary.lookup(hostname)
                 .ifEmpty { throw UnknownHostException(hostname) }
-            if (cache.size > 512) cache.clear()
+            if (cache.size > 512) {
+                // Evict the stalest slice, never everything:
+                // clear-all made every host re-resolve at
+                // once across a 35-provider fan-out.
+                cache.entries.sortedBy { it.value.second }
+                    .take(cache.size - 448)
+                    .forEach { cache.remove(it.key) }
+            }
             cache[hostname] = ips to System.currentTimeMillis()
             mine.complete(ips)
             return ips
@@ -79,18 +98,20 @@ class CachedDns(private val primary: Dns) : Dns {
  * chosen resolver is tried first and exact while it answers;
  * only when it cannot answer at all (endpoint blocked/dead
  * on this ISP — owner evidence for Cloudflare) does system
- * DNS answer, so content arrives instead of never. */
+ * DNS answer, so content arrives instead of never. The
+ * system leg is caller-bounded (3 s): Dns.SYSTEM itself has
+ * no timeout and a hanging ISP resolver previously stalled
+ * the whole manual lookup behind it. */
 class FallbackDns(
     private val primary: Dns,
-    private val fallback: Dns = Dns.SYSTEM,
 ) : Dns {
     override fun lookup(hostname: String): List<InetAddress> =
         try {
             primary.lookup(hostname)
                 .ifEmpty { throw UnknownHostException(hostname) }
         } catch (e: Exception) {
-            fallback.lookup(hostname)
-                .ifEmpty { throw UnknownHostException(hostname) }
+            app.netlify.zaynplay.ui.home.SmartDns
+                .boundedSystemLookup(hostname, 3_000L)
         }
 }
 
