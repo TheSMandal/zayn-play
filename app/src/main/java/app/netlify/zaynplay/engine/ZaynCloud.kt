@@ -52,7 +52,20 @@ class ZaynCloud(
     @Volatile
     private var cachedClient: Pair<Int, OkHttpClient>? = null
 
+    // (WiFi/mobile audit) Cloud pool sockets are bound to
+    // the old network; evict on change so OTP/sync after a
+    // WiFi<->mobile switch does not replay a dead socket.
+    private val networkEvictListener: () -> Unit = {
+        try { cachedClient?.second?.connectionPool?.evictAll() }
+        catch (e: Exception) { }
+        try {
+            dohFallbackClientInstance?.connectionPool?.evictAll()
+        } catch (e: Exception) { }
+    }
+
     private fun client(): OkHttpClient {
+        EngineApp.appContext?.let { SmartDns.init(it) }
+        SmartDns.addNetworkChangeListener(networkEvictListener)
         val mode = EngineApp.dnsMode
         cachedClient?.let { if (it.first == mode) return it.second }
         val built = OkHttpClient.Builder()
@@ -94,15 +107,19 @@ class ZaynCloud(
 
     /** Cloudflare-DoH client used only as a second attempt when the
      * primary (system-DNS) attempt cannot connect at all. */
-    private val dohFallbackClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+    @Volatile
+    private var dohFallbackClientInstance: OkHttpClient? = null
+
+    private val dohFallbackClient: OkHttpClient
+        get() = dohFallbackClientInstance ?: synchronized(this) {
+            dohFallbackClientInstance ?: OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
-            .addCloudFlareDns()
-            .build()
-    }
+                .addCloudFlareDns()
+                .build().also { dohFallbackClientInstance = it }
+        }
 
     private fun ok(data: JSONObject): JSONObject =
         JSONObject().put("ok", true).put("data", data)
