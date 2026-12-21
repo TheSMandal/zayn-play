@@ -100,6 +100,7 @@ import app.netlify.zaynplay.ui.player.PlayerViewModel
 import app.netlify.zaynplay.ui.player.ZaynPictureInPictureManager
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.CommonActivity
+import com.lagradost.cloudstream3.PopupGuard
 import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.initClient
@@ -558,28 +559,32 @@ class MainActivity : AppCompatActivity() {
         // CommonActivity.INSTANCE.getActivity() (e.g. Cloudflare
         // dialogs, donation prompts). Point it at this activity.
         CommonActivity.setActivityInstance(this)
-        // (v1.0.22 D ITEM 9) Donation-fragment backstop: every
-        // plugin donation manager (CNC / Phisher / Raghav, dex-
-        // verified 2026-11-28) shows its modal as a DialogFragment
-        // via the stored Activity's FragmentManager. The v1.0.21
-        // stack gate blocks getActivity() callers whose class name
-        // contains "donat", but CNC managers never call it — they
-        // store the Activity via setActivity() at plugin load()
-        // (the loadPlugin ClassCastException retry hands them the
-        // real Activity), so the gate cannot see them. Dismissing
-        // on attach closes that hole generically, on every path
-        // (repo install, home feed), for any manager
-        // version, without touching plugin code or blocking
-        // legitimate providers: the match is on the fragment class
-        // name only, and only fragments whose name contains
-        // "donat" are touched. dismissAllowingStateLoss() in
-        // onFragmentAttached removes the fragment before its
-        // dialog is ever created, so it never becomes visible.
+        // (v1.0.22 D ITEM 9, widened generic) Donate/Telegram/
+        // Announcer fragment backstop for EVERY provider:
+        // plugin donation managers (CNC / Phisher / Raghav,
+        // dex-verified 2026-11-28) show their modal as a
+        // DialogFragment via the stored Activity's
+        // FragmentManager, and a manager in any other provider
+        // can do the same (captcha-allowlist / hard-cast-retry
+        // plugins legitimately hold the Activity). Layers:
+        //  1. onFragmentAttached: fragment class name OR tag
+        //     contains donat/telegram/announc/allforu
+        //     (PopupGuard) — dismissed before its dialog is
+        //     ever created, so it never becomes visible.
+        //  2. onFragmentStarted/Resumed: innocuously-named
+        //     DialogFragment whose dialog text / arguments are
+        //     a Donate/Telegram popup shape
+        //     (PopupGuard.isSuppressedDialogText) — dismissed
+        //     at start; captcha/Cloudflare/verify text is
+        //     exempt outright, so legitimate solver and
+        //     provider dialogs are never touched.
         supportFragmentManager.registerFragmentLifecycleCallbacks(
             object : FragmentManager.FragmentLifecycleCallbacks() {
-                override fun onFragmentAttached(fm: FragmentManager, f: Fragment, context: Context) {
-                    if (!f.javaClass.name.contains("donat", ignoreCase = true)) return
-                    EngineLogger.log("donation", "suppressing donation fragment ${f.javaClass.name}")
+                private fun suppress(fm: FragmentManager, f: Fragment, why: String) {
+                    EngineLogger.log(
+                        "donation",
+                        "suppressing popup fragment ${f.javaClass.name} ($why)",
+                    )
                     try {
                         if (f is DialogFragment) {
                             f.dismissAllowingStateLoss()
@@ -587,6 +592,51 @@ class MainActivity : AppCompatActivity() {
                             fm.beginTransaction().remove(f).commitAllowingStateLoss()
                         }
                     } catch (_: Exception) {
+                    }
+                }
+
+                override fun onFragmentAttached(fm: FragmentManager, f: Fragment, context: Context) {
+                    if (PopupGuard.isSuppressedFragmentName(f.javaClass.name, f.tag)) {
+                        suppress(fm, f, "name/tag signal")
+                    }
+                }
+
+                override fun onFragmentStarted(fm: FragmentManager, f: Fragment) {
+                    checkDialogContent(fm, f)
+                }
+
+                override fun onFragmentResumed(fm: FragmentManager, f: Fragment) {
+                    checkDialogContent(fm, f)
+                }
+
+                private fun checkDialogContent(fm: FragmentManager, f: Fragment) {
+                    val dialogFragment = f as? DialogFragment ?: return
+                    val text = StringBuilder()
+                    try {
+                        f.arguments?.keySet()?.forEach { key ->
+                            val value = f.arguments?.get(key)
+                            if (value is CharSequence) text.append(value).append(' ')
+                        }
+                        val decor = dialogFragment.dialog?.window?.decorView
+                        if (decor != null) collectViewText(decor, text)
+                    } catch (_: Exception) {
+                    }
+                    if (PopupGuard.isSuppressedDialogText(text.toString())) {
+                        suppress(fm, f, "dialog content signal")
+                    }
+                }
+
+                private fun collectViewText(view: View, out: StringBuilder) {
+                    if (out.length > 4000) return
+                    if (view is TextView) {
+                        view.text?.let { out.append(it).append(' ') }
+                        view.hint?.let { out.append(it).append(' ') }
+                    }
+                    view.contentDescription?.let { out.append(it).append(' ') }
+                    if (view is ViewGroup) {
+                        for (i in 0 until view.childCount) {
+                            collectViewText(view.getChildAt(i), out)
+                        }
                     }
                 }
             },
