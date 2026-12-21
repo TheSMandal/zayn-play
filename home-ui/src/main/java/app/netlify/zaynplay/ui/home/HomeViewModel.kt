@@ -129,6 +129,12 @@ data class HomeSection(
     val page: Int = 1,
     val hasNext: Boolean = true,
     val loadingMore: Boolean = false,
+    /** Which list this is among the lists sharing the same raw
+     * [index] + [name] in one provider reply (a section response
+     * can carry several same-named lists). Name alone opened the
+     * FIRST same-named section from See All / rail paging,
+     * whichever rail was actually tapped. */
+    val occurrence: Int = 0,
 )
 
 data class CwEntry(
@@ -207,6 +213,39 @@ data class HomeFilter(
     }
 }
 
+/**
+ * Exact See All identity, captured from the rail the user tapped.
+ *
+ * The old shape carried only a kind string ("section|<name>"), so
+ * Browse had to re-derive everything: it took whatever provider was
+ * selected by then, re-fetched the WHOLE feed, looked the section up
+ * by exact name (first match — wrong rail when names repeat), and
+ * started paging from a guessed page 1 with no hasNext. A slow or
+ * partial whole-feed answer left See All hanging, empty, or showing
+ * another provider's section. This payload carries the tapped
+ * provider (`repoId|name`), the raw section index/name/occurrence,
+ * the page the rail had reached, its real hasNext, and the tapped
+ * items themselves so Browse paints instantly and then fetches only
+ * that section's next page.
+ */
+@Immutable
+data class SeeAllRequest(
+    /** "section" | "trending" | "series" | "movies" | "cw". */
+    val kind: String,
+    /** Exact provider key `repoId|name` of the painted feed. */
+    val providerKey: String,
+    val sectionIndex: Int = -1,
+    val sectionName: String = "",
+    val occurrence: Int = 0,
+    /** Last page already represented in [items] (>= 1). */
+    val page: Int = 1,
+    /** Real per-section hasNext; null = provider has not said yet. */
+    val hasNext: Boolean? = null,
+    /** Tapped rail items, painted instantly by Browse. */
+    val items: List<HomeItem> = emptyList(),
+    val title: String = "",
+)
+
 /** Navigation out of Compose Home into the other native screens. */
 sealed class HomeNav {
     data class Details(val item: HomeItem) : HomeNav()
@@ -214,8 +253,7 @@ sealed class HomeNav {
     data class PlayCw(val entry: CwEntry) : HomeNav()
     // (v2.1.33) No CwMenu nav: Home long-press opens the popup ON
     // Home (HomeUiState.lpItem) — it must never navigate away.
-    /** kind: "trending" | "series" | "movies" | "cw" | "section|<sectionName>" (v2.1.29: by NAME). */
-    data class SeeAll(val kind: String) : HomeNav()
+    data class SeeAll(val request: SeeAllRequest) : HomeNav()
     /** (v2.1.35) Home Filter results for the SELECTED provider only. */
     data class Filter(val filter: HomeFilter, val providerKey: String) : HomeNav()
     data class Go(val route: String) : HomeNav() // "psearch" | "settings" | "search" | "library" | "downloads" | "home" | "providers" | "updater" | "profile" (v2.1.29)
@@ -2690,6 +2728,11 @@ class HomeViewModel(
     private fun parseFeedSections(data: JSONObject, provider: HomeProvider): List<HomeSection> {
         val arr = data.optJSONArray("sections") ?: return emptyList()
         val out = mutableListOf<HomeSection>()
+        // Exact rail identity: occurrence among lists sharing the
+        // same raw index + name in THIS reply. A direct section
+        // call can return several same-named lists; See All must
+        // reopen the tapped one, not the first name match.
+        val occurrenceCounts = HashMap<String, Int>()
         for (i in 0 until arr.length()) {
             val sec = arr.optJSONObject(i) ?: continue
             val name = sec.str("name", "")
@@ -2698,11 +2741,16 @@ class HomeViewModel(
             for (j in 0 until itemsArr.length()) {
                 parseItem(itemsArr.optJSONObject(j), provider)?.let { items.add(it) }
             }
+            val rawIndex = sec.optInt("sectionIndex", -1)
+            val occKey = "$rawIndex\u0001$name"
+            val occurrence = occurrenceCounts.getOrDefault(occKey, 0)
+            occurrenceCounts[occKey] = occurrence + 1
             // (v2.1.29 Bug 1) One id per section — duplicate Lazy keys crash.
             out.add(
                 HomeSection(
                     name, items.distinctBy { it.id },
-                    index = sec.optInt("sectionIndex", -1),
+                    index = rawIndex,
+                    occurrence = occurrence,
                     hasNext = sec.optBoolean("hasNext", true),
                 ),
             )
@@ -3590,74 +3638,130 @@ class HomeViewModel(
 
     fun loadMoreRail(section: HomeSection) {
         val state = _uiState.value
-        val provider = state.providers.firstOrNull { it.key == state.selectedKey } ?: return
-        if (state.feedKey != provider.key) return
+        // The painted rail's provider owns the page, not whatever
+        // selection a race left behind.
+        val ownerKey = state.feedKey ?: state.selectedKey ?: return
+        val provider = state.providers.firstOrNull { it.key == ownerKey } ?: return
         val epoch = selectionEpoch.get()
-        val guardKey = "${provider.key}|${section.index}|${section.name}"
+        val guardKey = "${provider.key}|${section.index}|${section.occurrence}|${section.name}"
         synchronized(loadMoreJobs) {
             if (loadMoreJobs[guardKey]?.isActive == true) return
         }
         val job = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val cur = _uiState.value.dynamicSections
-                    .firstOrNull { it.index == section.index && it.name == section.name }
-                    ?: return@launch
+                var cur = _uiState.value.dynamicSections
+                    .firstOrNull {
+                        it.index == section.index && it.name == section.name &&
+                            it.occurrence == section.occurrence
+                    } ?: return@launch
                 if (!cur.hasNext || cur.loadingMore) return@launch
                 if (!isCurrentSelection(provider.key, epoch)) return@launch
                 updateIfCurrentSelection(provider.key, epoch) { st ->
                     st.copy(dynamicSections = st.dynamicSections.map {
                         if (it.index == cur.index && it.name == cur.name &&
-                            it.page == cur.page
+                            it.occurrence == cur.occurrence && it.page == cur.page
                         ) it.copy(loadingMore = true) else it
                     })
                 }
-                val nextPage = cur.page + 1
-                val data = if (cur.index >= 0) {
-                    callData(
-                        "homeFeedSection",
-                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
-                            .put("page", nextPage).put("sectionIndex", cur.index),
-                    )
-                } else {
-                    callData(
-                        "homeFeed",
-                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
-                            .put("page", nextPage),
-                    )
-                }
-                verifyFeedProvider(data, provider)
-                val pageSections = parseFeedSections(data, provider)
-                    .filter { it.name == cur.name }
-                val providerHasNext = pageSections.any { it.hasNext } ||
-                    data.optBoolean("hasNext", false)
-                // Epoch-serialised append: section name/index
-                // alone matched the NEW provider's same-named
-                // rail after a switch, appending the previous
-                // provider's page into it. Page identity is
-                // re-checked inside the update too.
-                var appended = false
-                updateIfCurrentSelection(provider.key, epoch) { st ->
-                    st.copy(dynamicSections = st.dynamicSections.map {
-                        if (it.index == cur.index && it.name == cur.name &&
-                            it.page == cur.page
-                        ) {
-                            val curIds = it.items.mapTo(HashSet()) { item -> item.id }
-                            val newItems = pageSections.flatMap { sec -> sec.items }
-                                .distinctBy { item -> item.id }
-                                .filter { item -> item.id !in curIds }
-                            appended = newItems.isNotEmpty()
-                            it.copy(
-                                items = (it.items + newItems).distinctBy { item -> item.id },
-                                page = nextPage,
-                                hasNext = providerHasNext && newItems.isNotEmpty(),
-                                loadingMore = false,
-                            )
-                        } else {
-                            it
+                // Bounded zero-new probing: a page of pure
+                // duplicates advances to the next page (max 2
+                // probes per scroll) instead of killing the rail;
+                // after that the rail honestly stops.
+                var zeroNewProbes = 0
+                var appendedAny = false
+                while (true) {
+                    val nextPage = cur.page + 1
+                    val data = if (cur.index >= 0) {
+                        callData(
+                            "homeFeedSection",
+                            JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
+                                .put("page", nextPage).put("sectionIndex", cur.index),
+                        )
+                    } else {
+                        callData(
+                            "homeFeed",
+                            JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
+                                .put("page", nextPage),
+                        )
+                    }
+                    verifyFeedProvider(data, provider)
+                    val candidates = parseFeedSections(data, provider).filter { cand ->
+                        (cand.index < 0 || cur.index < 0 || cand.index == cur.index) &&
+                            cand.name == cur.name
+                    }
+                    val selected = candidates.firstOrNull {
+                        it.occurrence == cur.occurrence
+                    } ?: candidates.singleOrNull()
+                    if (selected == null) {
+                        // Section absent/mismatched on this page:
+                        // honest stop, never append a sibling rail.
+                        updateIfCurrentSelection(provider.key, epoch) { st ->
+                            st.copy(dynamicSections = st.dynamicSections.map {
+                                if (it.index == cur.index && it.name == cur.name &&
+                                    it.occurrence == cur.occurrence
+                                ) it.copy(loadingMore = false, hasNext = false) else it
+                            })
                         }
-                    })
+                        break
+                    }
+                    val topHasNext = if (data.has("hasNext")) {
+                        data.optBoolean("hasNext", true)
+                    } else {
+                        true
+                    }
+                    val sectionHasNext = selected.hasNext && topHasNext
+                    var appended = false
+                    var mergedSection: HomeSection? = null
+                    updateIfCurrentSelection(provider.key, epoch) { st ->
+                        st.copy(dynamicSections = st.dynamicSections.map {
+                            if (it.index == cur.index && it.name == cur.name &&
+                                it.occurrence == cur.occurrence &&
+                                it.page == cur.page
+                            ) {
+                                val curIds = it.items.mapTo(HashSet()) { item -> item.id }
+                                val curUrls = it.items.mapNotNullTo(HashSet()) {
+                                    item -> item.url.takeIf { u -> u.isNotBlank() }
+                                }
+                                val newItems = selected.items
+                                    .distinctBy { item -> item.id }
+                                    .filter { item ->
+                                        item.id !in curIds &&
+                                            (item.url.isBlank() || item.url !in curUrls)
+                                    }
+                                appended = newItems.isNotEmpty()
+                                val merged = it.copy(
+                                    items = it.items + newItems,
+                                    page = nextPage,
+                                    hasNext = sectionHasNext,
+                                    loadingMore = false,
+                                )
+                                mergedSection = merged
+                                merged
+                            } else {
+                                it
+                            }
+                        })
+                    }
+                    val merged = mergedSection ?: break
+                    if (appended) {
+                        appendedAny = true
+                        break
+                    }
+                    zeroNewProbes++
+                    if (!sectionHasNext || zeroNewProbes >= 2) {
+                        updateIfCurrentSelection(provider.key, epoch) { st ->
+                            st.copy(dynamicSections = st.dynamicSections.map {
+                                if (it.index == cur.index && it.name == cur.name &&
+                                    it.occurrence == cur.occurrence &&
+                                    it.page == merged.page
+                                ) it.copy(hasNext = false, loadingMore = false) else it
+                            })
+                        }
+                        break
+                    }
+                    cur = merged
                 }
-                if (appended && isCurrentSelection(provider.key, epoch)) {
+                if (appendedAny && isCurrentSelection(provider.key, epoch)) {
                     scheduleEnrichment()
                 }
             } catch (e: CancellationException) {
@@ -3670,7 +3774,9 @@ class HomeViewModel(
                 val noMore = (e as? EngineError)?.code == "no_content"
                 updateIfCurrentSelection(provider.key, epoch) { st ->
                     st.copy(dynamicSections = st.dynamicSections.map {
-                        if (it.index == section.index && it.name == section.name) {
+                        if (it.index == section.index && it.name == section.name &&
+                            it.occurrence == section.occurrence
+                        ) {
                             it.copy(loadingMore = false, hasNext = it.hasNext && !noMore)
                         } else {
                             it
@@ -3717,7 +3823,73 @@ class HomeViewModel(
     fun openUpdater() = onNavigate(HomeNav.Go("updater"))
     fun openProfile() = onNavigate(HomeNav.Go("profile"))
     fun openDock(route: String) = onNavigate(HomeNav.Go(route))
-    fun openSeeAll(kind: String) = onNavigate(HomeNav.SeeAll(kind))
+    /**
+     * See All carries the EXACT tapped rail identity: provider
+     * key (repoId|name of the painted feed), raw section index,
+     * name, occurrence, page, hasNext and the tapped items for
+     * instant paint. The old shape passed only the section name;
+     * MainActivity substituted the currently-selected provider
+     * and index -1, and Browse opened the first same-named
+     * section of a possibly different provider.
+     */
+    fun openSeeAllSection(section: HomeSection) {
+        val state = _uiState.value
+        val providerKey = state.feedKey ?: state.selectedKey ?: return
+        onNavigate(
+            HomeNav.SeeAll(
+                SeeAllRequest(
+                    kind = "section",
+                    providerKey = providerKey,
+                    sectionIndex = section.index,
+                    sectionName = section.name,
+                    occurrence = section.occurrence,
+                    page = section.page,
+                    hasNext = section.hasNext,
+                    items = section.items,
+                    title = section.name,
+                ),
+            ),
+        )
+    }
+
+    fun openSeeAllFixed(kind: String, items: List<HomeItem>, title: String) {
+        val state = _uiState.value
+        val providerKey = state.feedKey ?: state.selectedKey ?: return
+        onNavigate(
+            HomeNav.SeeAll(
+                SeeAllRequest(
+                    kind = kind,
+                    providerKey = providerKey,
+                    sectionIndex = -1,
+                    sectionName = "",
+                    occurrence = 0,
+                    page = 1,
+                    hasNext = null,
+                    items = items,
+                    title = title,
+                ),
+            ),
+        )
+    }
+
+    fun openSeeAllCw() {
+        val state = _uiState.value
+        onNavigate(
+            HomeNav.SeeAll(
+                SeeAllRequest(
+                    kind = "cw",
+                    providerKey = state.feedKey ?: state.selectedKey ?: "",
+                    sectionIndex = -1,
+                    sectionName = "",
+                    occurrence = 0,
+                    page = 1,
+                    hasNext = false,
+                    items = emptyList(),
+                    title = ZaynI18n.t("Continue Watching"),
+                ),
+            ),
+        )
+    }
 
     fun setPickerVisible(visible: Boolean) {
         _uiState.update { it.copy(showPicker = visible) }
