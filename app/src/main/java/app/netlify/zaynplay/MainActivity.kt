@@ -4227,7 +4227,14 @@ class MainActivity : AppCompatActivity() {
         // entry (fallback selections never fire
         // onProviderSelected): sync before navigating so
         // ProviderSearch never opens on the previous provider.
-        val homeKey = homeViewModel?.uiState?.value?.selectedKey
+        // EXCEPT a List destination, which carries the EXACT
+        // tapped rail's provider key: sync to that, never to
+        // whatever Home selection a race left behind (that
+        // substitution opened See All under the wrong provider).
+        val listKey = (dest as? BrowseDestination.List)
+            ?.providerKey?.takeIf { it.isNotBlank() }
+        val homeKey = listKey
+            ?: homeViewModel?.uiState?.value?.selectedKey
         if (!homeKey.isNullOrBlank()) {
             browseViewModel?.applySavedProvider(homeKey, allowOverride = true)
         } else {
@@ -4250,12 +4257,25 @@ class MainActivity : AppCompatActivity() {
                 is HomeNav.Play -> startNativePlay(nav.item, nav.resumeSec, null, "", forceExternal = nav.forceExternal)
                 is HomeNav.PlayCw -> startNativeCwPlay(nav.entry)
                 is HomeNav.SeeAll -> {
-                    // kind passes through unchanged ("section|<name>"
-                    // included); only a plain numeric kind carries a
-                    // section index.
-                    val key = homeViewModel?.uiState?.value?.selectedKey ?: ""
-                    val idx = nav.kind.toIntOrNull() ?: -1
-                    showBrowseView(BrowseDestination.List(nav.kind, key, idx))
+                    // Exact tapped-rail identity passes through
+                    // unchanged: provider key, raw section index,
+                    // name, occurrence, page, hasNext, tapped
+                    // items. No selected-provider substitution,
+                    // no index -1 flattening.
+                    val r = nav.request
+                    showBrowseView(
+                        BrowseDestination.List(
+                            kind = r.kind,
+                            providerKey = r.providerKey,
+                            sectionIndex = r.sectionIndex,
+                            sectionName = r.sectionName,
+                            occurrence = r.occurrence,
+                            page = r.page,
+                            hasNext = r.hasNext,
+                            items = r.items,
+                            title = r.title,
+                        ),
+                    )
                 }
                 // (v2.1.35) Home Filter results: List screen scoped
                 // to the selected provider; the encoded filter rides
