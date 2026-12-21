@@ -112,7 +112,12 @@ fun ListScreen(
                     }
                     if (list.error != null || list.exhausted || (list.kind != "series" && list.kind != "movies" && list.kind != "cw")) {
                         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                            ListFooter(pal, list) { viewModel.loadNextListPage() }
+                            ListFooter(pal, list) {
+                                // Footer tap is the manual Retry:
+                                // exact failed page (page 1 too).
+                                if (list.error != null) viewModel.retryListPage()
+                                else viewModel.loadNextListPage()
+                            }
                         }
                     }
                 }
