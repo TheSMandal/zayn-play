@@ -3732,6 +3732,7 @@ class ZaynEngine(
                 "playerTracks" -> ok(playerTracks())
                 "playerAspect" -> playerAspect(params)
                 "playerZoom" -> playerZoom(params)
+                "playerSwipeOffset" -> playerSwipeOffset(params)
                 "playerState" -> ok(activeStateSnapshot())
                 "externalPlay" -> withTimeout(outerCapMs(params)) { externalPlay(params) }
                 "playerStage" -> playerStage(params)
@@ -14668,6 +14669,24 @@ class ZaynEngine(
         val scale = params.optDouble("scale", 1.0).toFloat()
         val applied = player.setUserZoom(scale)
         return ok(JSONObject().put("scale", applied.toDouble()))
+    }
+
+    // (TEST-D2 portrait swipe) Follow-finger episode swipe on the
+    // native TextureView: {offsetPx} tracks the drag,
+    // {animateToPx, durationMs, springBack} slides out on commit
+    // or springs back on cancel. Translation only — the aspect
+    // transform and playback are untouched.
+    private fun playerSwipeOffset(params: JSONObject): JSONObject {
+        if (params.has("animateToPx")) {
+            player.animateSwipeOffsetPx(
+                params.optDouble("animateToPx", 0.0).toFloat(),
+                params.optLong("durationMs", 240L),
+                params.optBoolean("springBack", false),
+            )
+        } else {
+            player.setSwipeOffsetPx(params.optDouble("offsetPx", 0.0).toFloat())
+        }
+        return ok(JSONObject())
     }
 
     private suspend fun externalPlay(params: JSONObject): JSONObject {
