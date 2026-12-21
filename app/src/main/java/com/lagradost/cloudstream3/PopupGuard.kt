@@ -37,8 +37,9 @@ import java.io.InputStream
 import java.util.concurrent.Executor
 
 /**
- * Generic Donate / Telegram / Announcer popup suppression for
- * EVERY provider (owner order: not only MicroTV/HindiDrama).
+ * Generic Donate / Telegram / Discord / Announcer / promo
+ * popup suppression for EVERY provider (owner order: not
+ * only MicroTV/HindiDrama).
  *
  * Proven popup shapes this closes, for any plugin/package:
  *  1. Donation manager stores the load() Activity and later
@@ -60,7 +61,17 @@ import java.util.concurrent.Executor
  *     return the same sanitized Application, so lifecycle
  *     registration is swallowed no matter which channel or
  *     provider name the announcer uses.
- *  4. Context unwrapping must TERMINATE. The previous
+ *  4. Extension promo popup fetches CommonActivity.activity
+ *     from a Handler posted in getMainPage and shows a direct
+ *     Dialog+WebView, no fragment (TheMoviesFlix
+ *     com.Movieflix.DesiExtensionPopup): the old
+ *     donat/telegram/announc/allforu signals never matched,
+ *     so the Activity was handed over. extensionpopup/discord
+ *     caller signals plus the bounded popup/dialog +
+ *     community/repo/promo/extension combination (dialog+repo
+ *     excluded) now withhold it at the same CommonActivity
+ *     gate, before any Dialog can be built.
+ *  5. Context unwrapping must TERMINATE. The previous
  *     sanitized contexts returned `this` from
  *     getBaseContext(), so every standard unwrap —
  *     CloudStreamApp's tailrec Context.getActivity()
@@ -86,8 +97,9 @@ import java.util.concurrent.Executor
  *  - Legitimate provider dialogs that fetch the Activity via
  *    CommonActivity (Cloudflare/captcha solvers, toasts,
  *    settings/domain pickers) keep getting it: only
- *    donat/telegram/announc/allforu caller signals are
- *    withheld, and fragment content dismissal exempts
+ *    donat/telegram/discord/announc/allforu/extensionpopup
+ *    or promo-popup-combination caller signals are withheld,
+ *    and fragment content dismissal exempts
  *    captcha/cloudflare/verify text outright.
  *  - Registration / feed / search / details / loadLinks: the
  *    sanitized contexts delegate resources, prefs, files,
@@ -122,14 +134,44 @@ import java.util.concurrent.Executor
 object PopupGuard {
 
     /**
-     * Caller signals for Donate/Telegram/Announcer code, matched
-     * against class AND method names on the calling stack, in
-     * any package: DonationManager, showDonateDialog,
-     * TelegramPromo, Announcer, AnnouncementManager,
-     * com.allforu.* all match; provider/feed/search/details/
-     * loadLinks/captcha code does not.
+     * Caller signals for Donate/Telegram/Discord/Announcer/
+     * extension-promo code, matched against class AND method
+     * names on the calling stack, in any package:
+     * DonationManager, showDonateDialog, TelegramPromo,
+     * DiscordPromo, DesiExtensionPopup, Announcer,
+     * AnnouncementManager, com.allforu.* all match;
+     * provider/feed/search/details/loadLinks/captcha code
+     * does not.
      */
-    private val callerSignals = listOf("donat", "telegram", "announc", "allforu")
+    private val callerSignals = listOf(
+        "donat", "telegram", "announc", "allforu",
+        "discord", "extensionpopup",
+    )
+
+    /**
+     * Bounded promo-popup combination, per frame (class +
+     * method together): popup/dialog together with
+     * community/repo/promo/extension — RepoPopup,
+     * CommunityDialog, PromoDialog, showExtensionPopup all
+     * match. dialog+repo is deliberately excluded (a repo
+     * picker/manager dialog is legitimate provider UI), and
+     * neither half alone matches, so CaptchaDialog,
+     * SettingsDialog, DomainDialog and plain extension/
+     * community/repo code keep the Activity.
+     */
+    private fun isPromoPopupName(combinedLower: String): Boolean {
+        val popup = combinedLower.contains("popup")
+        val dialog = combinedLower.contains("dialog")
+        if (!popup && !dialog) return false
+        if (combinedLower.contains("community") ||
+            combinedLower.contains("promo") ||
+            combinedLower.contains("extension")
+        ) {
+            return true
+        }
+        // "report" is not "repo": ReportPopup stays legitimate.
+        return popup && combinedLower.replace("report", "").contains("repo")
+    }
 
     fun isSuppressedCaller(
         stack: Array<StackTraceElement> = Thread.currentThread().stackTrace,
@@ -137,7 +179,9 @@ object PopupGuard {
         callerSignals.any { signal ->
             frame.className.contains(signal, ignoreCase = true) ||
                 frame.methodName.contains(signal, ignoreCase = true)
-        }
+        } || isPromoPopupName(
+            (frame.className + "." + frame.methodName).lowercase(),
+        )
     }
 
     /** Fragment class-name / tag signal (pre-show dismissal). */
@@ -145,20 +189,30 @@ object PopupGuard {
         callerSignals.any { signal ->
             className.contains(signal, ignoreCase = true) ||
                 (tag?.contains(signal, ignoreCase = true) == true)
-        }
+        } || isPromoPopupName(
+            (className + "." + (tag ?: "")).lowercase(),
+        )
 
     /**
      * Intent signal: Telegram links (t.me / telegram.me /
-     * telegram.org / tg: scheme) are dropped from sanitized
-     * contexts whoever sends them; a suppressed caller loses
-     * every startActivity/sendBroadcast. Legitimate external
-     * intents (browser, external player, share) pass through.
+     * telegram.org / tg: scheme) and Discord invite links
+     * (discord.gg, discord.com/invite) are dropped from
+     * sanitized contexts whoever sends them; a suppressed
+     * caller loses every startActivity/sendBroadcast.
+     * Legitimate external intents (browser, external player,
+     * share, non-invite discord.com pages) pass through.
      */
     fun isSuppressedIntent(intent: Intent?): Boolean {
         if (isSuppressedCaller()) return true
         val data = intent?.data ?: return false
         if (data.scheme.equals("tg", ignoreCase = true)) return true
         val host = data.host?.lowercase() ?: return false
+        if (host == "discord.gg" || host.endsWith(".discord.gg")) return true
+        if ((host == "discord.com" || host.endsWith(".discord.com")) &&
+            data.path?.lowercase()?.startsWith("/invite") == true
+        ) {
+            return true
+        }
         return host == "t.me" || host.endsWith(".t.me") ||
             host == "telegram.me" || host.endsWith(".telegram.me") ||
             host == "telegram.org" || host.endsWith(".telegram.org")
@@ -168,12 +222,14 @@ object PopupGuard {
     fun isSuppressedToastText(text: String?): Boolean {
         if (text.isNullOrBlank()) return false
         val t = text.lowercase()
-        return t.contains("donat") || t.contains("telegram") || t.contains("t.me/")
+        return t.contains("donat") || t.contains("telegram") ||
+            t.contains("discord") || t.contains("t.me/")
     }
 
     /**
      * Dialog-content decision for the fragment backstop: true
-     * only for a Donate/Telegram popup shape. Captcha /
+     * only for a Donate/Telegram/Discord/community popup
+     * shape. Captcha /
      * Cloudflare / verify text is exempt outright so a
      * legitimate solver dialog is never dismissed, even if it
      * also mentions a support channel.
@@ -187,7 +243,34 @@ object PopupGuard {
             "security check",
         ).any { t.contains(it) }
         if (captchaExempt) return false
-        if (t.contains("t.me/") || t.contains("telegram.me/")) return true
+        if (t.contains("t.me/") || t.contains("telegram.me/") ||
+            t.contains("discord.gg/") || t.contains("discord.com/invite")
+        ) {
+            return true
+        }
+        if (t.contains("discord") &&
+            listOf("join", "server", "community", "invite")
+                .any { t.contains(it) }
+        ) {
+            return true
+        }
+        // Bounded join shape: "join" only with community/repo
+        // (join alone, or a community/repo mention alone, is
+        // legitimate dialog vocabulary).
+        if (t.contains("join") &&
+            (t.contains("community") ||
+                t.replace("report", "").contains("repo"))
+        ) {
+            return true
+        }
+        // "Maybe later" is the promo-popup dismiss button; it
+        // only suppresses together with a promo channel term.
+        if (t.contains("maybe later") &&
+            listOf("join", "community", "discord", "telegram", "donat")
+                .any { t.contains(it) }
+        ) {
+            return true
+        }
         if (t.contains("telegram") &&
             listOf("join", "channel", "group", "follow", "subscribe")
                 .any { t.contains(it) }
