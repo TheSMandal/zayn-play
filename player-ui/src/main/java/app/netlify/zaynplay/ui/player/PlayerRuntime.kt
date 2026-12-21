@@ -1219,6 +1219,7 @@ internal class ZaynPlayerRuntime(
             centreEpisodeSwipeEnabled = rememberUpdatedState(centreEpisodeSwipeEnabled),
             showCentreEpisodeSwipePreview = rememberUpdatedState(::showCentreEpisodeSwipePreview),
             commitCentreEpisodeSwipe = rememberUpdatedState(::commitCentreEpisodeSwipe),
+            cancelCentreEpisodeSwipe = rememberUpdatedState(::cancelCentreEpisodeSwipe),
         )
     }
 
@@ -1791,17 +1792,59 @@ internal class ZaynPlayerRuntime(
             previousEpisode
         }
 
-    /** Live preview in the existing gesture pill (top centre):
-     *  episode code + Next/Previous label; the label is grey
-     *  until the drag passes the commit threshold (progress
-     *  >= 1), white once releasing would commit. A direction
-     *  with no episode (first/last boundary) shows nothing. */
-    fun showCentreEpisodeSwipePreview(direction: Int, progress: Float) {
+    /** (TEST-D2) Send the follow-finger slide offset to the
+     *  engine surface. Bridge calls from this scope run in order
+     *  on the main thread, and the engine coalesces to the latest
+     *  offset, so the video tracks the finger with no queue lag. */
+    private fun sendSwipeOffset(offsetPx: Float) {
+        scope.launch {
+            runCatching {
+                engine.call(
+                    "playerSwipeOffset",
+                    JSONObject().put("offsetPx", offsetPx.toDouble()),
+                )
+            }
+        }
+    }
+
+    private fun animateSwipeOffset(targetPx: Float, durationMs: Long, springBack: Boolean) {
+        scope.launch {
+            runCatching {
+                engine.call(
+                    "playerSwipeOffset",
+                    JSONObject()
+                        .put("animateToPx", targetPx.toDouble())
+                        .put("durationMs", durationMs)
+                        .put("springBack", springBack),
+                )
+            }
+        }
+    }
+
+    /** Live preview: the video itself slides with the finger
+     *  (dyPx, 1:1 toward a real episode; resisted toward a
+     *  first/last boundary) and the existing gesture pill (top
+     *  centre) shows episode code + Next/Previous, grey until
+     *  the drag passes the commit threshold (progress >= 1),
+     *  white once releasing would commit. A boundary direction
+     *  shows no pill. */
+    fun showCentreEpisodeSwipePreview(direction: Int, progress: Float, dyPx: Float) {
         if (!centreEpisodeSwipeEnabled) {
             clearLiveGestureFeedback()
+            sendSwipeOffset(0f)
             return
         }
         val target = centreSwipeTarget(direction)
+        val heightPx = layoutSize.height.toFloat()
+        if (heightPx > 0f) {
+            sendSwipeOffset(
+                if (target == null) {
+                    dyPx * PlayerCentreEpisodeSwipeBoundaryResistance
+                } else {
+                    dyPx.coerceIn(-heightPx, heightPx)
+                },
+            )
+        }
         if (target == null) {
             clearLiveGestureFeedback()
             return
@@ -1830,15 +1873,55 @@ internal class ZaynPlayerRuntime(
         )
     }
 
+    /** Commit: the video slides fully out in the swipe
+     *  direction first (from wherever the finger left it), then
+     *  the ordinary episode switch runs; the engine centres the
+     *  surface again on the new play while it is still gated
+     *  hidden for the first frame. Any guard/latch/boundary
+     *  failure springs the video back instead of switching. */
     fun commitCentreEpisodeSwipe(direction: Int) {
         clearLiveGestureFeedback()
-        if (!centreEpisodeSwipeEnabled) return
+        if (!centreEpisodeSwipeEnabled) {
+            animateSwipeOffset(0f, PlayerCentreEpisodeSwipeCancelMs, springBack = true)
+            return
+        }
         val now = System.currentTimeMillis()
-        if (now - lastCentreEpisodeSwipeCommitMs < PlayerCentreEpisodeSwipeLatchMs) return
-        val target = centreSwipeTarget(direction) ?: return
+        if (now - lastCentreEpisodeSwipeCommitMs < PlayerCentreEpisodeSwipeLatchMs) {
+            animateSwipeOffset(0f, PlayerCentreEpisodeSwipeCancelMs, springBack = true)
+            return
+        }
+        val target = centreSwipeTarget(direction)
+        if (target == null) {
+            animateSwipeOffset(0f, PlayerCentreEpisodeSwipeCancelMs, springBack = true)
+            return
+        }
         lastCentreEpisodeSwipeCommitMs = now
         centreSwipeCommitPlayGeneration = snapshot.playGeneration
-        switchToEpisode(target)
+        val heightPx = layoutSize.height.toFloat().takeIf { it > 0f } ?: 0f
+        animateSwipeOffset(
+            if (direction > 0) -heightPx else heightPx,
+            PlayerCentreEpisodeSwipeExitMs,
+            springBack = false,
+        )
+        scope.launch {
+            delay(PlayerCentreEpisodeSwipeExitMs + 40L)
+            // Back pressed during the slide-out, or another switch
+            // already started a new play: never switch twice.
+            if (!stageVisible) {
+                sendSwipeOffset(0f)
+                return@launch
+            }
+            if (snapshot.playGeneration != centreSwipeCommitPlayGeneration) return@launch
+            switchToEpisode(target)
+        }
+    }
+
+    /** Cancel (dragged back under the threshold, pinch took
+     *  over, or the gesture was abandoned): the video springs
+     *  back to centre; playback and episode are untouched. */
+    fun cancelCentreEpisodeSwipe() {
+        clearLiveGestureFeedback()
+        animateSwipeOffset(0f, PlayerCentreEpisodeSwipeCancelMs, springBack = true)
     }
 
     fun dismissNextEpisode() {
@@ -1888,7 +1971,12 @@ internal class ZaynPlayerRuntime(
         }
     }
 
-    fun onStageHidden() { stageVisible = false }
+    fun onStageHidden() {
+        stageVisible = false
+        // (TEST-D2 portrait swipe) Never leave the surface
+        // shifted for the next mount.
+        sendSwipeOffset(0f)
+    }
 
     /** Called when the stage rect flips visible: a new play mounts with
      *  controls shown and the loading overlay up until the first frame. */
@@ -2093,8 +2181,9 @@ internal data class PlayerSurfaceGestureCallbacks(
     // Portrait centre episode swipe (direction: +1 next / -1
     // previous; preview progress 1 = past the commit threshold).
     val centreEpisodeSwipeEnabled: State<Boolean>,
-    val showCentreEpisodeSwipePreview: State<(Int, Float) -> Unit>,
+    val showCentreEpisodeSwipePreview: State<(Int, Float, Float) -> Unit>,
     val commitCentreEpisodeSwipe: State<(Int) -> Unit>,
+    val cancelCentreEpisodeSwipe: State<() -> Unit>,
 )
 
 /** (v2.6.5 playback) App subtitle languages Addic7ed carries
