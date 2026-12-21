@@ -551,7 +551,7 @@ class ZaynUpdater(
         } ?: invalid()
         if (root.str("tag", "") != "v$version") invalid()
         val versionCode = root.optLong("versionCode", -1)
-        if (versionCode <= 0 || versionCode != derivedVersionCode(tuple)) invalid()
+        if (versionCode <= 0 || versionCode < derivedVersionCode(tuple)) invalid()
         if (!root.has("changelog") || root.isNull("changelog")) invalid()
         val changelog = root.str("changelog", "")
         if (changelog.length > MAX_CHANGELOG_CHARS) invalid()
@@ -712,7 +712,7 @@ class ZaynUpdater(
             .replace(Regex("""(?s)<[^>]+>"""), "")
         val versionCode = VC_BODY_REGEX.find(body)?.groupValues?.get(1)?.toLongOrNull()
             ?: derivedVersionCode(tuple)
-        if (versionCode != derivedVersionCode(tuple)) {
+        if (versionCode < derivedVersionCode(tuple)) {
             throw MetaFailure("invalid_update_manifest")
         }
         val chosenAbi = Build.SUPPORTED_ABIS.firstOrNull { it in EXPECTED_ASSET_ABIS }
