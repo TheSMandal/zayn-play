@@ -89,6 +89,10 @@ data class ListUiState(
     val providerKey: String = "",
     val sectionIndex: Int = -1,
     val sectionName: String = "",
+    val occurrence: Int = 0,
+    /** Exact page a manual Retry must refetch (page 1 included). */
+    val failedPage: Int? = null,
+    val pageOneRefreshing: Boolean = false,
     val title: String = "",
     val items: List<HomeItem> = emptyList(),
     val page: Int = 1,
@@ -1483,6 +1487,9 @@ class BrowseViewModel(
     private fun parseFeedSections(data: JSONObject, provider: HomeProvider): List<HomeSection> {
         val arr = data.optJSONArray("sections") ?: return emptyList()
         val out = mutableListOf<HomeSection>()
+        // Exact rail identity (Home twin): occurrence among
+        // lists sharing raw index + name in this reply.
+        val occurrenceCounts = HashMap<String, Int>()
         for (i in 0 until arr.length()) {
             val sec = arr.optJSONObject(i) ?: continue
             val name = sec.str("name", "")
@@ -1491,11 +1498,16 @@ class BrowseViewModel(
             for (j in 0 until itemsArr.length()) {
                 parseItem(itemsArr.optJSONObject(j), provider)?.let { items.add(it) }
             }
+            val rawIndex = sec.optInt("sectionIndex", -1)
+            val occKey = "$rawIndex\u0001$name"
+            val occurrence = occurrenceCounts.getOrDefault(occKey, 0)
+            occurrenceCounts[occKey] = occurrence + 1
             // (v2.1.29 Bug 1) One id per section — duplicate Lazy keys crash.
             out.add(
                 HomeSection(
                     name, items.distinctBy { it.id },
-                    index = sec.optInt("sectionIndex", -1),
+                    index = rawIndex,
+                    occurrence = occurrence,
                     hasNext = sec.optBoolean("hasNext", true),
                 ),
             )
@@ -3465,18 +3477,15 @@ class BrowseViewModel(
     private fun detailsProvider(): HomeProvider? {
         val item = _uiState.value.details?.item
         if (item != null) {
-            val match = _uiState.value.providers.firstOrNull {
+            // Exact registry provider only: fabricating a
+            // provider from the item's apiName reintroduced
+            // filtered inners into topic/type lists, and falling
+            // back to the selected provider scanned the wrong
+            // catalogue. No exact match = no list.
+            return _uiState.value.providers.firstOrNull {
                 (item.repoId.isBlank() || it.repoId == item.repoId) &&
                     (it.name == item.apiName || it.name == item.providerName ||
                         it.pluginName == item.providerName)
-            }
-            if (match != null) return match
-            val name = item.apiName.ifBlank { item.providerName }
-            if (name.isNotBlank()) {
-                return HomeProvider(
-                    if (item.repoId.isNotBlank()) "${item.repoId}|$name" else name,
-                    item.repoId, name, "", item.mainUrl, "", false,
-                )
             }
         }
         return selectedProvider()
@@ -5148,58 +5157,209 @@ class BrowseViewModel(
         if (dest.kind.startsWith("section|")) dest.kind.removePrefix("section|")
         else dest.sectionName
 
-    /** (v2.1.28 Fix 3) One derivation for the first paint and the
-     * stale-feed background repaint, so they can never disagree.
-     * (v2.1.29 Bug 11) Dynamic sections resolve by NAME — Home's
-     * index was into the FILTERED rail list while Browse resolved
-     * it into the RAW section list, so See All opened the wrong
-     * section whenever an earlier section was unnamed/empty/erotic. */
-    private fun listItemsFor(dest: BrowseDestination.List, sections: List<HomeSection>): List<HomeItem> =
-        when {
-            dest.kind == "series" || dest.kind == "movies" ->
-                sections.flatMap { it.items }
-                    .filter { it.type == if (dest.kind == "series") "series" else "movie" }
-                    .distinctBy { it.id }
-            dest.kind == "trending" -> {
-                val named = sections.filter { it.name.isNotBlank() }
-                val trendSec = named.firstOrNull { TRENDING_NAMES.contains(it.name.trim().lowercase()) }
-                (trendSec?.items ?: sections.flatMap { it.items }).distinctBy { it.id }
-            }
-            else -> {
-                val name = sectionNameFor(dest)
-                val byName = if (name.isNotBlank()) {
-                    sections.firstOrNull { it.name == name }?.items
-                } else {
-                    null
-                }
-                // Legacy numeric kinds (old saved stacks) still resolve
-                // by index; new See-All kinds always carry the name.
-                val legacyIdx = dest.kind.toIntOrNull() ?: dest.sectionIndex
-                (byName ?: (if (legacyIdx >= 0 && legacyIdx < sections.size) {
-                    sections[legacyIdx].items
-                } else {
-                    emptyList()
-                })).distinctBy { it.id }
-            }
-        }
+    /** Normalised list kind: legacy "section|<name>" and legacy
+     * numeric kinds are the exact-section kind now. */
+    private fun listKindFor(dest: BrowseDestination.List): String = when {
+        dest.kind.startsWith("section|") -> "section"
+        dest.kind.toIntOrNull() != null -> "section"
+        else -> dest.kind
+    }
 
-    /** (v2.1.29 Bug 24) Identity of the open list: kind + provider +
-     * section name. Every async list write checks it (plus the list
-     * token) so a late reply can never stamp onto a different list. */
+    /** Full identity of an open list. Every async list write
+     * checks it (plus the list token): kind + exact provider key
+     * + raw section index + name + occurrence. The old identity
+     * (kind+provider+name) let same-named rails overwrite each
+     * other and a late page append into the wrong rail. */
+    private data class ListIdentity(
+        val kind: String,
+        val providerKey: String,
+        val sectionIndex: Int,
+        val sectionName: String,
+        val occurrence: Int,
+    )
+
+    private fun identityOf(dest: BrowseDestination.List): ListIdentity =
+        ListIdentity(
+            kind = listKindFor(dest),
+            providerKey = dest.providerKey,
+            sectionIndex = dest.kind.toIntOrNull() ?: dest.sectionIndex,
+            sectionName = sectionNameFor(dest),
+            occurrence = dest.occurrence,
+        )
+
+    private fun identityOf(state: ListUiState): ListIdentity =
+        ListIdentity(
+            state.kind, state.providerKey, state.sectionIndex,
+            state.sectionName, state.occurrence,
+        )
+
     private fun listIdentityMatches(
-        list: ListUiState?, kind: String, providerKey: String, sectionName: String,
-    ): Boolean = list != null && list.kind == kind &&
-        list.providerKey == providerKey && list.sectionName == sectionName
+        list: ListUiState?, identity: ListIdentity,
+    ): Boolean = list != null && identityOf(list) == identity
 
     private fun isTopicKind(kind: String): Boolean =
         kind == "genre" || kind == "cast" || kind == "year" || kind == "title"
 
-    private fun resolveListProvider(providerKey: String): HomeProvider? =
+    /** Select the exact section from a reply: raw index (when
+     * stamped) + name + occurrence. A direct section reply with
+     * exactly one candidate is that section even if its label
+     * changed — the raw index is the identity. Multiple
+     * candidates with no exact match = null (honest mismatch,
+     * never append a sibling rail). */
+    private fun selectExactSection(
+        sections: List<HomeSection>,
+        sectionIndex: Int,
+        sectionName: String,
+        occurrence: Int,
+    ): HomeSection? {
+        val candidates = sections.filter { sec ->
+            (sectionIndex < 0 || sec.index < 0 || sec.index == sectionIndex) &&
+                (sectionName.isBlank() || sec.name == sectionName)
+        }
+        return candidates.firstOrNull { it.occurrence == occurrence }
+            ?: candidates.singleOrNull()
+    }
+
+    /** Feed-derived items for a list with no tapped items
+     * (legacy restore / topic type lists): exact section
+     * selection, never first-name-match. */
+    private fun listItemsFor(
+        dest: BrowseDestination.List,
+        sections: List<HomeSection>,
+    ): List<HomeItem> {
+        val kind = listKindFor(dest)
+        return when (kind) {
+            "series", "movies" -> sections.flatMap { it.items }
+                .filter { it.type == if (kind == "series") "series" else "movie" }
+                .distinctBy { it.id }
+            "trending" -> {
+                val named = sections.filter { it.name.isNotBlank() }
+                val trendSec = named.firstOrNull {
+                    TRENDING_NAMES.contains(it.name.trim().lowercase())
+                }
+                (trendSec?.items ?: sections.flatMap { it.items })
+                    .distinctBy { it.id }
+            }
+            else -> selectExactSection(
+                sections,
+                dest.kind.toIntOrNull() ?: dest.sectionIndex,
+                sectionNameFor(dest),
+                dest.occurrence,
+            )?.items?.distinctBy { it.id } ?: emptyList()
+        }
+    }
+
+    /**
+     * Exact provider resolution — NO substitution. The old shape
+     * fell back name-match -> fabricated provider -> selected
+     * provider, so See All could open under a different provider
+     * (or a filtered inner) than the tapped rail. Now: registry
+     * exact key, then providersLocal exact key, then a catalog
+     * refresh exact key (merged into the registry without
+     * stealing selection). A legacy name-only key resolves only
+     * when exactly one provider carries that name. Anything else
+     * is an honest "Provider not available" with page-1 retry.
+     * Provider rows come only from the engine catalog arms, so
+     * centrally filtered inners can never re-enter here.
+     */
+    private suspend fun resolveListProviderExact(
+        providerKey: String,
+    ): HomeProvider? {
+        if (providerKey.isBlank()) return null
         _uiState.value.providers.firstOrNull { it.key == providerKey }
-            ?: _uiState.value.providers.firstOrNull { it.name == providerKey || it.pluginName == providerKey }
-            ?: providerKey.takeIf { it.isNotBlank() && !it.contains("|") }
-                ?.let { HomeProvider(it, "", it, "", "", "", false) }
-            ?: selectedProvider()
+            ?.let { return it }
+        // Local ON state (no network): the registry may simply
+        // not have loaded yet on a cold See All entry.
+        val localRows = try {
+            val data = callData(
+                "providersLocal", JSONObject().put("nsfw", nsfwOn()),
+            )
+            parseLocalProviderRows(data)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        localRows.firstOrNull { it.key == providerKey }?.let { exact ->
+            mergeRegistryRows(localRows)
+            return exact
+        }
+        // Catalog refresh, merged with the same partial-failure
+        // keep rule as loadProviders; selection is preserved by
+        // applyProviders unless the exact provider is the saved
+        // one MainActivity synced.
+        val fetched = try {
+            fetchProviders()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (fetched != null) {
+            val (providers, succeededRepoIds, allRepoIds) = fetched
+            val kept = _uiState.value.providers.filter {
+                it.repoId in allRepoIds && it.repoId !in succeededRepoIds
+            }
+            val orderIndex = providerOrder().withIndex()
+                .associate { (i, k) -> k to i }
+            val fetchedKeys = providers.mapTo(HashSet()) { it.key }
+            val merged = (providers + kept.filter { it.key !in fetchedKeys })
+                .sortedWith(
+                    compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE },
+                )
+            if (merged.isNotEmpty()) applyProviders(merged)
+            providers.firstOrNull { it.key == providerKey }?.let { return it }
+            _uiState.value.providers.firstOrNull { it.key == providerKey }
+                ?.let { return it }
+        }
+        // Legacy name-only key: unique name/plugin-name only.
+        if (!providerKey.contains("|")) {
+            val matches = (_uiState.value.providers + localRows)
+                .distinctBy { it.key }
+                .filter { it.name == providerKey || it.pluginName == providerKey }
+            if (matches.size == 1) return matches.single()
+        }
+        return null
+    }
+
+    /** Parse providersLocal rows (shared by load + exact resolve). */
+    private fun parseLocalProviderRows(data: JSONObject): List<HomeProvider> {
+        val rows = data.optJSONArray("providers") ?: return emptyList()
+        val out = mutableListOf<HomeProvider>()
+        for (j in 0 until rows.length()) {
+            val r = rows.optJSONObject(j) ?: continue
+            val name = r.str("name", "")
+            if (name.isBlank()) continue
+            out.add(
+                HomeProvider(
+                    key = r.str("key", "${r.str("repoId", "")}|$name"),
+                    repoId = r.str("repoId", ""),
+                    name = name,
+                    parent = r.str("parent", ""),
+                    mainUrl = r.str("mainUrl", ""),
+                    lang = r.str("lang", ""),
+                    healthBad = r.str("health", "") == "bad",
+                    pluginName = r.str("pluginName", ""),
+                    iconUrl = r.str("iconUrl", ""),
+                ),
+            )
+        }
+        return out
+    }
+
+    /** Merge refreshed rows into the registry, preserving the
+     * current selection/order rules (applyProviders owns both). */
+    private fun mergeRegistryRows(rows: List<HomeProvider>) {
+        if (rows.isEmpty()) return
+        val orderIndex = providerOrder().withIndex()
+            .associate { (i, k) -> k to i }
+        val rowKeys = rows.mapTo(HashSet()) { it.key }
+        val kept = _uiState.value.providers.filter { it.key !in rowKeys }
+        val merged = (rows + kept).sortedWith(
+            compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE },
+        )
+        applyProviders(merged)
+    }
 
     /** (v2.1.34, exhaustive v2.1.37) One topic page from the
      * details provider only. PROVEN old causes of "only some":
@@ -6257,282 +6417,533 @@ class BrowseViewModel(
         val lastPage: Int,
     )
 
+    // Per-open-generation seen set: the old single global set
+    // was mutated by stale list jobs into the next list.
+    @Volatile
+    private var listSeenSet: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf())
+
+    private fun seenKeysOf(item: HomeItem): List<String> = buildList {
+        if (item.id.isNotBlank()) add("id|" + item.id)
+        if (item.url.isNotBlank()) {
+            add(
+                "url|" + item.repoId + "|" +
+                    item.apiName.ifBlank { item.providerName } + "|" + item.url,
+            )
+        }
+    }
+
+    private fun markSeen(seen: MutableSet<String>, item: HomeItem): Boolean {
+        val keys = seenKeysOf(item)
+        if (keys.any { it in seen }) return false
+        seen.addAll(keys)
+        return true
+    }
+
+    private data class SectionPageResult(
+        val items: List<HomeItem>,
+        val hasNext: Boolean,
+        val usedWholeFallback: Boolean,
+        val sectionFound: Boolean,
+    )
+
+    /**
+     * One exact page fetch. Section kind: direct homeFeedSection
+     * by raw index (whole-feed only when index is -1 or the
+     * section call answers invalid_input), selecting the exact
+     * name+occurrence candidate and ITS hasNext. Fixed/trending
+     * kinds page the whole feed and derive their slice, so
+     * Series/Movies See All paginates instead of stopping at
+     * the first feed slice. no_content = honest empty page.
+     */
+    private suspend fun fetchListPage(
+        provider: HomeProvider,
+        identity: ListIdentity,
+        page: Int,
+        fallbackWhole: Boolean,
+    ): SectionPageResult {
+        var usedWhole = fallbackWhole || identity.sectionIndex < 0 ||
+            identity.kind != "section"
+        val data: JSONObject = try {
+            if (!usedWhole) {
+                try {
+                    callData(
+                        "homeFeedSection",
+                        JSONObject().put("providerName", provider.name)
+                            .put("repoId", provider.repoId)
+                            .put("page", page)
+                            .put("sectionIndex", identity.sectionIndex),
+                    )
+                } catch (e: EngineError) {
+                    if (e.code != "invalid_input") throw e
+                    usedWhole = true
+                    callData(
+                        "homeFeed",
+                        JSONObject().put("providerName", provider.name)
+                            .put("repoId", provider.repoId)
+                            .put("page", page),
+                    )
+                }
+            } else {
+                callData(
+                    "homeFeed",
+                    JSONObject().put("providerName", provider.name)
+                        .put("repoId", provider.repoId)
+                        .put("page", page),
+                )
+            }
+        } catch (e: EngineError) {
+            if (e.code == "no_content") {
+                return SectionPageResult(
+                    emptyList(), hasNext = false,
+                    usedWholeFallback = usedWhole, sectionFound = true,
+                )
+            }
+            throw e
+        }
+        val sections = parseFeedSections(data, provider)
+        val topHasNext = if (data.has("hasNext")) {
+            data.optBoolean("hasNext", true)
+        } else {
+            null
+        }
+        return when (identity.kind) {
+            "section" -> {
+                val selected = selectExactSection(
+                    sections, identity.sectionIndex,
+                    identity.sectionName, identity.occurrence,
+                )
+                if (selected == null) {
+                    SectionPageResult(
+                        emptyList(), hasNext = false,
+                        usedWholeFallback = usedWhole, sectionFound = false,
+                    )
+                } else {
+                    SectionPageResult(
+                        selected.items.distinctBy { it.id },
+                        hasNext = selected.hasNext && topHasNext != false,
+                        usedWholeFallback = usedWhole, sectionFound = true,
+                    )
+                }
+            }
+            "series", "movies" -> SectionPageResult(
+                sections.flatMap { it.items }
+                    .filter {
+                        it.type == if (identity.kind == "series") "series" else "movie"
+                    }
+                    .distinctBy { it.id },
+                hasNext = topHasNext ?: sections.any { it.hasNext },
+                usedWholeFallback = true, sectionFound = true,
+            )
+            else -> SectionPageResult(
+                sections.flatMap { it.items }.distinctBy { it.id },
+                hasNext = topHasNext ?: sections.any { it.hasNext },
+                usedWholeFallback = true, sectionFound = true,
+            )
+        }
+    }
+
     private fun openListData(dest: BrowseDestination.List) {
         listJob?.cancel()
         val tok = listToken.incrementAndGet()
-        val secName = sectionNameFor(dest)
+        val identity = identityOf(dest)
+        val secName = identity.sectionName
+        val tapped = dest.items.distinctBy { it.id }
+        val seen = Collections.synchronizedSet(mutableSetOf<String>())
+        tapped.forEach { markSeen(seen, it) }
+        listSeenSet = seen
+        // Instant paint of the EXACT tapped items, before any
+        // provider resolution or network.
+        _uiState.update {
+            it.copy(
+                list = ListUiState(
+                    kind = identity.kind,
+                    providerKey = dest.providerKey,
+                    sectionIndex = identity.sectionIndex,
+                    sectionName = secName,
+                    occurrence = identity.occurrence,
+                    title = dest.title.ifBlank { listTitleFor(dest) },
+                    items = tapped,
+                    page = dest.page.coerceAtLeast(1),
+                    loading = tapped.isEmpty(),
+                    exhausted = dest.hasNext == false && tapped.isNotEmpty(),
+                    endReason = if (dest.hasNext == false) "done" else "",
+                    hasNext = dest.hasNext,
+                ),
+            )
+        }
+        if (tapped.isNotEmpty()) {
+            registerItems(tapped.take(384))
+            scheduleTitleEnrichment(tapped.take(384))
+        }
         listJob = viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update {
-                it.copy(
-                    list = ListUiState(
-                        kind = dest.kind, providerKey = dest.providerKey,
-                        sectionIndex = dest.sectionIndex, sectionName = secName,
-                        title = listTitleFor(dest), loading = true,
-                    ),
-                )
-            }
             fun stillCurrent(): Boolean =
                 tok == listToken.get() &&
-                    listIdentityMatches(_uiState.value.list, dest.kind, dest.providerKey, secName)
+                    listIdentityMatches(_uiState.value.list, identity)
             try {
-                val provider = resolveListProvider(dest.providerKey)
-                if (provider == null) {
-                    if (stillCurrent()) {
-                        _uiState.update { it.copy(list = it.list?.copy(loading = false, error = "No provider selected")) }
-                    }
-                    return@launch
-                }
-                if (dest.kind == "filter" || isTopicKind(dest.kind)) {
-                    // (v2.1.38 perf) Stream + auto-continue: first
-                    // batch paints immediately, the exhaustive scan
-                    // keeps appending in the background until done —
-                    // no "Loading..." wait, no manual Load More taps.
-                    listSeen.clear()
-                    // (v2.1.40) Re-sort the WHOLE list on every
-                    // streamed batch (filter + year/genre topic):
-                    // appending batches as they arrived let early
-                    // batches paint above later exact matches.
-                    val listFilter = when (dest.kind) {
-                        "filter" -> HomeFilter.decode(dest.sectionName)
-                        "year" -> HomeFilter(year = provenYear(dest.sectionName, "")?.toString() ?: dest.sectionName.trim())
-                        "genre" -> HomeFilter(genre = dest.sectionName.trim())
-                        else -> null
-                    }
-                    // (v2.1.42 filter-speed) Instant repaint from
-                    // the 10-minute cache; scan merges behind it.
-                    val listCacheKey = dest.kind + "|" + dest.providerKey +
-                        "|" + secName
-                    val cachedList = filterListCache[listCacheKey]
-                        ?.takeIf { System.currentTimeMillis() - it.first < 600_000L }
-                        ?.second.orEmpty()
-                    if (cachedList.isNotEmpty() && stillCurrent()) {
-                        registerItems(cachedList)
-                        listSeen.addAll(cachedList.map { it.id })
-                        scheduleTitleEnrichment(cachedList)
-                        _uiState.update {
-                            val now = it.list
-                            if (!listIdentityMatches(now, dest.kind, dest.providerKey, secName) || now == null) {
-                                it
-                            } else {
-                                it.copy(
-                                    list = now.copy(
-                                        items = cachedList,
-                                        loading = false, hasNext = true,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                    suspend fun publishBatch(batch: List<HomeItem>) {
-                        if (!stillCurrent() || batch.isEmpty()) return
-                        // (v2.1.42 filter-speed) Drop already-shown
-                        // ids up front (the final page re-publish
-                        // was re-sorting the whole list for zero
-                        // new items); merged needs no distinctBy.
-                        val freshBatch = batch.filter { listSeen.add(it.id) }
-                        if (freshBatch.isEmpty()) return
-                        registerItems(freshBatch)
-                        scheduleTitleEnrichment(freshBatch)
-                        var mergedForCache: List<HomeItem>? = null
-                        _uiState.update {
-                            val now = it.list
-                            if (!listIdentityMatches(now, dest.kind, dest.providerKey, secName) || now == null) {
-                                it
-                            } else {
-                                val merged = (if (listFilter != null) {
-                                    sortFiltered(listFilter, now.items + freshBatch)
-                                } else now.items + freshBatch).take(MAX_LIST_ITEMS)
-                                mergedForCache = merged
-                                it.copy(
-                                    list = now.copy(
-                                        items = merged,
-                                        loading = false, hasNext = true,
-                                    ),
-                                )
-                            }
-                        }
-                        mergedForCache?.let { merged ->
-                            if (filterListCache.size > 24) {
-                                filterListCache.keys.firstOrNull {
-                                    it != listCacheKey
-                                }?.let { filterListCache.remove(it) }
-                            }
-                            filterListCache[listCacheKey] =
-                                System.currentTimeMillis() to merged.take(2000)
-                        }
-                    }
-                    // (v2.1.75) Instant local paint before the
-                    // scan's first network page (see
-                    // localFilterMatches); the exhaustive scan
-                    // merges behind, deduped by publishBatch.
-                    run {
-                        val localFilter = when (dest.kind) {
-                            "filter" -> HomeFilter.decode(dest.sectionName)
-                            "genre" -> HomeFilter(genre = dest.sectionName.trim())
-                            "year" -> HomeFilter(
-                                year = provenYear(dest.sectionName, "")?.toString()
-                                    ?: dest.sectionName.trim(),
-                            )
-                            else -> HomeFilter()
-                        }
-                        val localQuery = if (dest.kind == "cast" || dest.kind == "title") {
-                            dest.sectionName.trim()
-                        } else {
-                            ""
-                        }
-                        val localMatches = localFilterMatches(
-                            localFilter, provider,
-                            query = localQuery,
-                            topicKind = if (isTopicKind(dest.kind)) dest.kind else "",
-                            topicQuery = dest.sectionName.trim(),
-                        )
-                        if (localMatches.isNotEmpty()) publishBatch(localMatches)
-                    }
-                    var page = 1
-                    var hasNext = true
-                    var guard = 0
-                    while (hasNext && stillCurrent() && guard++ < 10000) {
-                        if ((_uiState.value.list?.items?.size ?: 0) >= MAX_LIST_ITEMS) break
-                        if (page > 1) {
-                            _uiState.update {
-                                if (listIdentityMatches(it.list, dest.kind, dest.providerKey, secName)) {
-                                    it.copy(list = it.list?.copy(loadingMore = true))
-                                } else it
-                            }
-                        }
-                        hasNext = if (dest.kind == "filter") {
-                            val result = fetchFilterPage(dest, provider, page, -1) { batch ->
-                                publishBatch(sortFiltered(HomeFilter.decode(dest.sectionName), batch))
-                            }
-                            publishBatch(result.items)
-                            result.hasNext
-                        } else {
-                            val (items, next, _) = fetchTopicPage(dest, provider, page, -1) { batch ->
-                                publishBatch(batch)
-                            }
-                            publishBatch(items)
-                            next
-                        }
-                        page++
-                    }
-                    if (!stillCurrent()) return@launch
-                    _uiState.update {
-                        val now = it.list
-                        if (!listIdentityMatches(now, dest.kind, dest.providerKey, secName) || now == null) {
-                            it
-                        } else {
-                            it.copy(
-                                list = now.copy(
-                                    page = page - 1, loading = false, loadingMore = false,
-                                    exhausted = !hasNext || now.items.size >= MAX_LIST_ITEMS,
-                                    endReason = if (!hasNext) "done" else "",
-                                    hasNext = hasNext,
-                                ),
-                            )
-                        }
-                    }
-                    return@launch
-                }
-                val items: List<HomeItem>
-                if (dest.kind == "cw") {
-                    // (v2.1.28 Fix 3) CW must reflect the latest watch
-                    // progress (progressLoaded gate kept the first
-                    // load for the whole process).
+                if (identity.kind == "cw") {
                     progressLoaded = false
                     loadProgressRows()
-                    items = buildCwItems()
-                } else {
-                    // (v2.1.28 Fix 3) Stale feed paints instantly;
-                    // when the background refresh lands, repaint this
-                    // same list (only while it is still the open one
-                    // and no paging has appended to it).
-                    val sections = ensureFeed(provider) { fresh ->
-                        val cur = _uiState.value.list
-                        if (cur != null && cur.kind == dest.kind &&
-                            cur.providerKey == dest.providerKey &&
-                            cur.sectionName == secName &&
-                            cur.page == 1 && !cur.loadingMore
-                        ) {
-                            val freshItems = listItemsFor(dest, fresh)
-                            _uiState.update {
-                                if (!listIdentityMatches(
-                                        it.list, dest.kind,
-                                        dest.providerKey, secName,
-                                    ) || it.list?.page != 1 ||
-                                    it.list?.loadingMore == true
-                                ) {
-                                    it
-                                } else {
-                                    it.copy(
-                                        list = it.list?.copy(
-                                            items = freshItems,
-                                            exhausted = dest.kind == "series" || dest.kind == "movies" || freshItems.isEmpty(),
-                                        ),
-                                    )
-                                }
-                            }
-                            listSeen.clear()
-                            listSeen.addAll(freshItems.map { it.id })
-                            scheduleTitleEnrichment(freshItems)
-                        }
-                    }
                     if (!stillCurrent()) return@launch
-                    // Resolve the RAW section index by name for paging
-                    // (homeFeedSection needs the raw index; the name
-                    // is the identity, the index is only transport).
-                    if (secName.isNotBlank()) {
-                        val rawIdx = sections.firstOrNull { it.name == secName }?.index ?: -1
-                        _uiState.update {
-                            it.copy(
-                                list = it.list?.copy(
-                                    title = secName,
-                                    sectionIndex = if (rawIdx >= 0) rawIdx else dest.sectionIndex,
-                                ),
-                            )
-                        }
-                    }
-                    items = listItemsFor(dest, sections)
-                }
-                if (!stillCurrent()) return@launch
-                val seen = items.map { it.id }.toSet()
-                val kindIsFixed = dest.kind == "series" || dest.kind == "movies" || dest.kind == "cw"
-                _uiState.update {
-                    if (!listIdentityMatches(it.list, dest.kind, dest.providerKey, secName)) {
-                        it
-                    } else {
-                        it.copy(
+                    val items = buildCwItems()
+                    val cwSeen = Collections.synchronizedSet(mutableSetOf<String>())
+                    items.forEach { markSeen(cwSeen, it) }
+                    listSeenSet = cwSeen
+                    _uiState.update {
+                        if (!listIdentityMatches(it.list, identity)) it else it.copy(
                             list = it.list?.copy(
                                 items = items, page = 1, loading = false,
-                                exhausted = kindIsFixed || items.isEmpty(),
-                                endReason = if (kindIsFixed) "done" else "",
-                                hasNext = if (kindIsFixed) false else null,
+                                exhausted = true, endReason = "done",
+                                hasNext = false, error = null, failedPage = null,
                             ),
                         )
                     }
+                    scheduleTitleEnrichment(items.take(384))
+                    return@launch
                 }
-                // Keep the seen set for the zero-new probe: store via a field, not state.
-                listSeen.clear()
-                listSeen.addAll(seen)
-                scheduleTitleEnrichment(items)
+                val provider = resolveListProviderExact(dest.providerKey)
+                if (provider == null) {
+                    if (stillCurrent()) {
+                        _uiState.update {
+                            it.copy(
+                                list = it.list?.copy(
+                                    loading = false,
+                                    error = "Provider not available",
+                                    failedPage = 1,
+                                ),
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                if (identity.kind == "filter" || isTopicKind(identity.kind)) {
+                    openFilterTopicList(dest, identity, provider, seen, tok)
+                    return@launch
+                }
+                // Section / trending / series / movies.
+                if (tapped.isNotEmpty()) {
+                    if (identity.kind == "section" && dest.page <= 1 &&
+                        dest.hasNext != false
+                    ) {
+                        // Refresh ONLY this section's page 1 behind
+                        // the instant paint (never whole-feed).
+                        _uiState.update {
+                            if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                list = it.list?.copy(pageOneRefreshing = true),
+                            )
+                        }
+                        try {
+                            val result = fetchListPage(
+                                provider, identity, 1, fallbackWhole = false,
+                            )
+                            if (!stillCurrent()) return@launch
+                            if (!result.sectionFound) {
+                                _uiState.update {
+                                    if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                        list = it.list?.copy(
+                                            loading = false, pageOneRefreshing = false,
+                                            error = "Section not available",
+                                            failedPage = 1,
+                                        ),
+                                    )
+                                }
+                                return@launch
+                            }
+                            val merged = if (result.items.isEmpty()) {
+                                tapped
+                            } else {
+                                val tappedById = tapped.associateBy { it.id }
+                                val tappedByUrl = tapped
+                                    .filter { it.url.isNotBlank() }
+                                    .associateBy { it.url }
+                                result.items.map { fresh ->
+                                    val old = tappedById[fresh.id]
+                                        ?: tappedByUrl[fresh.url]
+                                    if (old == null) fresh else mergeHeal(fresh, old)
+                                }
+                            }
+                            val newSeen =
+                                Collections.synchronizedSet(mutableSetOf<String>())
+                            merged.forEach { markSeen(newSeen, it) }
+                            listSeenSet = newSeen
+                            registerItems(merged.take(384))
+                            scheduleTitleEnrichment(merged.take(384))
+                            _uiState.update {
+                                if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                    list = it.list?.copy(
+                                        items = merged, page = 1, loading = false,
+                                        pageOneRefreshing = false,
+                                        hasNext = result.hasNext,
+                                        exhausted = !result.hasNext ||
+                                            result.items.isEmpty(),
+                                        endReason = if (!result.hasNext ||
+                                            result.items.isEmpty()
+                                        ) "done" else "",
+                                        error = null, failedPage = null,
+                                        sectionFallbackWhole = result.usedWholeFallback,
+                                    ),
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (!stillCurrent()) return@launch
+                            _uiState.update {
+                                if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                    list = it.list?.copy(
+                                        loading = false, pageOneRefreshing = false,
+                                        error = e.message ?: "Could not load list",
+                                        failedPage = 1,
+                                    ),
+                                )
+                            }
+                        }
+                    } else {
+                        // Tapped page >1 / hasNext=false / fixed
+                        // kind: continue from the tapped page, no
+                        // page-1 refetch that would skip or repeat.
+                        _uiState.update {
+                            if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                list = it.list?.copy(
+                                    loading = false, error = null, failedPage = null,
+                                ),
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                // No tapped items (legacy restore / type list):
+                // section fetches its exact page 1 directly;
+                // fixed/trending derive from the feed, then page
+                // the whole feed from page 2.
+                if (identity.kind == "section") {
+                    val result = fetchListPage(
+                        provider, identity, 1, fallbackWhole = false,
+                    )
+                    if (!stillCurrent()) return@launch
+                    if (!result.sectionFound) {
+                        _uiState.update {
+                            if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                list = it.list?.copy(
+                                    loading = false,
+                                    error = "Section not available",
+                                    failedPage = 1,
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    result.items.forEach { markSeen(seen, it) }
+                    registerItems(result.items.take(384))
+                    scheduleTitleEnrichment(result.items.take(384))
+                    _uiState.update {
+                        if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                            list = it.list?.copy(
+                                items = result.items, page = 1, loading = false,
+                                hasNext = result.hasNext,
+                                exhausted = !result.hasNext,
+                                endReason = if (!result.hasNext) "done" else "",
+                                error = null, failedPage = null,
+                                sectionFallbackWhole = result.usedWholeFallback,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+                val sections = ensureFeed(provider)
+                if (!stillCurrent()) return@launch
+                val items = listItemsFor(dest, sections)
+                items.forEach { markSeen(seen, it) }
+                registerItems(items.take(384))
+                scheduleTitleEnrichment(items.take(384))
+                _uiState.update {
+                    if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                        list = it.list?.copy(
+                            items = items, page = 1, loading = false,
+                            hasNext = items.isNotEmpty(),
+                            exhausted = items.isEmpty(),
+                            endReason = if (items.isEmpty()) "done" else "",
+                            error = if (items.isEmpty()) {
+                                "No content found"
+                            } else {
+                                null
+                            },
+                            failedPage = if (items.isEmpty()) 1 else null,
+                        ),
+                    )
+                }
             } catch (e: TimeoutCancellationException) {
-                // (v2.1.24 B3) The 60 s whole-feed cap fired: route it to the
-                // error path like Home does, instead of leaving the list
-                // stuck on its loading skeleton.
                 if (stillCurrent()) {
-                    _uiState.update { it.copy(list = it.list?.copy(loading = false, error = "Timed out — try again")) }
+                    _uiState.update {
+                        it.copy(
+                            list = it.list?.copy(
+                                loading = false, pageOneRefreshing = false,
+                                error = "Timed out — try again", failedPage = 1,
+                            ),
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (stillCurrent()) {
-                    _uiState.update { it.copy(list = it.list?.copy(loading = false, error = e.message ?: "Could not load list")) }
+                    _uiState.update {
+                        it.copy(
+                            list = it.list?.copy(
+                                loading = false, pageOneRefreshing = false,
+                                error = e.message ?: "Could not load list",
+                                failedPage = 1,
+                            ),
+                        )
+                    }
                 }
             }
         }
     }
 
-    // (v2.1.24 B7) Synchronized set: cleared/filled by list jobs on IO.
-    private val listSeen = Collections.synchronizedSet(mutableSetOf<String>())
+    /** Filter/topic exhaustive scan open (unchanged behaviour,
+     * exact identity + per-generation seen set). */
+    private suspend fun openFilterTopicList(
+        dest: BrowseDestination.List,
+        identity: ListIdentity,
+        provider: HomeProvider,
+        seen: MutableSet<String>,
+        tok: Long,
+    ) {
+        val secName = identity.sectionName
+        fun stillCurrent(): Boolean =
+            tok == listToken.get() &&
+                listIdentityMatches(_uiState.value.list, identity)
+        val listFilter = when (identity.kind) {
+            "filter" -> HomeFilter.decode(dest.sectionName)
+            "year" -> HomeFilter(
+                year = provenYear(dest.sectionName, "")?.toString()
+                    ?: dest.sectionName.trim(),
+            )
+            "genre" -> HomeFilter(genre = dest.sectionName.trim())
+            else -> null
+        }
+        val listCacheKey = identity.kind + "|" + dest.providerKey + "|" + secName
+        val cachedList = filterListCache[listCacheKey]
+            ?.takeIf { System.currentTimeMillis() - it.first < 600_000L }
+            ?.second.orEmpty()
+        if (cachedList.isNotEmpty() && stillCurrent()) {
+            registerItems(cachedList.take(384))
+            cachedList.forEach { markSeen(seen, it) }
+            scheduleTitleEnrichment(cachedList.take(384))
+            _uiState.update {
+                if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                    list = it.list?.copy(
+                        items = cachedList, loading = false, hasNext = true,
+                    ),
+                )
+            }
+        }
+        suspend fun publishBatch(batch: List<HomeItem>) {
+            if (!stillCurrent() || batch.isEmpty()) return
+            val freshBatch = batch.filter { markSeen(seen, it) }
+            if (freshBatch.isEmpty()) return
+            registerItems(freshBatch.take(384))
+            scheduleTitleEnrichment(freshBatch.take(384))
+            var mergedForCache: List<HomeItem>? = null
+            _uiState.update {
+                val now = it.list
+                if (!listIdentityMatches(now, identity) || now == null) {
+                    it
+                } else {
+                    val merged = (if (listFilter != null) {
+                        sortFiltered(listFilter, now.items + freshBatch)
+                    } else {
+                        now.items + freshBatch
+                    }).take(MAX_LIST_ITEMS)
+                    mergedForCache = merged
+                    it.copy(
+                        list = now.copy(
+                            items = merged, loading = false, hasNext = true,
+                        ),
+                    )
+                }
+            }
+            mergedForCache?.let { merged ->
+                if (filterListCache.size > 24) {
+                    filterListCache.keys.firstOrNull { it != listCacheKey }
+                        ?.let { filterListCache.remove(it) }
+                }
+                filterListCache[listCacheKey] =
+                    System.currentTimeMillis() to merged.take(2000)
+            }
+        }
+        run {
+            val localFilter = when (identity.kind) {
+                "filter" -> HomeFilter.decode(dest.sectionName)
+                "genre" -> HomeFilter(genre = dest.sectionName.trim())
+                "year" -> HomeFilter(
+                    year = provenYear(dest.sectionName, "")?.toString()
+                        ?: dest.sectionName.trim(),
+                )
+                else -> HomeFilter()
+            }
+            val localQuery = if (identity.kind == "cast" || identity.kind == "title") {
+                dest.sectionName.trim()
+            } else {
+                ""
+            }
+            val localMatches = localFilterMatches(
+                localFilter, provider,
+                query = localQuery,
+                topicKind = if (isTopicKind(identity.kind)) identity.kind else "",
+                topicQuery = dest.sectionName.trim(),
+            )
+            if (localMatches.isNotEmpty()) publishBatch(localMatches)
+        }
+        var page = 1
+        var hasNext = true
+        var guard = 0
+        while (hasNext && stillCurrent() && guard++ < 10000) {
+            if ((_uiState.value.list?.items?.size ?: 0) >= MAX_LIST_ITEMS) break
+            if (page > 1) {
+                _uiState.update {
+                    if (listIdentityMatches(it.list, identity)) {
+                        it.copy(list = it.list?.copy(loadingMore = true))
+                    } else {
+                        it
+                    }
+                }
+            }
+            hasNext = if (identity.kind == "filter") {
+                val result = fetchFilterPage(dest, provider, page, -1) { batch ->
+                    publishBatch(
+                        sortFiltered(HomeFilter.decode(dest.sectionName), batch),
+                    )
+                }
+                publishBatch(result.items)
+                result.hasNext
+            } else {
+                val (items, next, _) = fetchTopicPage(dest, provider, page, -1) { batch ->
+                    publishBatch(batch)
+                }
+                publishBatch(items)
+                next
+            }
+            page++
+        }
+        if (!stillCurrent()) return
+        _uiState.update {
+            val now = it.list
+            if (!listIdentityMatches(now, identity) || now == null) {
+                it
+            } else {
+                it.copy(
+                    list = now.copy(
+                        page = page - 1, loading = false, loadingMore = false,
+                        exhausted = !hasNext || now.items.size >= MAX_LIST_ITEMS,
+                        endReason = if (!hasNext) "done" else "",
+                        hasNext = hasNext, error = null, failedPage = null,
+                    ),
+                )
+            }
+        }
+    }
 
     private fun listTitleFor(dest: BrowseDestination.List): String = when {
         dest.kind == "filter" -> {
@@ -6543,169 +6954,67 @@ class BrowseViewModel(
         dest.kind == "series" -> BrowseStrings.SERIES
         dest.kind == "movies" -> BrowseStrings.MOVIES
         dest.kind == "cw" -> BrowseStrings.CONTINUE_WATCHING
-        dest.kind == "trending" -> BrowseStrings.FEATURED // real section name unknown until the feed loads
+        dest.kind == "trending" -> dest.title.ifBlank { BrowseStrings.FEATURED }
         else -> sectionNameFor(dest).ifBlank { BrowseStrings.FEATURED }
     }
 
-    fun loadNextListPage() {
+    /** Manual footer Retry: refetches the exact failed page
+     * (page 1 included). The scroll sentinel uses the
+     * non-manual path and never auto-retries an error. */
+    fun retryListPage() = loadNextListPage(manualRetry = true)
+
+    fun loadNextListPage(manualRetry: Boolean = false) {
         val state = _uiState.value.list ?: return
-        if (state.loading || state.loadingMore || state.exhausted) return
-        if (state.kind == "series" || state.kind == "movies" || state.kind == "cw") return
-        val nextPage = state.page + 1
-        if (nextPage > MAX_LIST_PAGES && state.kind != "filter" && !isTopicKind(state.kind)) {
+        if (state.loading || state.loadingMore || state.pageOneRefreshing) return
+        if (state.kind == "cw") return
+        if (state.error != null && !manualRetry) return
+        if (state.exhausted && state.failedPage == null) return
+        val identity = identityOf(state)
+        val targetPage = state.failedPage ?: (state.page + 1)
+        if (targetPage > MAX_LIST_PAGES &&
+            state.kind != "filter" && !isTopicKind(state.kind)
+        ) {
             _uiState.update {
-                if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
-                    it.copy(list = it.list?.copy(exhausted = true, endReason = "cap-pages"))
+                if (listIdentityMatches(it.list, identity)) {
+                    it.copy(
+                        list = it.list?.copy(
+                            exhausted = true, endReason = "cap-pages",
+                            error = null, failedPage = null,
+                        ),
+                    )
                 } else {
                     it
                 }
             }
             return
         }
-        val provider = resolveListProvider(state.providerKey) ?: return
-        // (v2.1.34) Topic lists page through the same provider-scoped
-        // fetch as page 1 (genre category section or search).
-        // (v2.1.35) Filter results page the same way.
-        if (isTopicKind(state.kind) || state.kind == "filter") {
-            val tok = listToken.incrementAndGet()
-            listJob?.cancel()
-            listJob = viewModelScope.launch(Dispatchers.IO) {
-                _uiState.update {
-                    if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
-                        it.copy(list = it.list?.copy(loadingMore = true, error = null))
-                    } else {
-                        it
-                    }
-                }
-                fun stillCurrent(): Boolean =
-                    tok == listToken.get() &&
-                        listIdentityMatches(_uiState.value.list, state.kind, state.providerKey, state.sectionName)
-                try {
-                    val dest = BrowseDestination.List(
-                        kind = state.kind, providerKey = state.providerKey,
-                        sectionIndex = state.sectionIndex, sectionName = state.sectionName,
-                    )
-                    val pageItems: List<HomeItem>
-                    val hasNext: Boolean
-                    var consumedPage = nextPage
-                    // (v2.1.40) Whole-list re-sort per batch, as
-                    // in openListData — exact year stays on top.
-                    val moreFilter = when (state.kind) {
-                        "filter" -> HomeFilter.decode(state.sectionName)
-                        "year" -> HomeFilter(year = provenYear(state.sectionName, "")?.toString() ?: state.sectionName.trim())
-                        "genre" -> HomeFilter(genre = state.sectionName.trim())
-                        else -> null
-                    }
-                    // (v2.1.38 perf) Stream Load-More batches too.
-                    suspend fun publishMore(batch: List<HomeItem>) {
-                        if (!stillCurrent() || batch.isEmpty()) return
-                        registerItems(batch)
-                        val fresh = batch.filter { it.id !in listSeen }
-                        if (fresh.isEmpty()) return
-                        listSeen.addAll(fresh.map { it.id })
-                        scheduleTitleEnrichment(fresh)
-                        _uiState.update {
-                            val now = it.list
-                            if (!listIdentityMatches(now, state.kind, state.providerKey, state.sectionName) || now == null) {
-                                it
-                            } else {
-                                val merged = (now.items + fresh)
-                                    .distinctBy { item -> item.id }
-                                it.copy(
-                                    list = now.copy(
-                                        items = (if (moreFilter != null) {
-                                            sortFiltered(moreFilter, merged)
-                                        } else merged).take(MAX_LIST_ITEMS),
-                                        loading = false, hasNext = true,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                    if (state.kind == "filter") {
-                        val result = fetchFilterPage(dest, provider, nextPage, state.sectionIndex) { batch ->
-                            publishMore(batch)
-                        }
-                        pageItems = result.items
-                        hasNext = result.hasNext
-                        consumedPage = result.lastPage
-                    } else {
-                        val triple = fetchTopicPage(dest, provider, nextPage, state.sectionIndex) { batch ->
-                            publishMore(batch)
-                        }
-                        pageItems = triple.first
-                        hasNext = triple.second
-                    }
-                    if (!stillCurrent()) return@launch
-                    registerItems(pageItems)
-                    val newItems = pageItems.filter { it.id !in listSeen }
-                    if (newItems.isEmpty() && !hasNext) {
-                        _uiState.update {
-                            if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
-                                it.copy(list = it.list?.copy(loadingMore = false, exhausted = true, endReason = "zero-new"))
-                            } else {
-                                it
-                            }
-                        }
-                        return@launch
-                    }
-                    listSeen.addAll(newItems.map { it.id })
-                    scheduleTitleEnrichment(pageItems)
-                    _uiState.update {
-                        val now = it.list
-                        if (!listIdentityMatches(now, state.kind, state.providerKey, state.sectionName) || now == null) {
-                            it
-                        } else {
-                            val mergedRaw = (now.items + newItems).distinctBy { item -> item.id }
-                                .take(MAX_LIST_ITEMS)
-                            val merged = if (moreFilter != null) {
-                                sortFiltered(moreFilter, mergedRaw)
-                            } else {
-                                mergedRaw
-                            }
-                            it.copy(
-                                list = now.copy(
-                                    items = merged, page = consumedPage, loadingMore = false,
-                                    hasNext = hasNext,
-                                    exhausted = !hasNext || merged.size >= MAX_LIST_ITEMS,
-                                    endReason = if (!hasNext) "done" else "",
-                                ),
-                            )
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (!stillCurrent()) return@launch
-                    val code = (e as? EngineError)?.code ?: ""
-                    _uiState.update {
-                        if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
-                            it.copy(
-                                list = it.list?.copy(
-                                    loadingMore = false,
-                                    exhausted = code == "no_content",
-                                    endReason = if (code == "no_content") "done" else "",
-                                    error = if (code == "no_content") null else (e.message ?: "Could not load more"),
-                                ),
-                            )
-                        } else {
-                            it
-                        }
-                    }
-                    if (code != "no_content") showToast(ZaynI18n.t("Could not load more — try again"))
-                }
-            }
+        // Page-1 retry reopens with the painted items as the
+        // tapped set: exact section refresh / provider resolve
+        // runs again, never page 2.
+        if (targetPage <= 1 && state.kind != "filter" &&
+            !isTopicKind(state.kind)
+        ) {
+            openListData(
+                BrowseDestination.List(
+                    kind = state.kind,
+                    providerKey = state.providerKey,
+                    sectionIndex = state.sectionIndex,
+                    sectionName = state.sectionName,
+                    occurrence = state.occurrence,
+                    page = 1,
+                    hasNext = state.hasNext,
+                    items = state.items,
+                    title = state.title,
+                ),
+            )
             return
         }
-        // (v2.1.24 B4) Atomic increment (see runSearchInner).
+        val seen = listSeenSet
         val tok = listToken.incrementAndGet()
         listJob?.cancel()
         listJob = viewModelScope.launch(Dispatchers.IO) {
-            // (v2.1.29 Bug 24) Write loadingMore from CURRENT state —
-            // the old shape wrote the captured state back, clobbering
-            // anything appended meanwhile.
             _uiState.update {
-                if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
+                if (listIdentityMatches(it.list, identity)) {
                     it.copy(list = it.list?.copy(loadingMore = true, error = null))
                 } else {
                     it
@@ -6713,88 +7022,103 @@ class BrowseViewModel(
             }
             fun stillCurrent(): Boolean =
                 tok == listToken.get() &&
-                    listIdentityMatches(_uiState.value.list, state.kind, state.providerKey, state.sectionName)
+                    listIdentityMatches(_uiState.value.list, identity)
             try {
-                val isSection = state.sectionIndex >= 0 && !state.sectionFallbackWhole
-                var data: JSONObject
-                var usedWholeFallback = false
-                if (isSection) {
-                    try {
-                        data = callData(
-                            "homeFeedSection",
-                            JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
-                                .put("page", nextPage).put("sectionIndex", state.sectionIndex),
-                        )
-                    } catch (e: EngineError) {
-                        if (e.code != "invalid_input") throw e
-                        // Whole-feed provider: fall back to homeFeed filtered by section name.
-                        usedWholeFallback = true
-                        data = callData(
-                            "homeFeed",
-                            JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
-                                .put("page", nextPage),
-                        )
-                    }
-                } else {
-                    data = callData(
-                        "homeFeed",
-                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
-                            .put("page", nextPage),
+                val provider = resolveListProviderExact(state.providerKey)
+                    ?: throw EngineError(
+                        "provider_not_available", "Provider not available",
                     )
+                if (isTopicKind(state.kind) || state.kind == "filter") {
+                    loadNextFilterTopicPage(
+                        state, identity, provider, seen, targetPage, tok,
+                    )
+                    return@launch
                 }
-                // (v2.1.29 Bug 24) Token + full identity guard (kind +
-                // provider + section), not kind alone: a late page
-                // from provider A must never append into provider B.
-                if (!stillCurrent()) return@launch
-                val sections = parseFeedSections(data, provider)
-                var pageItems = sections.flatMap { it.items }
-                if (state.kind == "trending") {
-                    // Trending takes all sections (HTML :3815-3838).
-                } else if (state.sectionName.isNotBlank()) {
-                    // Section identity is the NAME, on every paging path.
-                    pageItems = sections.filter { it.name == state.sectionName }.flatMap { it.items }
-                }
-                pageItems = pageItems.distinctBy { it.id }
-                registerItems(pageItems)
-                val newIds = pageItems.map { it.id }.filter { it !in listSeen }
-                val cur = _uiState.value.list ?: return@launch
-                if (!listIdentityMatches(cur, state.kind, state.providerKey, state.sectionName)) return@launch
-                // Stop rules, in order (HTML :3839-3932).
-                if (newIds.isEmpty()) {
+                var page = targetPage
+                var zeroNewProbes = 0
+                while (true) {
+                    val result = fetchListPage(
+                        provider, identity, page, state.sectionFallbackWhole,
+                    )
+                    if (!stillCurrent()) return@launch
+                    if (!result.sectionFound) {
+                        // Section absent past page 1 = end of the
+                        // exact section, never a sibling append.
+                        _uiState.update {
+                            if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                list = it.list?.copy(
+                                    loadingMore = false, exhausted = true,
+                                    endReason = "done", hasNext = false,
+                                    error = null, failedPage = null,
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    val fresh = result.items.filter { markSeen(seen, it) }
+                    registerItems(fresh.take(384))
+                    if (fresh.isNotEmpty()) {
+                        scheduleTitleEnrichment(fresh.take(384))
+                    }
+                    var mergedSize = 0
                     _uiState.update {
-                        if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
-                            it.copy(list = it.list?.copy(loadingMore = false, exhausted = true, endReason = "zero-new"))
+                        val now = it.list
+                        if (!listIdentityMatches(now, identity) || now == null) {
+                            it
+                        } else {
+                            val merged = (now.items + fresh)
+                                .take(MAX_LIST_ITEMS)
+                            mergedSize = merged.size
+                            it.copy(
+                                list = now.copy(
+                                    items = merged, page = page,
+                                    loadingMore = false,
+                                    hasNext = result.hasNext,
+                                    exhausted = !result.hasNext ||
+                                        merged.size >= MAX_LIST_ITEMS ||
+                                        page >= MAX_LIST_PAGES,
+                                    endReason = when {
+                                        merged.size >= MAX_LIST_ITEMS -> "cap-items"
+                                        !result.hasNext -> "done"
+                                        page >= MAX_LIST_PAGES -> "cap-pages"
+                                        else -> ""
+                                    },
+                                    error = null, failedPage = null,
+                                    sectionFallbackWhole = result.usedWholeFallback,
+                                ),
+                            )
+                        }
+                    }
+                    if (fresh.isNotEmpty()) return@launch
+                    // Bounded zero-new probing: advance past
+                    // duplicate-only pages (max 2 probes), then
+                    // honestly exhaust instead of looping.
+                    zeroNewProbes++
+                    if (!result.hasNext || zeroNewProbes >= 2 ||
+                        page >= MAX_LIST_PAGES || mergedSize >= MAX_LIST_ITEMS
+                    ) {
+                        _uiState.update {
+                            if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                list = it.list?.copy(
+                                    loadingMore = false, exhausted = true,
+                                    endReason = if (result.hasNext) {
+                                        "zero-new"
+                                    } else {
+                                        "done"
+                                    },
+                                    hasNext = result.hasNext,
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    page++
+                    _uiState.update {
+                        if (listIdentityMatches(it.list, identity)) {
+                            it.copy(list = it.list?.copy(loadingMore = true))
                         } else {
                             it
                         }
-                    }
-                    return@launch
-                }
-                listSeen.addAll(newIds)
-                scheduleTitleEnrichment(pageItems)
-                val hasNext = data.optBoolean("hasNext", false)
-                _uiState.update {
-                    val now = it.list
-                    if (!listIdentityMatches(now, state.kind, state.providerKey, state.sectionName) || now == null) {
-                        it
-                    } else {
-                        // Merge from CURRENT items, never the captured list.
-                        val merged = (now.items + pageItems.filter { item -> item.id in newIds })
-                            .distinctBy { item -> item.id }
-                        val truncated = merged.take(MAX_LIST_ITEMS)
-                        val exhausted: String? = when {
-                            truncated.size >= MAX_LIST_ITEMS -> "cap-items"
-                            !hasNext -> "done"
-                            nextPage >= MAX_LIST_PAGES -> "cap-pages"
-                            else -> null
-                        }
-                        it.copy(
-                            list = now.copy(
-                                items = truncated, page = nextPage, loadingMore = false,
-                                hasNext = hasNext, exhausted = exhausted != null,
-                                endReason = exhausted ?: "", sectionFallbackWhole = usedWholeFallback,
-                            ),
-                        )
                     }
                 }
             } catch (e: CancellationException) {
@@ -6803,24 +7127,167 @@ class BrowseViewModel(
                 if (!stillCurrent()) return@launch
                 val code = (e as? EngineError)?.code ?: ""
                 if (code == "no_content") {
-                    // Provider saying "no more" — end of list, never an error loop.
                     _uiState.update {
-                        if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
-                            it.copy(list = it.list?.copy(loadingMore = false, exhausted = true, endReason = "done"))
+                        if (listIdentityMatches(it.list, identity)) {
+                            it.copy(
+                                list = it.list?.copy(
+                                    loadingMore = false, exhausted = true,
+                                    endReason = "done", hasNext = false,
+                                    error = null, failedPage = null,
+                                ),
+                            )
                         } else {
                             it
                         }
                     }
                 } else {
                     _uiState.update {
-                        if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
-                            it.copy(list = it.list?.copy(loadingMore = false, error = e.message ?: "Could not load more"))
+                        if (listIdentityMatches(it.list, identity)) {
+                            it.copy(
+                                list = it.list?.copy(
+                                    loadingMore = false,
+                                    error = e.message ?: "Could not load more",
+                                    failedPage = targetPage,
+                                ),
+                            )
                         } else {
                             it
                         }
                     }
                     showToast(ZaynI18n.t("Could not load more — try again"))
                 }
+            }
+        }
+    }
+
+    private suspend fun loadNextFilterTopicPage(
+        state: ListUiState,
+        identity: ListIdentity,
+        provider: HomeProvider,
+        seen: MutableSet<String>,
+        targetPage: Int,
+        tok: Long,
+    ) {
+        fun stillCurrent(): Boolean =
+            tok == listToken.get() &&
+                listIdentityMatches(_uiState.value.list, identity)
+        try {
+            val dest = BrowseDestination.List(
+                kind = state.kind, providerKey = state.providerKey,
+                sectionIndex = state.sectionIndex,
+                sectionName = state.sectionName,
+                occurrence = state.occurrence,
+            )
+            val moreFilter = when (state.kind) {
+                "filter" -> HomeFilter.decode(state.sectionName)
+                "year" -> HomeFilter(
+                    year = provenYear(state.sectionName, "")?.toString()
+                        ?: state.sectionName.trim(),
+                )
+                "genre" -> HomeFilter(genre = state.sectionName.trim())
+                else -> null
+            }
+            suspend fun publishMore(batch: List<HomeItem>) {
+                if (!stillCurrent() || batch.isEmpty()) return
+                val fresh = batch.filter { markSeen(seen, it) }
+                if (fresh.isEmpty()) return
+                registerItems(fresh.take(384))
+                scheduleTitleEnrichment(fresh.take(384))
+                _uiState.update {
+                    val now = it.list
+                    if (!listIdentityMatches(now, identity) || now == null) {
+                        it
+                    } else {
+                        val merged = (now.items + fresh).take(MAX_LIST_ITEMS)
+                        it.copy(
+                            list = now.copy(
+                                items = (if (moreFilter != null) {
+                                    sortFiltered(moreFilter, merged)
+                                } else {
+                                    merged
+                                }).take(MAX_LIST_ITEMS),
+                                loading = false, hasNext = true,
+                            ),
+                        )
+                    }
+                }
+            }
+            val pageItems: List<HomeItem>
+            val hasNext: Boolean
+            var consumedPage = targetPage
+            if (state.kind == "filter") {
+                val result = fetchFilterPage(
+                    dest, provider, targetPage, state.sectionIndex,
+                ) { batch -> publishMore(batch) }
+                pageItems = result.items
+                hasNext = result.hasNext
+                consumedPage = result.lastPage
+            } else {
+                val triple = fetchTopicPage(
+                    dest, provider, targetPage, state.sectionIndex,
+                ) { batch -> publishMore(batch) }
+                pageItems = triple.first
+                hasNext = triple.second
+            }
+            if (!stillCurrent()) return
+            val newItems = pageItems.filter { markSeen(seen, it) }
+            registerItems(newItems.take(384))
+            if (newItems.isNotEmpty()) {
+                scheduleTitleEnrichment(newItems.take(384))
+            }
+            _uiState.update {
+                val now = it.list
+                if (!listIdentityMatches(now, identity) || now == null) {
+                    it
+                } else {
+                    val mergedRaw = (now.items + newItems).take(MAX_LIST_ITEMS)
+                    val merged = if (moreFilter != null) {
+                        sortFiltered(moreFilter, mergedRaw)
+                    } else {
+                        mergedRaw
+                    }
+                    it.copy(
+                        list = now.copy(
+                            items = merged, page = consumedPage,
+                            loadingMore = false, hasNext = hasNext,
+                            exhausted = !hasNext ||
+                                merged.size >= MAX_LIST_ITEMS,
+                            endReason = if (!hasNext) "done" else "",
+                            error = null, failedPage = null,
+                        ),
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!stillCurrent()) return
+            val code = (e as? EngineError)?.code ?: ""
+            _uiState.update {
+                if (listIdentityMatches(it.list, identity)) {
+                    it.copy(
+                        list = it.list?.copy(
+                            loadingMore = false,
+                            exhausted = code == "no_content",
+                            endReason = if (code == "no_content") "done" else "",
+                            error = if (code == "no_content") {
+                                null
+                            } else {
+                                e.message ?: "Could not load more"
+                            },
+                            failedPage = if (code == "no_content") {
+                                null
+                            } else {
+                                targetPage
+                            },
+                        ),
+                    )
+                } else {
+                    it
+                }
+            }
+            if (code != "no_content") {
+                showToast(ZaynI18n.t("Could not load more — try again"))
             }
         }
     }
