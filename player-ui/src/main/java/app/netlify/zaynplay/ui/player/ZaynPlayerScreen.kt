@@ -281,6 +281,10 @@ internal fun ZaynPlayerScreen(
                         commitHorizontalSeekState = gestureCallbacks.commitHorizontalSeek,
                         onPinchZoomState = gestureCallbacks.onPinchZoom,
                         commitPinchZoomState = gestureCallbacks.commitPinchZoom,
+                        centreEpisodeSwipeEnabledState = gestureCallbacks.centreEpisodeSwipeEnabled,
+                        showCentreEpisodeSwipePreviewState = gestureCallbacks.showCentreEpisodeSwipePreview,
+                        commitCentreEpisodeSwipeState = gestureCallbacks.commitCentreEpisodeSwipe,
+                        cancelCentreEpisodeSwipeState = gestureCallbacks.cancelCentreEpisodeSwipe,
                     ),
             ) {
                 // ---- Controls shell ----
@@ -656,7 +660,29 @@ internal fun ZaynPlayerScreen(
                 // merely the first frame. Look/size/position
                 // unchanged when it does show.
                 if (!openingGateActive && runtime.initialLoadCompleted) {
+                    // (TEST-D2 portrait fix) In portrait the bottom
+                    // action row spans the full width, so the
+                    // watermark at its landscape bottom corner sat
+                    // ON the last action icons (Samim's TEST-D
+                    // screenshot). While portrait controls are up
+                    // it lifts clear above the timeline/actions
+                    // stack; controls hidden (or landscape) it
+                    // returns to the exact previous corner.
+                    val portraitLayout = runtime.layoutSize.width > 0 &&
+                        runtime.layoutSize.height > runtime.layoutSize.width
+                    val watermarkBottomPadding by animateDpAsState(
+                        targetValue = if (portraitLayout && runtime.controlsVisible &&
+                            !runtime.playerControlsLocked
+                        ) {
+                            128.dp
+                        } else {
+                            6.dp
+                        },
+                        animationSpec = tween(250),
+                        label = "watermarkBottom",
+                    )
                     PlayerWatermark(
+                        bottomPadding = watermarkBottomPadding,
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
                 }
