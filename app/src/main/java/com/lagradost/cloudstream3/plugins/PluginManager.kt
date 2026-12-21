@@ -23,6 +23,7 @@ import app.netlify.zaynplay.engine.EngineLogger
 import com.lagradost.cloudstream3.InternalAPI
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.PopupGuard
 import com.lagradost.cloudstream3.MainAPI.Companion.settingsForProvider
 import app.netlify.zaynplay.engine.EngineEvents.afterPluginsLoadedEvent
 import app.netlify.zaynplay.engine.EngineEvents.lastError
@@ -1175,25 +1176,61 @@ object PluginManager {
                     "mlsbd", "movielinkbd", "cinevood", "nepu",
                     "animeworldindia", "multimovies",
                 )
-                val normalizedPluginName = data.internalName.lowercase()
+                fun normalizedName(raw: String?): String = (raw ?: "")
+                    .lowercase()
                     .replace(Regex("[^a-z0-9]"), "")
                     .removeSuffix("provider")
-                val loadContext =
-                    if (normalizedPluginName in activityContextPlugins &&
+                val normalizedPluginName = normalizedName(data.internalName)
+                // Generic Donate/Telegram/Announcer suppression
+                // for EVERY provider (PopupGuard): every plugin
+                // except the captcha-solver allowlist above loads
+                // with a sanitized wrapper whose
+                // applicationContext is a delegating dummy
+                // Application (not the real one). An announcer /
+                // donation module in ANY plugin (proven shape:
+                // com.allforu.Announcer.init(context) in
+                // MicroTV/HindiDrama registering Application
+                // lifecycle callbacks, then showing a Telegram/
+                // Donate AlertDialog from getMainPage) therefore
+                // never receives the Activity and its
+                // registration is swallowed, while resources/
+                // prefs/files/services delegate to the real app
+                // context, so registration, feed, search,
+                // details and loadLinks are unchanged. The
+                // captcha allowlist keeps the real Activity
+                // exactly as before; CNC/Phisher/Raghav donation
+                // starvation is subsumed (still no Activity at
+                // load, CommonActivity gate + fragment backstop
+                // behind it).
+                val captchaActivityLoad =
+                    normalizedPluginName in activityContextPlugins &&
                         context is Activity
-                    ) {
-                        EngineLogger.log(
-                            "load",
-                            "plugin ${data.internalName} loaded with Activity context (own captcha solver allowlist)",
-                        )
-                        context
-                    } else {
-                        context.applicationContext
-                    }
+                val loadContext = if (captchaActivityLoad) {
+                    EngineLogger.log(
+                        "load",
+                        "plugin ${data.internalName} loaded with Activity context (own captcha solver allowlist)",
+                    )
+                    context
+                } else {
+                    PopupGuard.sanitizedLoadContext(context.applicationContext)
+                }
                 val loadFinished = withTimeoutOrNull(30_000) {
                     try {
                         pluginInstance.load(loadContext)
                     } catch (e: ClassCastException) {
+                        // Hard-cast load() plugins (30 proven
+                        // dexes, incl. 9 CNC) still retry once
+                        // with the real context so registration
+                        // never breaks; the dummy Application
+                        // satisfies an
+                        // `applicationContext as Application`
+                        // cast, so a ClassCast here is a hard
+                        // Activity cast. A donation/announcer
+                        // module in such a plugin then holds the
+                        // Activity, so the MainActivity fragment
+                        // backstop (class/tag/content signals)
+                        // and the CommonActivity gate are the
+                        // layers that suppress its popup.
                         APIHolder.apis.filter { api -> api.sourcePlugin == filePath }.forEach {
                             removePluginMapping(it)
                         }
