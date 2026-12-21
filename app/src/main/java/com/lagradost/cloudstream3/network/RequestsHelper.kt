@@ -70,6 +70,37 @@ private fun sharedHttpCacheFor(context: Context): Cache =
 
 private object RequestsHelperLock
 
+/** (DNS audit) Automatic-mode transport feedback. A DNS
+ * answer can resolve yet be unusable (blocked/geo-shifted
+ * IPs): lookup success alone kept that resolver incumbent
+ * forever while a manual DNS loaded the provider. On a
+ * connect/SSL/connect-timeout failure — never a plain
+ * lookup failure (the SmartDns chain already tried every
+ * candidate) and never a cancellation — SmartDns evicts
+ * the answer and rotates the host to the next resolver in
+ * owner order, so the provider retry / next provider
+ * switch uses a different DNS. Manual modes are untouched:
+ * the chosen resolver stays exact. */
+private val smartDnsFeedback = okhttp3.Interceptor { chain ->
+    try {
+        chain.proceed(chain.request())
+    } catch (e: java.io.IOException) {
+        val dnsSignal = e is java.net.ConnectException ||
+            e is javax.net.ssl.SSLException ||
+            (e is java.net.SocketTimeoutException &&
+                e.message?.contains("connect", ignoreCase = true) == true)
+        if (dnsSignal && EngineApp.dnsMode == 9 &&
+            !chain.call().isCanceled()
+        ) {
+            SmartDns.noteConnectionFailure(
+                chain.request().url.host,
+                sslFailure = e is javax.net.ssl.SSLException,
+            )
+        }
+        throw e
+    }
+}
+
 /** (cache audit) Evict every http_cache entry (Settings Clear cache).
  * The directory/journal stay — deleting the folder under the live
  * client is what cacheClear used to avoid by preserving http_cache,
@@ -120,7 +151,22 @@ private val credentialCacheGuard = okhttp3.Interceptor { chain ->
 private val builtClients = HashMap<Pair<Int, Boolean>, OkHttpClient>()
 
 /** Only use ignoreSSL if you know what you are doing*/
+private val poolEvictListener: () -> Unit = {
+    // (WiFi/mobile audit) Pooled sockets are bound to the
+    // old network; evict on change. Derived clients
+    // (downloads/updater/player OkHttp) share this pool.
+    synchronized(RequestsHelperLock) {
+        builtClients.values.forEach {
+            try { it.connectionPool.evictAll() } catch (e: Exception) { }
+        }
+    }
+}
+
 fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClient {
+    // Monitor runs in every DNS mode so manual caches/pools
+    // invalidate on network change too.
+    SmartDns.init(context)
+    SmartDns.addNetworkChangeListener(poolEvictListener)
     val dns = EngineApp.dnsMode
     synchronized(RequestsHelperLock) {
         builtClients[dns to ignoreSSL]?.let { return it }
@@ -128,6 +174,7 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
     safe { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
 
     val baseClient = OkHttpClient.Builder()
+        .addInterceptor(smartDnsFeedback)
         .addInterceptor(credentialCacheGuard)
         .addInterceptor(CloudflareKiller()) // (v2.1.93) real CF bypass for mirror providers
         .followRedirects(true)
@@ -183,7 +230,16 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
                 // Only a 5-minute answer cache wraps it, like
                 // PosterImage's: OkHttp keeps no DNS cache, so
                 // every request otherwise paid a fresh lookup.
-                else -> dns(CachedDns(okhttp3.Dns.SYSTEM))
+                // (DNS audit) Caller-bounded at 5 s: the OS
+                // resolver has no timeout of its own.
+                else -> dns(
+                    CachedDns(object : okhttp3.Dns {
+                        override fun lookup(hostname: String) =
+                            SmartDns.boundedSystemLookup(
+                                hostname, 5_000L,
+                            )
+                    }),
+                )
             }
         }
         // Needs to be build as otherwise the other builders will change this object
