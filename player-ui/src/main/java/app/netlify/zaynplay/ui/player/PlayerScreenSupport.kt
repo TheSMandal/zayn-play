@@ -21,6 +21,36 @@ internal const val PlayerVerticalGestureMinHeightFraction = 0.06f
 internal const val PlayerVerticalGestureDominanceRatio = 1.2f
 internal const val PlayerSeekProgressSyncDebounceMs = 700L
 
+/** Portrait centre episode swipe: release commits only past this
+ *  fraction of the layout height (activation slop is the smaller
+ *  vertical-gesture slop above; dragging back under the commit
+ *  threshold before release cancels). */
+internal const val PlayerCentreEpisodeSwipeCommitHeightFraction = 0.12f
+
+/** Portrait centre episode swipe: a fast flick commits below the
+ *  distance threshold too (velocity at release, same direction as
+ *  the drag, past the activation slop) so the swipe feels instant;
+ *  a slow drag back under the threshold still cancels. */
+internal const val PlayerCentreEpisodeSwipeFlingVelocityPxPerSec = 1400f
+
+/** Portrait centre episode swipe: dragging toward a boundary with
+ *  no episode (first/last) follows the finger at this resistance
+ *  and springs back on release — never commits. */
+internal const val PlayerCentreEpisodeSwipeBoundaryResistance = 0.35f
+
+/** Portrait centre episode swipe: committed slide-out duration
+ *  (video exits fully up/down before the episode switch). */
+internal const val PlayerCentreEpisodeSwipeExitMs = 240L
+
+/** Portrait centre episode swipe: cancelled drag springs back to
+ *  centre over this duration (slight overshoot in the engine). */
+internal const val PlayerCentreEpisodeSwipeCancelMs = 300L
+
+/** Portrait centre episode swipe: a second commit inside this
+ *  window after a committed swipe is ignored (rapid-swipe latch;
+ *  the episode switch's opening gate guards the rest). */
+internal const val PlayerCentreEpisodeSwipeLatchMs = 800L
+
 /** Auto-hide delay for the controls while playing (Nuvio PlayerScreenRuntimeEffects.kt:523). */
 internal const val PlayerControlsAutoHideMs = 3_500L
 /** Pause-metadata overlay delay after pausing (owner order 2026-12-18: 30 s, was 5 s). */
