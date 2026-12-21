@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.ZaynLogo14
@@ -54,14 +55,19 @@ internal enum class PlayerWatermarkVariant {
 internal fun PlayerWatermark(
     variant: PlayerWatermarkVariant = PlayerWatermarkVariant.Phone,
     modifier: Modifier = Modifier,
+    // (TEST-D2 portrait fix) Phone bottom padding override: the
+    // player lifts the watermark above the full-width portrait
+    // action row while controls are visible (default = the exact
+    // previous 6.dp corner). TV variant ignores it.
+    bottomPadding: Dp = 6.dp,
 ) {
-    val (endPadding, bottomPadding, fontSize) = when (variant) {
-        PlayerWatermarkVariant.Phone -> Triple(14.dp, 6.dp, 19.sp)
+    val (endPadding, variantBottomPadding, fontSize) = when (variant) {
+        PlayerWatermarkVariant.Phone -> Triple(14.dp, bottomPadding, 19.sp)
         PlayerWatermarkVariant.Tv -> Triple(30.dp, 104.dp, 11.sp)
     }
     Box(
         modifier = modifier
-            .padding(end = endPadding, bottom = bottomPadding),
+            .padding(end = endPadding, bottom = variantBottomPadding),
         contentAlignment = Alignment.BottomEnd,
     ) {
         // (v2.1.23 Fix 15) "ZAYN PLAY" with a space; the same annotated
