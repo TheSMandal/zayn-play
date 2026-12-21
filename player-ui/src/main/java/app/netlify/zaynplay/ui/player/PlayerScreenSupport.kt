@@ -21,6 +21,17 @@ internal const val PlayerVerticalGestureMinHeightFraction = 0.06f
 internal const val PlayerVerticalGestureDominanceRatio = 1.2f
 internal const val PlayerSeekProgressSyncDebounceMs = 700L
 
+/** Portrait centre episode swipe: release commits only past this
+ *  fraction of the layout height (activation slop is the smaller
+ *  vertical-gesture slop above; dragging back under the commit
+ *  threshold before release cancels). */
+internal const val PlayerCentreEpisodeSwipeCommitHeightFraction = 0.16f
+
+/** Portrait centre episode swipe: a second commit inside this
+ *  window after a committed swipe is ignored (rapid-swipe latch;
+ *  the episode switch's opening gate guards the rest). */
+internal const val PlayerCentreEpisodeSwipeLatchMs = 800L
+
 /** Auto-hide delay for the controls while playing (Nuvio PlayerScreenRuntimeEffects.kt:523). */
 internal const val PlayerControlsAutoHideMs = 3_500L
 /** Pause-metadata overlay delay after pausing (owner order 2026-12-18: 30 s, was 5 s). */
