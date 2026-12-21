@@ -128,8 +128,8 @@ check('manual dns exactness untouched by bypass',
 check('limits stated in source (no relay claim)',
   smart.includes('no WARP/VPN/proxy relay') &&
   smart.includes('no relay is implemented'));
-check('version 2.10.3/3010',
-  read('app/build.gradle.kts').includes('versionCode = 3010'));
+check('version 2.11.0/3100',
+  read('app/build.gradle.kts').includes('versionCode = 3100'));
 
 console.log(`smart-bypass checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
