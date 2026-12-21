@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.engine
 
 import android.content.Context
+import app.netlify.zaynplay.ui.home.SmartDns
 import android.graphics.Matrix
 import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
@@ -189,6 +190,10 @@ class ZaynPlayer(
     // (v2.4.8) Shared Cronet engine + its single-thread executor
     // (CloudStream keeps one engine for the player).
     @Volatile private var cronetEngineInstance: CronetEngine? = null
+    // (Smart Bypass TEST-E) Cronet DNS/pool state belongs to
+    // network it was created on; recreate on next play after
+    // a settled network change, never mid-play.
+    @Volatile private var cronetNetworkGeneration = -1L
     private val cronetExecutor = Executors.newSingleThreadExecutor()
     // (v2.10.0 CloudStream parity) CS3IPlayer shuts its Cronet
     // singleton down 60 s after the last player release (and
@@ -1999,6 +2004,12 @@ class ZaynPlayer(
     // OkHttp, so playback can never break on Cronet alone.
     private fun cronetEngine(): CronetEngine? {
         cronetReleaseId++
+        if (cronetEngineInstance != null &&
+            cronetNetworkGeneration !=
+            SmartDns.networkGeneration.get()
+        ) {
+            shutdownCronetNow("network-change")
+        }
         cronetEngineInstance?.let { return it }
         return try {
             val dir = File(context.cacheDir, "CronetEngine")
@@ -2018,6 +2029,8 @@ class ZaynPlayer(
                 )
                 .build().also {
                     cronetEngineInstance = it
+                    cronetNetworkGeneration =
+                        SmartDns.networkGeneration.get()
                     EngineLogger.log("player", "CronetEngine created (CloudStream engine)")
                 }
         } catch (t: Throwable) {
