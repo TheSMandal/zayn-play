@@ -168,7 +168,7 @@ check('model toast discord', suppressedToast('Join our Discord') && !suppressedT
 // ---- TEST-C isolation: nothing else from the combined TEST ----
 check('no plugin gates/abandonment', !pm.includes('pluginDexGate') && !pm.includes('withPermitTimeout') && !pm.includes('isQuarantined'));
 check('no SharedFeedCatalog', !require('fs').existsSync(path.join(root,'home-ui/src/main/java/app/netlify/zaynplay/ui/home/SharedFeedCatalog.kt')));
-check('version testC/3006', read('app/build.gradle.kts').includes('versionCode = 3006') && read('app/build.gradle.kts').includes('versionName = "2.10.3-testC"'));
+check('version testD/3007', read('app/build.gradle.kts').includes('versionCode = 3007') && read('app/build.gradle.kts').includes('versionName = "2.10.3-testD"'));
 
 console.log(`popupguard: ${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
