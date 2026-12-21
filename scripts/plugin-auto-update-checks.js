@@ -50,7 +50,7 @@ check('manual honest failed text', pvm.includes('pluginUpdateResult'));
 check('refresh strings honest counts', read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersStrings.kt').includes('repoRefreshDone'));
 check('no toast in auto path', !ze.includes('toast('));
 check('title promoteVisible', te.includes('fun promoteVisible'));
-check('version name', read('app/build.gradle.kts').includes('versionName = "2.10.3-testB"'));
+check('version name', read('app/build.gradle.kts').includes('versionName = "2.10.3-testC"'));
 
 // ---- behavioural model: sweep eligibility ----
 function eligible({ autoUpd, signedIn, banned, online, now, lastSuccess, nextRetry, forced }) {
