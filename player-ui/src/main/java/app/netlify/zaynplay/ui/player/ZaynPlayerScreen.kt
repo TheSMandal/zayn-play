@@ -281,6 +281,9 @@ internal fun ZaynPlayerScreen(
                         commitHorizontalSeekState = gestureCallbacks.commitHorizontalSeek,
                         onPinchZoomState = gestureCallbacks.onPinchZoom,
                         commitPinchZoomState = gestureCallbacks.commitPinchZoom,
+                        centreEpisodeSwipeEnabledState = gestureCallbacks.centreEpisodeSwipeEnabled,
+                        showCentreEpisodeSwipePreviewState = gestureCallbacks.showCentreEpisodeSwipePreview,
+                        commitCentreEpisodeSwipeState = gestureCallbacks.commitCentreEpisodeSwipe,
                     ),
             ) {
                 // ---- Controls shell ----
