@@ -49,9 +49,18 @@ class CloudStreamApp : Application() {
     companion object {
         private var _context: WeakReference<Context>? = null
 
-        /** The application context plugins expect. */
+        /**
+         * The application context plugins expect — sanitized
+         * (PopupGuard): a delegating dummy Application, so an
+         * announcer/donation module in ANY provider that
+         * registers lifecycle callbacks through this channel
+         * never receives the Activity. Resources/prefs/files/
+         * services delegate unchanged; host code reads
+         * EngineApp.context directly and is unaffected.
+         */
         var context: Context?
-            get() = _context?.get() ?: EngineApp.context
+            get() = (_context?.get() ?: EngineApp.context)
+                ?.let { PopupGuard.sanitizedApplication(it) }
             private set(value) {
                 _context = WeakReference(value)
             }
