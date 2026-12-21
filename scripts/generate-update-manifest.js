@@ -37,9 +37,9 @@ function sha256File(file) {
 function buildManifest({ version, versionCode, changelog, entries }) {
   const derived = derivedVersionCode(version);
   if (derived === null) throw new Error(`bad version: ${version}`);
-  if (versionCode !== derived) {
+  if (versionCode < derived) {
     throw new Error(
-      `versionCode ${versionCode} does not match derived ${derived} for ${version}`);
+      `versionCode ${versionCode} is below derived ${derived} for ${version}`);
   }
   if (typeof changelog !== 'string' || changelog.length > 20000) {
     throw new Error('changelog missing or over 20000 chars');
