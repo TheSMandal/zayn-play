@@ -8,7 +8,7 @@ const profiles=read('app/src/main/java/app/netlify/zaynplay/engine/ZaynProfiles.
 const home=read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/HomeViewModel.kt');
 const main=read('app/src/main/java/app/netlify/zaynplay/MainActivity.kt');
 const worker=read('cloud/worker.js');
-check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3007')&&read('app/build.gradle.kts').includes('versionName = "2.10.3-testD"'));
+check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3008')&&read('app/build.gradle.kts').includes('versionName = "2.10.3-testD2"'));
 check('sync mutex',avm.includes('cloudBackupMutex.withLock'));
 check('bounded conflict retries',/MAX_SYNC_CONFLICT_RETRIES = [6-9]/.test(avm)&&avm.includes('conflictAttempt'));
 check('no raw conflict message',avm.includes('Another device updated your account'));
