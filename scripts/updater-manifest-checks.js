@@ -30,7 +30,7 @@ const settings = read('account-ui/src/main/java/app/netlify/zaynplay/ui/account/
 const doh = read('app/src/main/java/com/lagradost/cloudstream3/network/DohProviders.kt');
 
 // --- version / README -------------------------------------------------
-check('version 2.10.2/3002', gradle.includes('versionCode = 3007') && gradle.includes('versionName = "2.10.3-testD"'));
+check('version 2.10.2/3002', gradle.includes('versionCode = 3008') && gradle.includes('versionName = "2.10.3-testD2"'));
 check('readme badge 2.10.2', readme.includes('badge/version-2.10.2'));
 const whatsNew = [...readme.matchAll(/## What's new in v([\d.]+)/g)].map((m) => m[1]);
 check('readme last3 whats-new', JSON.stringify(whatsNew) === '["2.10.2","2.10.1","2.10.0"]');
