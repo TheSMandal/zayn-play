@@ -368,6 +368,16 @@ class ZaynPlayer(
     // ever computes against the previous video's size.
     @Volatile private var lastVideoW = 0
     @Volatile private var lastVideoH = 0
+    // Rotation-corrected DISPLAY size (90/270 unapplied rotation
+    // swaps width/height), set only in onVideoSizeChanged — the
+    // same correction the playerVideoSize event already reports.
+    // lastVideoW/H stay the coded size (aspect transform + the
+    // quality chip's height derive from them, unchanged); the
+    // snapshot carries both pairs so the player UI can make
+    // portrait decisions on the display size. Reset with
+    // lastVideoW/H on every play().
+    @Volatile private var lastDisplayVideoW = 0
+    @Volatile private var lastDisplayVideoH = 0
     @Volatile private var aspectMode = "fill"
     // (v2.3.9 owner: portrait video plays in PORTRAIT MODE, only
     // such videos) Supersedes the v2.3.5 horizontal-fill: Samim
@@ -1500,11 +1510,13 @@ class ZaynPlayer(
             // back. MainActivity guards phone-only + no-op when
             // the orientation already matches.
             val rotated = videoSize.unappliedRotationDegrees % 180 != 0
+            lastDisplayVideoW = if (rotated) videoSize.height else videoSize.width
+            lastDisplayVideoH = if (rotated) videoSize.width else videoSize.height
             onEvent(
                 "playerVideoSize",
                 JSONObject()
-                    .put("videoW", if (rotated) videoSize.height else videoSize.width)
-                    .put("videoH", if (rotated) videoSize.width else videoSize.height),
+                    .put("videoW", lastDisplayVideoW)
+                    .put("videoH", lastDisplayVideoH),
             )
             // Original resolution reaches Stream Info immediately,
             // not at the next 1 s ticker push.
@@ -3041,6 +3053,8 @@ class ZaynPlayer(
             // transform, never the stale one.
             lastVideoW = 0
             lastVideoH = 0
+            lastDisplayVideoW = 0
+            lastDisplayVideoH = 0
             // (v2.1.53 pinch zoom) A new play starts un-zoomed.
             userZoom = 1f
             applyAspectTransform()
@@ -3896,6 +3910,9 @@ class ZaynPlayer(
         .put("live", lastIsLive)
         .put("videoW", lastVideoW)
         .put("videoH", lastVideoH)
+        .put("displayVideoW", lastDisplayVideoW)
+        .put("displayVideoH", lastDisplayVideoH)
+        .put("playGeneration", playGeneration)
         .put("muted", muted)
         .put("qualityLabel", lastQuality)
         .put("source", lastSource)
