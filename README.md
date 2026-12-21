@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.10.2-00C2A8.svg" alt="Version 2.10.2" />
+  <img src="https://img.shields.io/badge/version-2.10.3-00C2A8.svg" alt="Version 2.10.3" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,24 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.10.3
+
+- See All now opens the exact section you tapped,
+  with its content shown instantly and more loading
+  as you scroll.
+- Provider Donate, Telegram and Discord popups no
+  longer interrupt Home.
+- Portrait videos always open in Fit, centred on
+  screen, and swiping up or down from the middle
+  moves to the next or previous episode with a
+  smooth slide.
+- Smart DNS Automatic now finds a working DNS by
+  itself, and Smart Bypass tries another route when
+  a provider does not load on Wi-Fi.
+- Removed duplicate inner providers no longer
+  appear.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.10.2
 
 - Mirror providers play more reliably: streams that
@@ -130,18 +148,5 @@ official website, and check the hash matches the release notes.
   offline apply in full when the app comes back online.
 - Deleted repositories and removed providers stay
   deleted across sync, profiles and restores.
-- Stability and bug fixes throughout.
-
-## What's new in v2.10.0
-
-- Mirror providers (Netflix, Prime Video, Hotstar,
-  Disney, Marvel, Star Wars, Pixar) recover from dead
-  stream servers automatically: when a title's stream
-  host stops answering, the app finds a working host
-  for the same stream and plays it — no more instant
-  "Playback error" on those titles.
-- Playback recovery no longer repeats the same dead
-  server again and again; if a stream truly cannot
-  play, the error now shows quickly and honestly.
 - Stability and bug fixes throughout.
 
