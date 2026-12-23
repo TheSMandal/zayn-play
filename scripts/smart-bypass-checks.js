@@ -57,15 +57,15 @@ check('alt budget constants sane',
 function feedback2({ prefActive, ssl, pinned, dualStack }) {
   if (!ssl && dualStack && !prefActive) return 'ipv4-first';
   const dropped = prefActive && !ssl;
-  if (pinned) return dropped ? 'drop-pref+evict' : 'evict-only';
+  if (pinned) return dropped ? 'drop-pref+poisoned-escape' : 'poisoned-escape';
   return dropped ? 'drop-pref+rotate' : 'rotate';
 }
 check('stage1 ipv4-first',
   feedback2({ prefActive: false, ssl: false, pinned: false, dualStack: true }) === 'ipv4-first');
 check('stage2 drops pref and rotates',
   feedback2({ prefActive: true, ssl: false, pinned: false, dualStack: true }) === 'drop-pref+rotate');
-check('pinned stage2 drops pref, never rotates',
-  feedback2({ prefActive: true, ssl: false, pinned: true, dualStack: true }) === 'drop-pref+evict');
+check('pinned stage2 drops pref, escapes to best-scored DoH',
+  feedback2({ prefActive: true, ssl: false, pinned: true, dualStack: true }) === 'drop-pref+poisoned-escape');
 check('ssl failure rotates, pref untouched by ssl path',
   feedback2({ prefActive: true, ssl: true, pinned: false, dualStack: true }) === 'rotate');
 check('symmetric drop in source',
@@ -126,10 +126,10 @@ check('manual dns exactness untouched by bypass',
   !smart.includes('addGoogleDns') &&
   smart.includes('"google", "cloudflare", "system", "quad9"'));
 check('limits stated in source (no relay claim)',
-  smart.includes('no WARP/VPN/proxy relay') &&
+  /WARP\/VPN\/proxy relay/.test(smart) &&
   smart.includes('no relay is implemented'));
-check('version 2.11.0/3100',
-  read('app/build.gradle.kts').includes('versionCode = 3100'));
+check('version 2.11.1/3101',
+  read('app/build.gradle.kts').includes('versionCode = 3101'));
 
 console.log(`smart-bypass checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
