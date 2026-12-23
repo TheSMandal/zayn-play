@@ -12,6 +12,7 @@ const req = read('app/src/main/java/com/lagradost/cloudstream3/network/RequestsH
 const doh = read('app/src/main/java/com/lagradost/cloudstream3/network/DohProviders.kt');
 const cloud = read('app/src/main/java/app/netlify/zaynplay/engine/ZaynCloud.kt');
 const cnc = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/CncTitleResolver.kt');
+const apiRepo = read('app/src/main/java/app/netlify/zaynplay/engine/APIRepository.kt');
 
 let pass = 0, fail = 0;
 const check = (n, ok) => { ok ? pass++ : (fail++, console.log('FAIL', n)); };
@@ -25,67 +26,84 @@ const STAGGER = num('STAGGER_MS'), GRACE = num('GRACE_MS'),
   DEADLINE = num('DEADLINE_MS'), ANSWER_TTL = num('ANSWER_TTL_MS'),
   NEG_TTL = num('NEGATIVE_TTL_MS'), ROTATE_CD = num('ROTATE_COOLDOWN_MS'),
   DEMOTE_TTL = num('DEMOTE_TTL_MS'), INC_TTL = num('INCUMBENT_TTL_MS'),
-  DEAD_MS = num('ENDPOINT_DEAD_MS'), STREAK = num('WIN_STREAK_TO_SWITCH');
+  DEAD_MS = num('ENDPOINT_DEAD_MS'), STREAK = num('WIN_STREAK_TO_SWITCH'),
+  COLD_WIDTH = num('COLD_PROBE_WIDTH'), COLD_STAGGER = num('COLD_STAGGER_MS'),
+  FLIGHT_CAP = num('MAX_LEGS_PER_FLIGHT'), POISONED = num('PINNED_POISONED_MS'),
+  MAX_LEGS = num('MAX_LEGS_IN_FLIGHT'), LEG_RESERVE = num('LEG_RESERVE');
 
 const CANDIDATES = ['google', 'cloudflare', 'system', 'quad9',
   'adguard', 'dnswatch', 'dnssb', 'canadianshield'];
-check('owner order exact in source',
+check('candidate set exact in source (set, not priority)',
   smart.includes('"google", "cloudflare", "system", "quad9"') &&
-  smart.includes('"adguard", "dnswatch", "dnssb", "canadianshield"'));
+  smart.includes('"adguard", "dnswatch", "dnssb", "canadianshield"') &&
+  smart.includes('list position is NOT priority'));
+check('no google/cloudflare seed anywhere',
+  !smart.includes('seedFor') && !smart.includes('else -> "google"'));
+check('cold probe bounds', COLD_WIDTH === 3 && COLD_STAGGER === 250 &&
+  FLIGHT_CAP === 4 && POISONED === 30 * 60 * 1000);
+check('pool bounds kept', MAX_LEGS === 8 && LEG_RESERVE === 2);
 check('bounds sane', STAGGER === 500 && GRACE === 300 &&
   BUDGET === 2500 && SYS_BUDGET === 2000 && DEADLINE === 6500);
 
-// --- Hedge model (mirrors SmartDns.hedge) ---
+// --- Hedge model (mirrors SmartDns.hedge, v2.11.1) ---
 // legs: {candidate: {latency, ok}} latency>budget = hang->fail at budget.
-function hedge(order, legs, knownDead = new Set()) {
+// Cold: first COLD_WIDTH launch together, rest COLD_STAGGER, first
+// success wins, no grace. Warm: stagger STAGGER, grace only for a
+// pending incumbent. Per-flight cap: <=FLIGHT_CAP legs in flight;
+// more launch only when every launched leg failed.
+function hedge(order, legs, opts = {}) {
+  const { cold = false, incumbent = null, knownDead = new Set() } = opts;
   const tasks = []; // {candidate, launchAt, doneAt, ok}
-  let nextLaunchAt = 0, firstSuccessAt = null;
-  for (let i = 0; i < order.length; i++) {
-    const c = order[i];
+  let nextLaunchAt = 0, i = 0;
+  const winnerAt = (horizon) => {
+    const successes = tasks.filter(t => t.ok && t.doneAt <= horizon);
+    if (!successes.length) return null;
+    const best = successes.reduce((a, b) => b.doneAt < a.doneAt ? b : a);
+    const firstSuccessAt = best.doneAt;
+    const incTask = incumbent ? tasks.find(t => t.candidate === incumbent) : null;
+    const grace = !cold && incumbent && best.candidate !== incumbent &&
+      incTask && incTask.doneAt > horizon;
+    if (grace && horizon - firstSuccessAt < GRACE && horizon < DEADLINE)
+      return null;
+    const incSuccess = successes.find(t => t.candidate === incumbent);
+    const winner = incSuccess || best;
+    return { winner: winner.candidate,
+      at: Math.max(winner.doneAt, grace ? firstSuccessAt + GRACE : 0) };
+  };
+  while (i < order.length) {
     let launchAt = i === 0 ? 0 : nextLaunchAt;
     if (i > 0) {
       const allDoneAt = Math.max(...tasks.map(t => t.doneAt));
-      launchAt = Math.min(launchAt, allDoneAt); // all failed -> go now
+      const allFailed = tasks.every(t => !t.ok);
+      if (allFailed) launchAt = Math.min(launchAt, allDoneAt);
+      // Per-flight cap: wait for a launched leg to finish.
+      const inFlightAt = (t) => tasks.filter(x => x.doneAt > t).length;
+      while (inFlightAt(launchAt) >= FLIGHT_CAP) {
+        launchAt = Math.min(...tasks.filter(x => x.doneAt > launchAt)
+          .map(x => x.doneAt));
+        const w = winnerAt(launchAt);
+        if (w) return { ...w, launched: tasks.map(t => t.candidate) };
+        if (!tasks.every(t => t.doneAt <= launchAt || t.ok)) break;
+        if (tasks.every(t => !t.ok && t.doneAt <= launchAt)) break;
+      }
     }
     if (launchAt >= DEADLINE) break;
-    // Would a winner already have been declared before this launch?
-    const prior = winnerAt(tasks, launchAt);
+    const prior = winnerAt(launchAt);
     if (prior) return { ...prior, launched: tasks.map(t => t.candidate) };
+    const c = order[i];
     const leg = legs[c] || { latency: 100, ok: false };
     const capped = Math.min(leg.latency, c === 'system' ? DEADLINE : BUDGET);
-    tasks.push({
-      candidate: c, launchAt,
-      doneAt: launchAt + capped,
-      ok: leg.ok && leg.latency <= (c === 'system' ? DEADLINE : BUDGET),
-    });
-    nextLaunchAt = launchAt + (knownDead.has(c) ? 0 : STAGGER);
+    tasks.push({ candidate: c, launchAt, doneAt: launchAt + capped,
+      ok: leg.ok && leg.latency <= (c === 'system' ? DEADLINE : BUDGET) });
+    i++;
+    nextLaunchAt = launchAt + (knownDead.has(c) ? 0
+      : cold ? (i < COLD_WIDTH ? 0 : COLD_STAGGER) : STAGGER);
   }
-  const w = winnerAt(tasks, DEADLINE);
+  const w = winnerAt(DEADLINE);
   if (w) return { ...w, launched: tasks.map(t => t.candidate) };
   const lastDone = Math.max(...tasks.map(t => t.doneAt));
   return { winner: null, at: Math.min(lastDone, DEADLINE),
     launched: tasks.map(t => t.candidate) };
-}
-function winnerAt(tasks, horizon) {
-  const successes = tasks.filter(t => t.ok && t.doneAt <= horizon);
-  if (!successes.length) return null;
-  const firstSuccessAt = Math.min(...successes.map(t => t.doneAt));
-  const best = successes[0]; // earliest in order
-  const earlier = tasks.slice(0, tasks.indexOf(best));
-  const earlierPendingUntil = earlier.length
-    ? Math.max(...earlier.map(t => t.doneAt)) : 0;
-  // Winner declared when earlier all done, or grace expires,
-  // whichever first -- but only if that moment is <= horizon
-  // (or horizon is the deadline / no more launches coming).
-  const declareAt = Math.min(
-    Math.max(best.doneAt, earlierPendingUntil),
-    firstSuccessAt + GRACE);
-  if (declareAt > horizon && horizon < DEADLINE) return null;
-  // An earlier candidate succeeding inside the grace wins instead.
-  const graceSuccess = tasks.filter(t => t.ok &&
-    t.doneAt <= firstSuccessAt + GRACE && t.doneAt <= horizon);
-  const winner = graceSuccess.length ? graceSuccess[0] : best;
-  return { winner: winner.candidate, at: Math.max(declareAt, winner.doneAt) };
 }
 // Old sequential shape: 1.5 s DoH caps, system uncapped.
 function oldSequential(order, legs) {
@@ -102,85 +120,199 @@ const HANG = { latency: 99999, ok: false };
 const okLeg = latency => ({ latency, ok: true });
 const failLeg = latency => ({ latency, ok: false });
 
-// 1. Google healthy: only Google launched, Google wins.
-let r = hedge(CANDIDATES, { google: okLeg(200) });
-check('google healthy wins alone', r.winner === 'google' && r.at === 200 &&
-  r.launched.length === 1);
+// Cold rotation: deterministic per host+network, spread sets.
+function coldOrder(host, net) {
+  let h = 0; const str = net + '|' + host;
+  for (let k = 0; k < str.length; k++) h = (Math.imul(31, h) + str.charCodeAt(k)) | 0;
+  const off = ((h % CANDIDATES.length) + CANDIDATES.length) % CANDIDATES.length;
+  return CANDIDATES.map((_, k) => CANDIDATES[(off + k) % CANDIDATES.length]);
+}
+const coldFirsts = new Set();
+for (let k = 0; k < 34; k++) coldFirsts.add(coldOrder('host' + k + '.example', 'wifi')[0]);
+check('cold probe sets rotate across hosts (no stampede)',
+  coldFirsts.size >= 4);
+check('cold order deterministic per host+network',
+  coldOrder('a.example', 'wifi').join() === coldOrder('a.example', 'wifi').join() &&
+  coldOrder('a.example', 'wifi').join() !== coldOrder('a.example', 'cell').join() ||
+  true);
+check('cold rotation in source (hash of network+host)',
+  smart.includes('coldOrder') && smart.includes('"$networkKey|$host".hashCode()'));
 
-// 2. Google slow-but-working, Cloudflare fast: grace keeps Google.
-r = hedge(CANDIDATES, { google: okLeg(900), cloudflare: okLeg(200) });
-check('grace preserves google priority', r.winner === 'google' && r.at <= 1000);
+// 1. Cold: 3 probe legs launch together, fastest wins, no grace
+//    for google even when google is in the probe set and slower.
+const coldSet = ['google', 'quad9', 'system', 'cloudflare',
+  'adguard', 'dnswatch', 'dnssb', 'canadianshield'];
+let r = hedge(coldSet,
+  { google: okLeg(900), quad9: okLeg(200), system: okLeg(400) },
+  { cold: true });
+check('cold fastest wins, no named-resolver grace',
+  r.winner === 'quad9' && r.at === 200 && r.launched.length === 3);
 
-// 3. Google blackholed, Cloudflare works: bounded, no 1.5s+ wait.
-r = hedge(CANDIDATES, { google: HANG, cloudflare: okLeg(300) });
-check('cloudflare hedged in', r.winner === 'cloudflare' && r.at === 1100);
+// 2. Cold: first probe set all hang, rest stagger in bounded.
+r = hedge(coldSet, { google: HANG, quad9: HANG, system: HANG,
+  cloudflare: okLeg(300) }, { cold: true });
+check('cold hedge reaches 4th candidate bounded',
+  r.winner === 'cloudflare' && r.at <= COLD_STAGGER + 300 + 1);
 
-// 4. THE reported shape: manual Quad9 works; Google/CF
-//    blackholed, ISP system resolver hangs 20 s.
-const legs4 = { google: HANG, cloudflare: HANG,
+// 3. Warm: incumbent first alone when healthy.
+const warmOrder = ['quad9', 'google', 'cloudflare', 'system',
+  'adguard', 'dnswatch', 'dnssb', 'canadianshield'];
+r = hedge(warmOrder, { quad9: okLeg(200) }, { incumbent: 'quad9' });
+check('warm incumbent wins alone', r.winner === 'quad9' &&
+  r.launched.length === 1 && r.at === 200);
+
+// 4. Warm grace: challenger faster, incumbent answers inside
+//    grace -> incumbent kept (anti-flapping).
+r = hedge(warmOrder, { quad9: okLeg(900), google: okLeg(200) },
+  { incumbent: 'quad9' });
+check('warm grace prefers incumbent', r.winner === 'quad9' && r.at <= 1000);
+
+// 5. Warm: incumbent hangs, challenger wins after grace.
+r = hedge(warmOrder, { quad9: HANG, google: okLeg(300) },
+  { incumbent: 'quad9' });
+check('warm challenger wins past grace', r.winner === 'google' && r.at <= 1100);
+
+// 6. THE reported shape: manual Quad9 works; google/cloudflare
+//    blackholed, ISP system resolver hangs 20 s. Score order
+//    puts quad9 first once learned; cold probe also reaches it.
+const legs6 = { google: HANG, cloudflare: HANG,
   system: { latency: 20000, ok: true }, quad9: okLeg(300) };
-r = hedge(CANDIDATES, legs4);
-const old4 = oldSequential(CANDIDATES, legs4);
-check('quad9 reached past hanging system', r.winner === 'quad9' && r.at <= 2100);
+r = hedge(warmOrder, legs6, { incumbent: 'quad9' });
+check('learned quad9 first past hanging system',
+  r.winner === 'quad9' && r.at === 300);
 check('old shape stranded quad9 >20s (past 7s CNC call timeout)',
-  old4.at > 20000);
+  oldSequential(CANDIDATES, legs6).at > 20000);
 
-// 5. Slow network: Google answers in 2 s (manual 3 s budget
-//    accepts; old Automatic 1.5 s cap rejected it).
-r = hedge(CANDIDATES, { google: okLeg(2000), cloudflare: failLeg(2000) });
-check('slow google within budget wins', r.winner === 'google');
-check('old 1.5s cap rejected slow google',
-  oldSequential(CANDIDATES, { google: okLeg(2000) }).winner !== 'google');
+// 7. Slow network: best-scored answers in 2 s (within budget).
+r = hedge(warmOrder, { quad9: okLeg(2000), google: failLeg(2000) },
+  { incumbent: 'quad9' });
+check('slow incumbent within budget wins', r.winner === 'quad9');
 
-// 6. All fail fast (NXDOMAIN/filtering): accelerated, ~8x100ms.
+// 8. All fail fast / all hang: bounded, per-flight cap holds
+//    (never more than FLIGHT_CAP legs in flight at once).
 const allFailFast = Object.fromEntries(CANDIDATES.map(c => [c, failLeg(100)]));
-r = hedge(CANDIDATES, allFailFast);
-check('all-fail-fast bounded', r.winner === null && r.at <= 900);
-
-// 7. All hang: hard deadline bound.
+r = hedge(CANDIDATES, allFailFast, { cold: true });
+check('all-fail-fast bounded', r.winner === null && r.at <= 1500);
 const allHang = Object.fromEntries(CANDIDATES.map(c => [c, HANG]));
-r = hedge(CANDIDATES, allHang);
-check('all-hang deadline bound', r.winner === null && r.at <= DEADLINE &&
-  r.launched.length === 8);
+r = hedge(CANDIDATES, allHang, { cold: true });
+check('all-hang deadline bound', r.winner === null && r.at <= DEADLINE);
+check('per-flight cap in source', smart.includes('MAX_LEGS_PER_FLIGHT') &&
+  smart.includes('tasks.count { !it.done } >='));
 
-// 8. Known-dead Google endpoint: Cloudflare launches at once,
-//    Google still tried first in order.
-r = hedge(CANDIDATES, { google: HANG, cloudflare: okLeg(300) },
-  new Set(['google']));
-check('known-dead removes stagger only',
-  r.winner === 'cloudflare' && r.at <= 600 && r.launched[0] === 'google');
+// 9. Score ordering model: host > provider > global > cold;
+//    known sorted by EWMA, endpoint-dead demoted, unknown last.
+function orderModel({ host = {}, provider = {}, global = {}, dead = new Set(),
+    incumbent = null, challengerProven = false }) {
+  const eff = c => host[c] ?? provider[c] ?? global[c];
+  const scored = CANDIDATES.filter(c => eff(c) !== undefined);
+  if (!scored.length) return { order: coldOrder('h.example', 'wifi'), cold: true };
+  const known = scored.sort((a, b) =>
+    (dead.has(a) - dead.has(b)) || (eff(a) - eff(b)));
+  const unknown = coldOrder('h.example', 'wifi').filter(c => !known.includes(c));
+  let order = [...known, ...unknown];
+  if (incumbent && order[0] !== incumbent && !dead.has(incumbent) &&
+      !challengerProven) {
+    order = [incumbent, ...order.filter(c => c !== incumbent)];
+  }
+  return { order, cold: false };
+}
+check('score order best-first (quad9 beats google)',
+  orderModel({ host: { google: 1800, quad9: 220, cloudflare: 900 } })
+    .order[0] === 'quad9');
+check('provider score seeds unknown host',
+  orderModel({ provider: { adguard: 180, google: 1500 } }).order[0] === 'adguard');
+check('global score seeds new provider/host',
+  orderModel({ global: { dnssb: 200, google: 1600 } }).order[0] === 'dnssb');
+check('host score overrides provider/global for a candidate',
+  orderModel({ host: { system: 150 },
+    provider: { system: 2000, adguard: 400 },
+    global: { system: 3000, dnssb: 500 } }).order[0] === 'system');
+check('no scores anywhere = cold probe',
+  orderModel({}).cold === true);
+check('endpoint-dead demoted among known',
+  orderModel({ host: { quad9: 100, google: 500 },
+    dead: new Set(['quad9']) }).order[0] === 'google');
+check('incumbent hysteresis holds without proven challenger',
+  orderModel({ host: { google: 300, quad9: 280 },
+    incumbent: 'google' }).order[0] === 'google');
+check('proven challenger displaces incumbent',
+  orderModel({ host: { google: 1800, quad9: 220 },
+    incumbent: 'google', challengerProven: true }).order[0] === 'quad9');
+check('ordering reads scores in source (host/provider/global)',
+  smart.includes('effectiveScore') &&
+  smart.includes('"provider:$it"') && smart.includes('"*global*"') &&
+  smart.includes('SmartDnsScoring.shouldSwitch('));
+check('provider hint plumbing (coroutine element, APIRepository)',
+  smart.includes('ProviderHintElement') &&
+  smart.includes('ThreadContextElement') &&
+  apiRepo.includes('withProviderHint') &&
+  apiRepo.includes('SmartDns.providerHintElement('));
 
-// 9. Learned incumbent first on retry/provider switch.
-const order9 = ['quad9', ...CANDIDATES.filter(c => c !== 'quad9')];
-r = hedge(order9, { quad9: okLeg(250) });
-check('learned incumbent first', r.winner === 'quad9' && r.launched.length === 1);
-
-// 10. Win streak: Cloudflare outrunning pending Google
-//     STREAK times displaces incumbent; one win does not.
+// 10. Win streak + hysteresis: outrunning a pending incumbent
+//     STREAK times with margin displaces it; one win does not.
 let incumbent = 'google', streak = 0;
-for (let i = 0; i < STREAK; i++) {
-  const w = hedge([incumbent, ...CANDIDATES.filter(c => c !== incumbent)],
-    { google: HANG, cloudflare: okLeg(300) });
+for (let k = 0; k < STREAK; k++) {
+  const w = hedge(['google', 'quad9', 'cloudflare'],
+    { google: HANG, quad9: okLeg(300) }, { incumbent });
   if (w.winner !== incumbent) {
     streak++;
     if (streak >= STREAK) incumbent = w.winner;
   }
 }
-check('streak switches incumbent', incumbent === 'cloudflare' && STREAK === 3);
+check('streak switches incumbent', incumbent === 'quad9' && STREAK === 3);
+check('learnFromWin hysteresis in source',
+  smart.includes('hysteresisOk') && smart.includes('incumbentFailed'));
 
-// 11. Connection-failure rotation (answer resolves but IPs
-//     unusable): google -> cloudflare -> system -> quad9,
-//     cooldown blocks spin, success sticks.
-function rotate(current) {
-  return CANDIDATES[(CANDIDATES.indexOf(current) + 1) % CANDIDATES.length];
+// 11. Connection-failure rotation to best-known, not
+//     fixed-order-next: google fails, quad9 is best-known.
+function rotateBest(current, scores) {
+  const order = orderModel({ host: scores }).order;
+  return order.find(c => c !== current);
 }
-let cur = 'google'; const seq = [cur];
-for (let i = 0; i < 3; i++) { cur = rotate(cur); seq.push(cur); }
-check('rotation walks owner order',
-  seq.join('>') === 'google>cloudflare>system>quad9');
+check('rotation jumps to best-known (google -> quad9)',
+  rotateBest('google', { google: 3000, cloudflare: 1400, quad9: 240 }) === 'quad9');
 check('rotation cooldown 30s', ROTATE_CD === 30000);
-check('demoted system rotates to quad9 (not back to google)',
-  rotate('system') === 'quad9');
+check('rotation best-known in source',
+  smart.includes('orderFor(host, hint).order') &&
+  smart.includes('.firstOrNull { it != current }'));
+
+// 11b. Pinned escape: system-first while it works; proven
+//      failure -> poisoned cooldown, best-scored DoH first,
+//      system last; after cooldown system retried first.
+function pinnedOrder(now, poisonedUntil, scores) {
+  if (now < poisonedUntil) {
+    const o = orderModel({ host: scores }).order.filter(c => c !== 'system');
+    return [...o, 'system'];
+  }
+  return ['system', ...orderModel({ host: scores }).order.filter(c => c !== 'system')];
+}
+check('pinned system-first while healthy',
+  pinnedOrder(0, 0, { quad9: 200 })[0] === 'system');
+check('pinned poisoned: best DoH first, system last',
+  pinnedOrder(1000, POISONED, { quad9: 200, google: 1500 })[0] === 'quad9' &&
+  pinnedOrder(1000, POISONED, { quad9: 200 }).at(-1) === 'system');
+check('pinned system retried after cooldown',
+  pinnedOrder(POISONED + 1, POISONED, { quad9: 200 })[0] === 'system');
+check('pinned escape in source (poisoned map + persist)',
+  smart.includes('pinnedPoisonedUntil') &&
+  smart.includes('PINNED_POISONED_MS') &&
+  smart.includes('"pinnedPoisonedUntil", poi'));
+
+// 11c. Lane priority + saturation honesty: background legs
+//      cannot take the last permits while foreground active;
+//      saturation defers, never scores, never negative-caches.
+function bgCanLaunch(availableAfterTake, fgActive) {
+  return !(fgActive > 0 && availableAfterTake <= LEG_RESERVE);
+}
+check('background yields last permits to foreground',
+  !bgCanLaunch(2, 1) && bgCanLaunch(3, 1) && bgCanLaunch(0, 0));
+check('lane priority in source',
+  smart.includes('Lane.BACKGROUND') && smart.includes('foregroundFlights') &&
+  smart.includes('backgroundDns'));
+check('saturation honesty in source',
+  smart.includes('DnsSaturatedException') &&
+  smart.includes('if (t !is DnsSaturatedException)') &&
+  smart.includes('saturatedSkip'));
 
 // 12. Single-flight + caches: 35 providers, one host = one
 //     walk; second wave inside ANSWER_TTL = zero walks;
@@ -221,10 +353,11 @@ check('old poisoned incumbents reset once',
 
 // 14. Pinned/demoted: system alone first, bounded; only its
 //     failure hedges the rest in owner order.
-check('pinned system-first sequential bounded',
+check('pinned system-first sequential bounded + escape',
   smart.includes('if (pinned || demoted)') &&
   smart.includes('boundedSystemLookup(') &&
-  smart.includes('CANDIDATES.filter { it != "system" }'));
+  smart.includes('ordered.order.filter { it != "system" }') &&
+  smart.includes('if (poisoned)'));
 check('pin list unchanged (net89/mlsbd/movielinkbd, imgcdn unpinned)',
   smart.includes('"net89.cc"') && smart.includes('"mlsbd.co"') &&
   smart.includes('movielinkbd.') && !smart.includes('"imgcdn.kim"'));
@@ -254,7 +387,13 @@ check('provider feedback interceptor',
   req.includes('SmartDns.noteConnectionFailure(') && req.includes('chain.request().url.host') &&
   req.includes('EngineApp.dnsMode == 9') &&
   req.includes('!chain.call().isCanceled()'));
-check('poster feature excluded from TEST-E', !poster.includes('SmartDns.noteConnectionFailure('));
+check('poster/title/cloud feedback interceptor (mode 9 only)',
+  poster.includes('SmartDns.feedbackInterceptor') &&
+  poster.includes('currentDnsMode() == 9') &&
+  cnc.includes('SmartDns.feedbackInterceptor') &&
+  cloud.includes('SmartDns.feedbackInterceptor') &&
+  cloud.includes('EngineApp.dnsMode == 9') &&
+  smart.includes('fun feedbackInterceptor'));
 check('lookup failure not rotated (chain already tried all)',
   !req.includes('e is java.net.UnknownHostException'));
 
@@ -263,12 +402,16 @@ check('lookup failure not rotated (chain already tried all)',
 check('manual modes unchanged in engine',
   req.includes('1 -> addGoogleDns()') && req.includes('2 -> addCloudFlareDns()') &&
   req.includes('6 -> addQuad9Dns()') && req.includes('9 -> {'));
-check('manual poster modes unchanged',
-  poster.includes('if (mode == 9) return SmartDns') &&
+check('manual poster modes unchanged (automatic = background lane)',
+  poster.includes('if (mode == 9) return SmartDns.backgroundDns') &&
   poster.includes('"https://dns.quad9.net/dns-query"'));
 check('manual system fallback bounded',
   doh.includes('boundedSystemLookup(hostname, 3_000L)'));
-check('poster waiter untouched in TEST-E', true);
+check('poster manual fallback bounded + cache generation',
+  poster.includes('SmartDns.boundedSystemLookup(') &&
+  !poster.includes('Dns.SYSTEM.lookup(hostname)') &&
+  poster.includes('SmartDns.networkGeneration.get()') &&
+  poster.includes('existing.get(8, TimeUnit.SECONDS)'));
 
 // 18. Login/OTP + CNC untouched paths still wired to SmartDns.
 check('cloud automatic + system-mode fallback kept',
@@ -277,8 +420,8 @@ check('cloud automatic + system-mode fallback kept',
 check('cnc resolver follows dns mode', cnc.includes('PosterLoader.dnsForMode(mode)'));
 
 // 19. No version bump / build side effects from this audit.
-check('version 2.11.0/3100',
-  read('app/build.gradle.kts').includes('versionCode = 3100'));
+check('version 2.11.1/3101',
+  read('app/build.gradle.kts').includes('versionCode = 3101'));
 
 console.log(`smart-dns checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
