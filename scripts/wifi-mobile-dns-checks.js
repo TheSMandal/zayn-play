@@ -103,7 +103,7 @@ check('generation check in engine manual cache', doh.includes('SmartDns.networkG
 function feedback({ families, prefActive, ssl, pinned }) {
   if (!ssl && families.includes(4) && families.includes(6) && !prefActive)
     return 'ipv4-first';
-  if (pinned) return 'evict-only';
+  if (pinned) return 'poisoned-escape';
   return 'rotate';
 }
 check('dual-stack connect fail -> ipv4-first, same resolver',
@@ -114,9 +114,9 @@ check('ssl failure -> rotate directly',
   feedback({ families: [6, 4], prefActive: false, ssl: true, pinned: false }) === 'rotate');
 check('single-family -> rotate',
   feedback({ families: [4], prefActive: false, ssl: false, pinned: false }) === 'rotate');
-check('pinned: family ordering allowed, rotation not',
+check('pinned: family ordering first, then poisoned escape',
   feedback({ families: [6, 4], prefActive: false, ssl: false, pinned: true }) === 'ipv4-first' &&
-  feedback({ families: [4, 6], prefActive: true, ssl: false, pinned: true }) === 'evict-only');
+  feedback({ families: [4, 6], prefActive: true, ssl: false, pinned: true }) === 'poisoned-escape');
 check('family reorder keeps all addresses',
   smart.includes('return v4 + ips.filter { it !is Inet4Address }'));
 check('ssl flag wired from engine caller', req.includes('sslFailure = e is javax.net.ssl.SSLException'));
@@ -156,11 +156,11 @@ check('cronet player parity untouched',
 // --- Manual exact + owner order still hold ---
 check('manual modes exact wiring',
   req.includes('1 -> addGoogleDns()') && req.includes('6 -> addQuad9Dns()') &&
-  poster.includes('if (mode == 9) return SmartDns'));
-check('owner order intact',
+  poster.includes('if (mode == 9) return SmartDns.backgroundDns'));
+check('candidate set intact (not priority)',
   smart.includes('"google", "cloudflare", "system", "quad9"'));
-check('version 2.11.0/3100',
-  read('app/build.gradle.kts').includes('versionCode = 3100'));
+check('version 2.11.1/3101',
+  read('app/build.gradle.kts').includes('versionCode = 3101'));
 
 console.log(`wifi-mobile-dns checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
