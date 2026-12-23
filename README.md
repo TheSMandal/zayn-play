@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.11.1-00C2A8.svg" alt="Version 2.11.1" />
+  <img src="https://img.shields.io/badge/version-2.11.2-00C2A8.svg" alt="Version 2.11.2" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,22 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.11.2
+
+- Providers load more reliably: one misbehaving provider can
+  no longer stop others from starting, and provider
+  registration is race-free.
+- Posters paint more often: cookie-aware loading, one
+  browser-identity retry for blocked posters, relative
+  poster links resolved, AVIF posters on Android 14+.
+- Provider subtitles keep their headers, so protected
+  subtitles show correctly.
+- Play starts with your preferred audio language more
+  reliably, and a new tap supersedes a stuck server search.
+- Dead repositories no longer retry plugin updates every
+  two minutes; backoff grows up to 30 minutes.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.11.1
 
 - Smart DNS Automatic now learns which DNS works best
@@ -130,18 +146,3 @@ official website, and check the hash matches the release notes.
   appear.
 - Stability and bug fixes throughout.
 
-## What's new in v2.10.2
-
-- Mirror providers play more reliably: streams that
-  answer with a removed-file page or a dead host now
-  recover to a working server automatically, and
-  titles that truly cannot play fail quickly instead
-  of retrying the same dead server.
-- Home and Search titles load in bulk and appear
-  almost instantly, even on large feeds.
-- Providers, repositories and settings now survive
-  signing out and back in exactly as you left them,
-  and provider updates apply more reliably.
-- Sync writes less often when nothing changed, so
-  the app stays faster and quieter in the background.
-- Stability and bug fixes throughout.
