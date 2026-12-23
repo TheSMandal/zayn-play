@@ -46,12 +46,12 @@ let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:(fail++,console.log('FAIL',n));
  check('cnc rest never alreadyKnown',te.includes('!cncMustHeal &&'));
  check('coverage counts logged',te.includes('coverage queued=')&&te.includes('cncHealed'));
  // DNS owner order
- check('dns candidates google>cloudflare>others',smart.includes('"google", "cloudflare", "system", "quad9"'));
- check('dns seed google',smart.includes('else -> "google"'));
+ check('dns candidate set present (not priority)',smart.includes('"google", "cloudflare", "system", "quad9"'));
+ check('dns no google seed',!smart.includes('seedFor')&&smart.includes('coldOrder'));
  check('dns old incumbents reset',smart.includes('priorityVersion'));
  check('dns fallback fixed order not score',!smart.includes('.sortedBy {\n                    scores[scoreKey(host, it)]'));
- check('manual dns exact modes kept',req.includes('1 -> addGoogleDns()')&&req.includes('2 -> addCloudFlareDns()')&&poster.includes('if (mode == 9) return SmartDns'));
- check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3100'));
+ check('manual dns exact modes kept',req.includes('1 -> addGoogleDns()')&&req.includes('2 -> addCloudFlareDns()')&&poster.includes('if (mode == 9) return SmartDns.backgroundDns'));
+ check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3101'));
  console.log(`v293 title/dns checks: ${pass} PASS / ${fail} FAIL`);
  process.exit(fail?1:0);
 })();
