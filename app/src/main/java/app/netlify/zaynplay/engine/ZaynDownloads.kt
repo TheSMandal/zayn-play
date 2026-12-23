@@ -1058,6 +1058,44 @@ class ZaynDownloads(
             notify(id, cur.str("title"), "Download failed", cur.optInt("progressPct", 0))
             onEvent("downloadFailed", downloadItem(cur).put("code", "download_failed"))
             EngineLogger.log("download", "failed $id $raw")
+        } catch (e: Throwable) {
+            // (v2.11.2 F13) An Error (OOM in decode/segment work,
+            // NoClassDefFoundError from a plugin extractor) used
+            // to kill the job with the row stuck "downloading"
+            // forever. Mark it failed honestly, same transition
+            // as an Exception; the queue pump in finally runs.
+            if (gen == generationOf(id)) {
+                try {
+                    val cur = store.mapEntry(EngineStore.KEY_DOWNLOADS, id)
+                    if (cur != null) {
+                        cur.put("status", "failed")
+                            .put("error", "Couldn't download — try again")
+                            .put(
+                                "errorDetail",
+                                ZaynLogRedactor.redactText(
+                                    "${e.javaClass.simpleName}: ${e.message}",
+                                ),
+                            )
+                            .put("downloadSpeed", 0L)
+                            .put("updatedAt", System.currentTimeMillis())
+                        progressStates[id]?.let {
+                            cur.put("downloadedBytes", it.downloadedBytes)
+                            cur.put("totalBytes", it.totalBytes)
+                        }
+                        store.putMapEntry(EngineStore.KEY_DOWNLOADS, id, cur)
+                        notify(id, cur.str("title"), "Download failed", cur.optInt("progressPct", 0))
+                        onEvent(
+                            "downloadFailed",
+                            downloadItem(cur).put("code", "download_failed"),
+                        )
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            EngineLogger.log(
+                "download",
+                "failed $id ${e.javaClass.simpleName} (Error)",
+            )
         } finally {
             // (v2.1.29 E-20) Identity-checked removal: a stale job never
             // removes a newer job for the same id.
