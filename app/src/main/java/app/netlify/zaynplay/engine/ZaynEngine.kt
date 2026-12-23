@@ -243,6 +243,32 @@ class ZaynEngine(
     ): Set<String> {
         val appliedKeys = mutableSetOf<String>()
         if (!controlPollInFlight.compareAndSet(false, true)) return appliedKeys
+        // (v2.11.2 F19) Whole-poll timeout: a hung apply/push/ack
+        // used to hold the single-flight flag forever, killing
+        // Admin control until process restart. On timeout the
+        // flag clears (finally), applied versions already
+        // persisted stand, and the unapplied remainder retries
+        // next poll (every command type is idempotent).
+        return try {
+            kotlinx.coroutines.withTimeoutOrNull(180_000L) {
+                pollAdminControlInner(appliedKeys, pushSnapshot)
+            } ?: appliedKeys.also {
+                EngineLogger.log("cloud", "control poll timed out — single-flight released")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("cloud", "control poll failed: ${e.javaClass.simpleName}")
+            appliedKeys
+        } finally {
+            controlPollInFlight.set(false)
+        }
+    }
+
+    private suspend fun pollAdminControlInner(
+        appliedKeys: MutableSet<String>,
+        pushSnapshot: suspend () -> Boolean,
+    ): Set<String> {
         try {
             val email = cloudEmail().lowercase()
             if (email.isBlank() || cloudBannedRecord() != null) return appliedKeys
@@ -289,7 +315,8 @@ class ZaynEngine(
             // next poll fetches with the new account's version.
             if (!cloudEmail().equals(email, ignoreCase = true)) return appliedKeys
             val arr = reply.optJSONArray("commands") ?: return appliedKeys
-            val commands = (0 until arr.length())
+            // (v2.11.2 F19) Bounded command batch per poll.
+            val commands = (0 until minOf(arr.length(), 200))
                 .mapNotNull { arr.optJSONObject(it) }
                 .sortedBy { it.optLong("version", 0L) }
             var applied = appliedBefore
@@ -351,8 +378,6 @@ class ZaynEngine(
         } catch (e: Exception) {
             EngineLogger.log("cloud", "control poll failed: ${e.javaClass.simpleName}")
             return appliedKeys
-        } finally {
-            controlPollInFlight.set(false)
         }
     }
 
@@ -1190,6 +1215,7 @@ class ZaynEngine(
         // (v1.0.6 R1) The original play() params, so a retry can re-resolve
         // links (fresh loadLinks) when the ranked list is exhausted.
         val params: JSONObject,
+        val subtitleHeaders: Map<String, String> = emptyMap(),
         // (v1.0.13 P4-B) A fresh re-resolve has already been spent once
         // for a MANIFEST_AUTH failure in this session — never spend it twice.
         @Volatile var authReresolved: Boolean = false,
@@ -1386,6 +1412,16 @@ class ZaynEngine(
     // anyway), plus request-id dedup (a repeated bridge id returns the
     // cached reply) so the c31–c36 residue can never recur.
     private val playMutex = Mutex()
+    // (v2.11.2 F12) Play supersede state: a new play tap cancels
+    // the previous resolve instead of queueing behind it for the
+    // whole 180-480 s budget (one stuck resolve made every later
+    // tap do nothing). Generation guards the handoff when the
+    // cancelled holder is blocked in non-cooperative plugin code
+    // and cannot release the mutex: the new play proceeds after a
+    // bounded wait, and the stale holder can no longer install
+    // its session over the new one.
+    private val playGenerationCounter = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile private var activePlayJob: Job? = null
     // (v1.0.23 D) Mirror-probe warming (TRACE-1.0.23-LOADLINKS §8.1):
     // a background loadLinks on details open populates the provider's
     // shared API-base cache (24 h prefs + process static) BEFORE the
@@ -2204,6 +2240,7 @@ class ZaynEngine(
         cacheSizeBytes: Long,
         bufferLevel: String = "normal",
         preferredAudioLang: String? = null,
+        subtitleHeaders: Map<String, String> = emptyMap(),
     ) {
         // (v1.0.18 P17-02) Subtitle style from Settings, for the
         // ExoPlayer HTML overlay.
@@ -2217,7 +2254,7 @@ class ZaynEngine(
         // EVERY caller (normal play, retries, download playback)
         // gets the Settings choice; playActive's signature and its
         // callers are unchanged.
-        player.play(link, startAtMs, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes, bufferLevel, preferredAudioLang, subtitleStyle, store.getSettingString("softwareDecoding", "auto"))
+        player.play(link, startAtMs, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes, bufferLevel, preferredAudioLang, subtitleStyle, store.getSettingString("softwareDecoding", "auto"), subtitleHeaders)
     }
 
     private fun activeStateSnapshot(): JSONObject = player.stateSnapshot()
@@ -2225,9 +2262,39 @@ class ZaynEngine(
     /** (v1.0.22 B) The playing stream's REAL audio/subtitle tracks, from the player (ExoPlayer currentTracks). The JS pickers show only these (+ link audio / provider subtitles as fallback) — never a hardcoded list. */
     private fun playerTracks(): JSONObject = player.tracksSnapshot()
 
+    // (v2.11.2) Provider subtitle headers ride the bridge: a
+    // Referer/Cookie/UA-protected subtitle used to fail because
+    // SubtitleFile.headers was dropped here. Filtered like link
+    // headers (transport-breaking keys removed, bounded count
+    // and value length); names/values are the provider's own.
+    private fun subtitleHeadersOf(headers: Map<String, String>?): Map<String, String> {
+        if (headers.isNullOrEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for ((k, v) in headers) {
+            if (out.size >= 32) break
+            val key = k.trim()
+            if (key.isEmpty() || v.isBlank() || v.length > 8192) continue
+            when (key.lowercase()) {
+                "host", "content-length", "accept-encoding", "connection" -> continue
+            }
+            out[key] = v
+        }
+        return out
+    }
+
     private fun subtitlesJson(subs: List<SubtitleFile>): JSONArray {
         val arr = JSONArray()
-        for (s in subs) arr.put(JSONObject().put("lang", s.lang).put("url", s.url).put("source", "provider"))
+        for (sub in subs) {
+            val row = JSONObject()
+                .put("lang", sub.lang)
+                .put("url", sub.url)
+                .put("source", "provider")
+            val headers = subtitleHeadersOf(sub.headers)
+            if (headers.isNotEmpty()) {
+                row.put("headers", JSONObject(headers as Map<*, *>))
+            }
+            arr.put(row)
+        }
         return arr
     }
 
@@ -2323,6 +2390,7 @@ class ZaynEngine(
             cacheSizeBytes(),
             bufferLevel(),
             preferredAudioLang(candidate.audio),
+            ap.subtitleHeaders,
         )
     }
 
@@ -9529,6 +9597,37 @@ class ZaynEngine(
 
     private val pluginUpdateDrainActive = AtomicBoolean(false)
 
+    /** (v2.11.2) Dead-repo exponential backoff, persisted in the
+     * plugin-auto state: 120 s -> 240 s -> 480 s -> 960 s ->
+     * 30 min cap on consecutive dead/timeout sweeps, reset on a
+     * clean sweep. Pending manual/force intent is preserved —
+     * backoff delays the automatic retry, never drops it, and a
+     * manual tap wakes the drain immediately (see drain). */
+    private fun deadRepoBackoffMs(): Long {
+        val state = store.pluginAutoState()
+        val streak = state.optInt("deadStreak", 0) + 1
+        val delayMs = minOf(
+            120_000L shl (streak - 1).coerceAtMost(4),
+            30 * 60_000L,
+        )
+        state.put("deadStreak", streak)
+        state.put("nextRetryAt", System.currentTimeMillis() + delayMs)
+        store.savePluginAutoState(state)
+        EngineLogger.log(
+            "plugin-auto",
+            "dead-repo backoff streak=$streak retryInMs=$delayMs",
+        )
+        return delayMs
+    }
+
+    private fun resetDeadRepoBackoff() {
+        val state = store.pluginAutoState()
+        if (state.optInt("deadStreak", 0) != 0) {
+            state.put("deadStreak", 0)
+            store.savePluginAutoState(state)
+        }
+    }
+
     /** Schedule an automatic/manual plugin update check without
      * blocking the caller. The request is persisted first
      * (manual/force OR-merged), then drained coalesced through
@@ -9546,7 +9645,21 @@ class ZaynEngine(
         if (!pluginUpdateDrainActive.compareAndSet(false, true)) return
         bridgeScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                if (delayMs > 0L) delay(delayMs)
+                // (v2.11.2) Backoff sleep wakes early for a manual
+                // tap: dead-repo backoff delays automatic retries,
+                // never an explicit user Refresh/Update.
+                var remainingMs = delayMs
+                while (remainingMs > 0L) {
+                    val step = minOf(remainingMs, 5_000L)
+                    delay(step)
+                    remainingMs -= step
+                    if (remainingMs > 0L &&
+                        store.pluginUpdatePending()
+                            ?.optBoolean("manual", false) == true
+                    ) {
+                        break
+                    }
+                }
                 val pending = store.pluginUpdatePending() ?: return@launch
                 val manual = pending.optBoolean("manual", false)
                 val force = pending.optBoolean("force", false)
@@ -9652,6 +9765,18 @@ class ZaynEngine(
         val now = System.currentTimeMillis()
         val forced = pluginAutoForce.getAndSet(false) ||
             (store.pluginUpdatePending()?.optBoolean("force", false) ?: false)
+        // (v2.11.2) A forced automatic retry still respects the
+        // dead-repo backoff window; only a manual pending request
+        // (explicit user tap) bypasses it.
+        if (forced &&
+            store.pluginUpdatePending()?.optBoolean("manual", false) != true &&
+            state.optInt("deadStreak", 0) > 0 &&
+            now < state.optLong("nextRetryAt", 0L)
+        ) {
+            // Re-arm force so the backoff drain still runs it.
+            pluginAutoForce.set(true)
+            return
+        }
         if (!forced) {
             if (now < state.optLong("nextRetryAt", 0L)) return
             if (now - state.optLong("lastSuccessAt", 0L) < PLUGIN_AUTO_THROTTLE_MS) return
@@ -9739,7 +9864,7 @@ class ZaynEngine(
             // Timed out is not completed: keep manual/force
             // pending for the retry drain.
             store.setPluginUpdatePending(manual, forceFresh)
-            drainPluginUpdatePending(120_000L)
+            drainPluginUpdatePending(deadRepoBackoffMs())
             throw e
         }
         // Pending bookkeeping against what this sweep covered.
@@ -9753,7 +9878,7 @@ class ZaynEngine(
                 // NOT complete — keep manual/force pending and
                 // retry, instead of losing the force flag.
                 store.setPluginUpdatePending(sweepManual, sweepForce)
-                drainPluginUpdatePending(120_000L)
+                drainPluginUpdatePending(deadRepoBackoffMs())
             }
             skipped -> {
                 val pending = store.pluginUpdatePending()
@@ -9768,6 +9893,8 @@ class ZaynEngine(
                 // signed-in sweep can actually run.
             }
             else -> {
+                // Clean sweep: dead-repo backoff resets.
+                resetDeadRepoBackoff()
                 // Completed. Clear pending only when this run
                 // covered its flags; a stronger request that
                 // arrived mid-run stays and drains next.
@@ -10912,6 +11039,11 @@ class ZaynEngine(
         // monitor the caller's synchronizedList add and snapshot use),
         // and closing takes that monitor too — no callback can slip
         // between the check and the add.
+        // (v2.11.2 F11) Generous collection caps at the callback:
+        // a provider/extractor emitting unbounded links/subs grew
+        // memory without limit. 512 links / 128 subtitles is far
+        // above any real server list; Hindi-first/fast-play and
+        // manual completeness inside the cap are unchanged.
         val closed = AtomicBoolean(false)
         fun closeGate() {
             synchronized(foundLinks) { closed.set(true) }
@@ -10938,8 +11070,8 @@ class ZaynEngine(
                     APIRepository(api).loadLinks(
                         data,
                         false,
-                        { s -> synchronized(foundLinks) { if (!closed.get()) subtitleCallback(s) } },
-                        { l -> synchronized(foundLinks) { if (!closed.get()) callback(l) } },
+                        { s -> synchronized(foundLinks) { if (!closed.get() && liveSubs.size < 128) subtitleCallback(s) } },
+                        { l -> synchronized(foundLinks) { if (!closed.get() && foundLinks.size < 512) callback(l) } },
                     )
                 }
                 }
@@ -10948,10 +11080,18 @@ class ZaynEngine(
             APIRepository(api).loadLinks(
                 data,
                 false,
-                { s -> synchronized(foundLinks) { if (!closed.get()) subtitleCallback(s) } },
-                { l -> synchronized(foundLinks) { if (!closed.get()) callback(l) } },
+                { s -> synchronized(foundLinks) { if (!closed.get() && liveSubs.size < 128) subtitleCallback(s) } },
+                { l -> synchronized(foundLinks) { if (!closed.get() && foundLinks.size < 512) callback(l) } },
             )
         }
+        // (v2.11.2) Fast-play settings read once, not per 100 ms
+        // poll (each read parses the stored wrapper JSON).
+        val fastCapSetting = qualityValue(store.getSettingString("res", "1080p"))
+        val fastAudioPrefs = listOfNotNull(
+            audioCodeOf(store.getSettingString("audio1", "हिन्दी")),
+            audioCodeOf(store.getSettingString("audio2", "বাংলা")),
+            audioCodeOf(store.getSettingString("audio3", "English")),
+        ).toSet()
         try {
             var firstPlayableAtMs = 0L
             var firstExactAtMs = 0L
@@ -11082,7 +11222,7 @@ class ZaynEngine(
                     // servers keep loading in background and
                     // live-append for recovery/Sources. Auto
                     // quality (no cap): 2 playable servers play.
-                    val fastCap = qualityValue(store.getSettingString("res", "1080p"))
+                    val fastCap = fastCapSetting
                     val exactCount = if (fastCap > 0) playable.count { it.quality == fastCap } else 0
                     val lowerCount = if (fastCap > 0) playable.count { l ->
                         (l.quality in 1 until fastCap) ||
@@ -11098,7 +11238,30 @@ class ZaynEngine(
                     val lowerReady = exactCount == 0 && lowerCount >= 2 &&
                         (elapsed >= 1_500L || quietMs >= 800L)
                     val autoReady = fastCap <= 0 && playableCount >= 2
+                    // (v2.11.2 language-aware fast-play) The
+                    // threshold counted quality only: two
+                    // wrong-language servers could trigger play
+                    // before a preferred-language server arrived
+                    // in background collection, and the
+                    // no-switch rule kept the wrong pick. When
+                    // EVERY link in hand is KNOWN non-preferred
+                    // language (explicit language, none in
+                    // audio1/2/3, none unknown), wait one extra
+                    // bounded window (1.5 s quiet or 4 s elapsed)
+                    // for a preferred/unknown link. Unknown or
+                    // preferred in hand = trigger exactly as
+                    // before, so providers without language
+                    // hints never wait. No skip button, UI
+                    // unchanged.
+                    val allKnownNonPreferred = fastAudioPrefs.isNotEmpty() &&
+                        playable.isNotEmpty() && playable.all { link ->
+                            val audio = audioFromName(link.name)
+                            audio != null && audio !in fastAudioPrefs
+                        }
+                    val languageWindowDone = !allKnownNonPreferred ||
+                        quietMs >= 1_500L || elapsed >= 4_000L
                     val fastDone = fastPlay && !longGrace &&
+                        languageWindowDone &&
                         (exactReady || lowerReady || autoReady)
                     if (fastDone) cancelRule = when {
                         exactReady -> "fast-play-threshold-exact"
@@ -13604,16 +13767,28 @@ class ZaynEngine(
         if (backgroundCollection !== bg) cancelBackgroundCollection("superseded")
         backgroundCollection = bg
         bridgeScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            var known = ap.ranked.map { linkIdentityKey(it.link) }.toSet()
+            // (v2.11.2 F11) Incremental known-set + size check:
+            // the watcher used to rebuild the known set and
+            // re-serialise the whole ranked list on every append
+            // batch (O(n^2)). Ranked appends are capped at the
+            // same 512 collection bound.
+            val known = ap.ranked.map { linkIdentityKey(it.link) }.toMutableSet()
+            var lastSeenSize = -1
             while (true) {
                 if (activePlay !== ap) {
                     if (backgroundCollection === bg) cancelBackgroundCollection("session-ended")
                     return@launch
                 }
                 val live = synchronized(bg.liveLinks) { bg.liveLinks.toList() }
+                if (live.size == lastSeenSize && !bg.job.isCompleted) {
+                    kotlinx.coroutines.delay(700L)
+                    continue
+                }
+                lastSeenSize = live.size
                 val fresh = live.filter {
                     isPlausiblyPlayable(it) && linkIdentityKey(it) !in known
                 }.distinctBy { linkIdentityKey(it) }
+                    .take((512 - ap.ranked.size).coerceAtLeast(0))
                 if (fresh.isNotEmpty()) {
                     val rankedFresh = rankLinks(
                         fresh, bg.providerName,
@@ -13623,7 +13798,7 @@ class ZaynEngine(
                     if (activePlay === ap && rankedFresh.isNotEmpty()) {
                         ap.ranked = ap.ranked + rankedFresh
                         ap.attemptCap = maxOf(ap.attemptCap, ap.ranked.size)
-                        known = ap.ranked.map { linkIdentityKey(it.link) }.toSet()
+                        rankedFresh.forEach { known.add(linkIdentityKey(it.link)) }
                         stashRanked(ap.params, ap.ranked)
                         val arr = JSONArray()
                         for ((i, r) in ap.ranked.withIndex()) arr.put(linkJson(r, i))
@@ -13867,8 +14042,48 @@ class ZaynEngine(
         // setting: the fixed 90 s killed slow-but-valid resolves
         // (default path alone can take 60 s resolve + probing, and
         // "Unlimited" 300 s could never resolve past 90 s).
-        val result = withTimeout(playBudgetMs(params)) { playMutex.withLock { playInternal(params, requestId) } }
-        if (requestId != null) {
+        val generation = playGenerationCounter.incrementAndGet()
+        val previousJob = activePlayJob
+        if (previousJob != null && previousJob.isActive) {
+            EngineLogger.log(
+                "player",
+                "play supersedes previous resolve generation=$generation",
+            )
+            previousJob.cancel()
+        }
+        val job = bridgeScope.async(kotlinx.coroutines.Dispatchers.IO) {
+            withTimeout(playBudgetMs(params)) {
+                // Bounded mutex wait: normally the cancelled
+                // holder releases at once. A holder blocked in
+                // non-cooperative plugin code cannot; after 5 s
+                // this (latest-generation) play proceeds without
+                // the mutex rather than queueing for minutes.
+                val acquired = withTimeoutOrNull(5_000L) {
+                    playMutex.lock()
+                    true
+                } ?: false
+                try {
+                    playInternal(params, requestId, generation)
+                } finally {
+                    if (acquired) playMutex.unlock()
+                }
+            }
+        }
+        activePlayJob = job
+        val result = try {
+            job.await()
+        } catch (e: CancellationException) {
+            // Superseded by a newer play tap (or outer timeout):
+            // honest reply for this request, never a hang. Outer
+            // cancellation of THIS caller still propagates.
+            if (generation != playGenerationCounter.get()) {
+                return err("superseded", "Superseded by a newer play request")
+            }
+            throw e
+        } finally {
+            if (activePlayJob === job) activePlayJob = null
+        }
+        if (requestId != null && generation == playGenerationCounter.get()) {
             lastPlayRequestId = requestId
             lastPlayResult = result
             lastPlayParamsHash = params.toString().hashCode()
@@ -13885,7 +14100,11 @@ class ZaynEngine(
         return err(code, message, detail)
     }
 
-    private suspend fun playInternal(params: JSONObject, requestId: String? = null): JSONObject {
+    private suspend fun playInternal(
+        params: JSONObject,
+        requestId: String? = null,
+        generation: Long = -1L,
+    ): JSONObject {
         // No engine guard: ExoPlayer is the only engine, so a
         // persisted engine value naming the removed player is never read
         // (the setting no longer exists — EngineStore rejects it as
@@ -14357,6 +14576,25 @@ class ZaynEngine(
         val subtitleText = if (subOffOverride) null else if (params.has("subtitleText") && !params.isNull("subtitleText")) params.str("subtitleText") else null
         val subtitleLang = if (subOffOverride) null else if (params.has("subtitleLang")) params.str("subtitleLang") else subLangCode
         val subtitleUrl = subUrlOverride ?: providerSub?.url
+        // (v2.11.2) Headers for whichever subtitle was picked:
+        // the provider's own for an auto pick, the bridge-carried
+        // ones for an in-player pick. Off/text picks carry none.
+        val subtitleHeaders = if (subOffOverride || subtitleText != null) {
+            emptyMap()
+        } else if (subUrlOverride != null) {
+            val raw = params.optJSONObject("subtitleHeaders")
+            val map = LinkedHashMap<String, String>()
+            if (raw != null) {
+                val keys = raw.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    map[k] = raw.optString(k, "")
+                }
+            }
+            subtitleHeadersOf(map)
+        } else {
+            subtitleHeadersOf(providerSub?.headers)
+        }
         val playLink = ZaynPlayer.PlayLink(
             url = link.url,
             source = link.source,
@@ -14390,12 +14628,21 @@ class ZaynEngine(
         player.diagSessionId = session
         // (v2.1.54) Arm the session BEFORE starting media, so an
         // instant error's recovery hook sees this session, not null.
-        val newActivePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(triedIdentity(link)) }, api = resolved.api)
+        // (v2.11.2 F12) A superseded resolve must never install
+        // its session over the newer play's.
+        if (generation >= 0 && generation != playGenerationCounter.get()) {
+            EngineLogger.log(
+                "player",
+                "play superseded before session install generation=$generation",
+            )
+            return err("superseded", "Superseded by a newer play request")
+        }
+        val newActivePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, subtitleHeaders = subtitleHeaders, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(triedIdentity(link)) }, api = resolved.api)
         activePlay = newActivePlay
         // (v2.6.4 fast-play) Remaining servers keep loading in
         // the background during playback and append live.
         resolved.background?.let { watchBackgroundCollection(newActivePlay, it) }
-        playActive(playLink, safeStartSec * 1000L, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes(), bufferLevel(), preferredAudioLang(picked.audio))
+        playActive(playLink, safeStartSec * 1000L, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes(), bufferLevel(), preferredAudioLang(picked.audio), subtitleHeaders)
         // (v1.0.13 P2-C P7) Player Selected.
         providerDiag("P7", "Player Selected", "engine=exoplayer", params.str("providerName", ""))
         // (v2.1.12) Arm the auto-retry session (attempt 1 of
@@ -14624,7 +14871,18 @@ class ZaynEngine(
             "setSubtitleUrl" -> {
                 val url = params.str("url", "")
                 if (url.isBlank()) return err("invalid_input", "No subtitle URL")
-                player.setSubtitleUrl(url, params.str("lang", ""))
+                val rawHeaders = params.optJSONObject("headers")
+                val headerMap = LinkedHashMap<String, String>()
+                if (rawHeaders != null) {
+                    val keys = rawHeaders.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        headerMap[k] = rawHeaders.optString(k, "")
+                    }
+                }
+                player.setSubtitleUrl(
+                    url, params.str("lang", ""), subtitleHeadersOf(headerMap),
+                )
                 ok(JSONObject().put("state", activeStateSnapshot()))
             }
             "setSubtitleOff" -> {
@@ -16738,8 +16996,18 @@ class ZaynEngine(
         if (u.startsWith("data:")) return u
         if (u.startsWith("//")) return "https:$u"
         if (u.startsWith("http://") || u.startsWith("https://")) return u
-        val base = realStrOrNull(mainUrl)?.trimEnd('/') ?: return null
-        return if (u.startsWith("/")) base + u else "$base/$u"
+        // (v2.11.2) Real relative resolution (root-relative,
+        // path-relative, ../) against the provider mainUrl;
+        // non-http(s) schemes are never fetched. No base = null.
+        if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(u)) return null
+        val base = realStrOrNull(mainUrl) ?: return null
+        if (!base.startsWith("http://") && !base.startsWith("https://")) return null
+        return try {
+            java.net.URL(java.net.URL(base), u).toString()
+        } catch (e: Exception) {
+            val trimmed = base.trimEnd('/')
+            if (u.startsWith("/")) trimmed + u else "$trimmed/$u"
+        }
     }
 
     /** (v2.1.75) Real poster from a JSON url/data payload (the
@@ -16922,12 +17190,18 @@ class ZaynEngine(
             .put("otherName", realStrOrNull(otherName) ?: JSONObject.NULL)
     }
 
-    private fun episodeJson(e: Episode, dub: String? = null): JSONObject = JSONObject()
+    private fun episodeJson(
+        e: Episode,
+        dub: String? = null,
+        mainUrl: String? = null,
+    ): JSONObject = JSONObject()
         .put("data", e.data)
         .put("name", e.name ?: JSONObject.NULL)
         .put("season", e.season ?: JSONObject.NULL)
         .put("episode", e.episode ?: JSONObject.NULL)
-        .put("posterUrl", e.posterUrl ?: JSONObject.NULL)
+        // (v2.11.2) Episode posters resolve relative URLs against
+        // the provider mainUrl like every other poster path.
+        .put("posterUrl", normalizePosterUrl(e.posterUrl, mainUrl) ?: JSONObject.NULL)
         .put("score", e.score?.toDouble(10) ?: JSONObject.NULL)
         .put("description", e.description ?: JSONObject.NULL)
         .put("date", e.date ?: JSONObject.NULL)
@@ -16945,7 +17219,7 @@ class ZaynEngine(
             is LiveStreamLoadResponse -> data = resp.dataUrl
             is TvSeriesLoadResponse -> {
                 data = resp.url
-                for (e in resp.episodes) episodes.put(episodeJson(e))
+                for (e in resp.episodes) episodes.put(episodeJson(e, mainUrl = mainUrl))
                 // (v1.0.16 P12-01) Season display names, when the provider
                 // supplies them (MainAPI TvSeriesLoadResponse.seasonNames).
                 for (s in resp.seasonNames ?: emptyList()) {
@@ -16965,7 +17239,7 @@ class ZaynEngine(
                         "Subbed" -> "subbed"
                         else -> null
                     }
-                    for (e in list) episodes.put(episodeJson(e, dub))
+                    for (e in list) episodes.put(episodeJson(e, dub, mainUrl))
                 }
             }
             else -> data = resp.url
@@ -16980,7 +17254,11 @@ class ZaynEngine(
             cast.put(
                 JSONObject()
                     .put("name", a.actor.name)
-                    .put("image", a.actor.image ?: JSONObject.NULL)
+                    // (v2.11.2) Cast photos resolve relative URLs too.
+                    .put(
+                        "image",
+                        normalizePosterUrl(a.actor.image, mainUrl) ?: JSONObject.NULL,
+                    )
                     .put("role", a.roleString ?: a.role?.name ?: JSONObject.NULL),
             )
         }
