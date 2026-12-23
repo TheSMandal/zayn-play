@@ -62,14 +62,17 @@ object ZaynCrashHandler {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 writeReport(appContext, thread, throwable)
-            } catch (_: Exception) {
-                // A failing report must never mask the crash itself.
-            }
-            // Chain to the previous handler so the OS still handles the
-            // crash normally (process death, tombstone, logcat).
-            try {
-                previous?.uncaughtException(thread, throwable)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+                // A failing report (even an Error while already
+                // crashing) must never mask the crash itself.
+            } finally {
+                // (v2.11.2 F21) Chain in finally so the previous
+                // handler always runs: the OS still handles the
+                // crash normally (process death, tombstone).
+                try {
+                    previous?.uncaughtException(thread, throwable)
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -89,9 +92,19 @@ object ZaynCrashHandler {
         return try {
             val file = File(context.applicationContext.cacheDir, "crashes/latest-crash.txt")
             if (!file.exists()) return null
-            val bytes = file.readBytes()
-            val head = if (bytes.size > maxBytes) bytes.copyOf(maxBytes) else bytes
-            String(head, Charsets.UTF_8)
+            // (v2.11.2 F21) Bounded read: never readBytes() the
+            // whole file before truncating.
+            val bytes = file.inputStream().use { input ->
+                val buf = ByteArray(maxBytes.coerceAtLeast(0))
+                var read = 0
+                while (read < buf.size) {
+                    val n = input.read(buf, read, buf.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+                buf.copyOf(read)
+            }
+            String(bytes, Charsets.UTF_8)
         } catch (_: Exception) {
             null
         }
@@ -111,12 +124,15 @@ object ZaynCrashHandler {
         val file = File(dir, "latest-crash.txt")
         val hash = stackHash(throwable)
         val existing = try {
-            if (file.exists()) file.readText() else null
-        } catch (_: Exception) {
+            // Only the stackHash header line is needed.
+            if (file.exists()) {
+                file.bufferedReader().use { it.readLine() }
+            } else null
+        } catch (_: Throwable) {
             null
         }
         // Identical fatal already recorded — do not rewrite it.
-        if (existing != null && existing.startsWith("stackHash=$hash\n")) return
+        if (existing != null && existing.trim() == "stackHash=$hash") return
         @Suppress("DEPRECATION")
         val versionCode = try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionCode.toLong()
