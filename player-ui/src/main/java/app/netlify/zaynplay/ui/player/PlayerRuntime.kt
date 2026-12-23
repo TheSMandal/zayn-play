@@ -1411,6 +1411,9 @@ internal class ZaynPlayerRuntime(
         engineCallParams("setSubtitleUrl") {
             put("url", addon.url)
             put("lang", addon.language)
+            if (addon.headers.isNotEmpty()) {
+                put("headers", JSONObject(addon.headers as Map<*, *>))
+            }
         }
         scope.launch {
             delay(260)
@@ -1494,9 +1497,19 @@ internal class ZaynPlayerRuntime(
                 val id = row.str("id", "")
                 val url = row.str("url", "")
                 if (id.isBlank() && url.isBlank()) continue
+                val headerObj = row.optJSONObject("headers")
+                val headerMap = LinkedHashMap<String, String>()
+                if (headerObj != null) {
+                    val keys = headerObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        headerMap[k] = headerObj.optString(k, "")
+                    }
+                }
                 found += AddonSubtitle(
                     id = id,
                     url = url,
+                    headers = headerMap,
                     language = row.str("lang", lang),
                     display = row.str("name", "").takeIf { it.isNotBlank() }
                         ?: languageLabelForCode(row.str("lang", lang)),
