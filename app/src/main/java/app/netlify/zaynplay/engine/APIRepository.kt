@@ -26,7 +26,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import app.netlify.zaynplay.ui.home.SmartDns
 import java.util.concurrent.ConcurrentHashMap
 
 class APIRepository(val api: MainAPI) {
@@ -117,6 +119,21 @@ class APIRepository(val api: MainAPI) {
             minOf(getTimeout(desired), capMs)
     }
 
+    // (v2.11.1 PIECE 1) Provider hint for Smart DNS
+    // Automatic: host code sets it around provider calls
+    // via a coroutine ThreadContextElement, so DNS
+    // learning is per network+host+provider. Plugins are
+    // never required to set it and the plugin ABI is
+    // unchanged; a plugin spawning its own scope loses
+    // the hint and host+network learning applies.
+    private suspend fun <T> withProviderHint(
+        block: suspend () -> T,
+    ): T = withContext(
+        SmartDns.providerHintElement(
+            api.javaClass.name + "/" + api.name,
+        ),
+    ) { block() }
+
     val hasMainPage = api.hasMainPage
     val providerType = api.providerType
     val name = api.name
@@ -168,7 +185,7 @@ class APIRepository(val api: MainAPI) {
                     loadScope.async {
                         safeApiCall {
                             withTimeout(getTimeoutCapped(api.loadTimeoutMs, loadCapFor(api))) {
-                                api.load(fixedUrl)?.also { response ->
+                                withProviderHint { api.load(fixedUrl) }?.also { response ->
                                     // Remove all blank tags as early as possible
                                     response.tags = response.tags?.filter { it.isNotBlank() }
                                     val add = SavedLoadResponse(unixTime, response, lookingForHash)
@@ -226,7 +243,7 @@ class APIRepository(val api: MainAPI) {
 
         return safeApiCall {
             withTimeout(getTimeout(api.searchTimeoutMs)) {
-                (api.search(query, page)
+                (withProviderHint { api.search(query, page) }
                     ?: throw ErrorLoadingException())
                 //                .filter { typesActive.contains(it.type) }
             }
@@ -240,7 +257,7 @@ class APIRepository(val api: MainAPI) {
         return safeApiCall {
             withTimeout(getTimeout(api.quickSearchTimeoutMs)) {
                 newSearchResponseList(
-                    api.quickSearch(query) ?: throw ErrorLoadingException(),
+                    withProviderHint { api.quickSearch(query) } ?: throw ErrorLoadingException(),
                     false
                 )
             }
@@ -255,6 +272,7 @@ class APIRepository(val api: MainAPI) {
 
     suspend fun getMainPage(page: Int, nameIndex: Int? = null): Resource<List<HomePageResponse?>> {
         return safeApiCall {
+            withProviderHint {
             withTimeout(getTimeoutCapped(api.getMainPageTimeoutMs, mainPageCapFor(api))) {
                 api.lastHomepageRequest = unixTimeMS
 
@@ -342,12 +360,15 @@ class APIRepository(val api: MainAPI) {
                     }
                 }
             }
+            }
         }
     }
 
     suspend fun extractorVerifierJob(extractorData: String?) {
         safeApiCall {
-            api.extractorVerifierJob(extractorData)
+            withProviderHint {
+                api.extractorVerifierJob(extractorData)
+            }
         }
     }
 
@@ -368,11 +389,11 @@ class APIRepository(val api: MainAPI) {
         val active = java.util.concurrent.atomic.AtomicBoolean(true)
         return try {
             val ok = withTimeout(getTimeout(api.loadLinksTimeoutMs)) {
-                api.loadLinks(
+                withProviderHint { api.loadLinks(
                     data, isCasting,
                     { s -> if (active.get()) subtitleCallback(s) },
                     { l -> if (active.get()) callback(l) },
-                )
+                ) }
             }
             LoadLinksResult(ok, null)
         } catch (throwable: CancellationException) {
