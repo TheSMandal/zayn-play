@@ -129,6 +129,9 @@ data class AddonSubtitle(
     val isSelected: Boolean = false,
     val label: String? = null,
     val title: String? = null,
+    // (v2.11.2) Provider subtitle headers, carried to the player
+    // so a Referer/Cookie-protected subtitle can load.
+    val headers: Map<String, String> = emptyMap(),
 )
 
 const val SUBTITLE_DELAY_MIN_MS = -60_000
