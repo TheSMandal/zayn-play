@@ -643,9 +643,10 @@ class HomeViewModel(
      * pre-load. This supersedes the v2.1.95 background-off rule
      * ONLY within these bounds — it is not a background content
      * download:
-     *  - targets are nearest tabs first, then gradually
-     *    farther (distance 1..3 each side, max 6, no
-     *    wrap-around, ON tabs only, one at a time);
+     *  - targets are the previous + next tab only (Samim's
+     *    approved bound; v2.11.2 reduced the code's distance
+     *    1..3 / max 6 back to that approval — no wrap-around,
+     *    ON tabs only, one at a time);
      *  - a target with ANY cached feed (memory or disk) is
      *    skipped — its tap already paints instantly and
      *    refreshes behind, so pre-loading it would be waste;
@@ -727,19 +728,17 @@ class HomeViewModel(
             val providers = _uiState.value.providers
             val idx = providers.indexOfFirst { it.key == selectedKey }
             if (idx < 0 || providers.size < 2) return@launch
-            // (repo-fix round, owner smart-preload 22:15)
-            // Nearest first, then gradually farther ON tabs
-            // (distance 1..3 each side, max 6 targets), one at
-            // a time, same checkpoints: any foreground feed/
-            // details/playback aborts the round, a tap cancels
-            // the job outright. Providers list here is the ON
-            // tab list only, so OFF providers never preload.
-            val neighbours = (1..3).flatMap { d ->
-                listOfNotNull(
-                    providers.getOrNull(idx - d),
-                    providers.getOrNull(idx + d),
-                )
-            }.distinctBy { it.key }
+            // (v2.11.2 approval compliance) Previous + next ON
+            // tab only — exactly Samim's approved neighbour
+            // bound. One at a time, same checkpoints: any
+            // foreground feed/details/playback aborts the round,
+            // a tap cancels the job outright. Providers list
+            // here is the ON tab list only, so OFF providers
+            // never preload.
+            val neighbours = listOfNotNull(
+                providers.getOrNull(idx - 1),
+                providers.getOrNull(idx + 1),
+            ).distinctBy { it.key }
                 .filter { it.name !in ownSolverNames }
             for (provider in neighbours) {
                 // The round belongs to its selection epoch; the
