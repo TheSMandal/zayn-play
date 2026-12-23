@@ -116,12 +116,30 @@ object APIHolder {
     val allProviders = atomicListOf<MainAPI>()
 
     fun initAll() {
-        allProviders.withLock {
-            for (api in allProviders) {
+        // (v2.11.2 F2) Snapshot first, release the registry lock, then
+        // init each API in isolation: one plugin's init() throwing (or
+        // blocking) must not stop later APIs initializing, must not
+        // stall threads that only need a provider lookup, and must not
+        // fail the unrelated plugin whose load triggered this call.
+        // Init order is unchanged. init() is not suspending, so there
+        // is no coroutine cancellation to rethrow here — every failure
+        // is isolated to its own API and logged by name + exception
+        // class only (no message, which could carry plugin data).
+        val snapshot = allProviders.toList()
+        for (api in snapshot) {
+            try {
                 api.init()
+            } catch (t: Throwable) {
+                logError(t)
+                com.lagradost.api.Log.e(
+                    "APIHolder",
+                    "init failed for ${api.name}: ${t.javaClass.simpleName}",
+                )
             }
         }
-        apiMap = null
+        // Names may have been overridden by init(); drop the cached
+        // name->index map under the same stable lock that guards it.
+        apis.withLock { apiMap = null }
     }
 
     /** String extension function to Capitalize first char of string.*/
@@ -129,40 +147,58 @@ object APIHolder {
         return this.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
 
+    // (v2.11.2 F3) ONE stable registry instance for the process
+    // lifetime, mutated in place. The old shape replaced the list on
+    // every add/remove (`apis = apis + plugin`), and each replacement
+    // carried a NEW lock — so plugins registering in parallel at boot
+    // locked different objects and overwrote each other's
+    // registrations (provider intermittently missing /
+    // provider_not_found, stale name->index entries). The declared
+    // type stays AtomicList (plugin ABI); the backing instance is the
+    // AtomicMutableList from atomicListOf() and is NEVER reassigned.
     var apis: AtomicList<MainAPI> = atomicListOf()
     var apiMap: Map<String, Int>? = null
 
+    // Call only while holding apis.withLock: rebuilds the cached
+    // name->index map from the exact list it indexes, atomically
+    // with the mutation that made it stale.
+    private fun rebuildApiMapLocked() {
+        apiMap = apis.mapIndexed { index, api -> api.name to index }.toMap()
+    }
+
     fun addPluginMapping(plugin: MainAPI) {
         apis.withLock {
-            apis = apis + plugin
+            (apis as AtomicMutableList<MainAPI>).add(plugin)
+            rebuildApiMapLocked()
         }
-        initMap(true)
     }
 
     fun removePluginMapping(plugin: MainAPI) {
         apis.withLock {
-            apis = apis.filter { it != plugin }
+            (apis as AtomicMutableList<MainAPI>).removeAll { it == plugin }
+            rebuildApiMapLocked()
         }
-        initMap(true)
     }
 
     private fun initMap(forcedUpdate: Boolean = false) {
         apis.withLock {
-            if (apiMap == null || forcedUpdate)
-                apiMap = apis.mapIndexed { index, api -> api.name to index }.toMap()
+            if (apiMap == null || forcedUpdate) rebuildApiMapLocked()
         }
     }
 
     fun getApiFromNameNull(apiName: String?): MainAPI? {
         if (apiName == null) return null
-        return allProviders.withLock {
-            initMap()
-            apis.withLock {
-                apiMap?.get(apiName)?.let { apis.getOrNull(it) }
-                // Leave the ?. null check, it can crash regardless
-                ?: allProviders.firstOrNull { it.name == apiName }
-            }
+        // Index lookup and the list it indexes are read under the one
+        // stable lock, so the index can never point into a different
+        // list than the map was built from.
+        val mapped = apis.withLock {
+            if (apiMap == null) rebuildApiMapLocked()
+            apiMap?.get(apiName)?.let { apis.getOrNull(it) }
         }
+        // Fallback unchanged: first provider with that exact name.
+        // allProviders iterates over a snapshot, so no registry lock
+        // is held (or needed) here.
+        return mapped ?: allProviders.firstOrNull { it.name == apiName }
     }
 
     fun getApiFromUrlNull(url: String?): MainAPI? {
