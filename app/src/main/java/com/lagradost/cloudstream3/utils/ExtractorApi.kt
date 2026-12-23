@@ -917,9 +917,13 @@ suspend fun loadExtractor(
     // (ultimate opt) Host-matched extractors that emitted nothing must
     // not be retried by the fuzzy loop below (duplicate network fetch).
     val triedExtractors = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ExtractorApi, Boolean>())
+    // (v2.11.2 F16) Snapshot once: indexing the live list
+    // outside the per-extractor guard could throw
+    // IndexOutOfBounds on a concurrent unload before the try.
+    val extractorsSnapshot = extractorApis.toList()
     // Iterate in reverse order so the new registered ExtractorApi takes priority
-    for (index in extractorApis.lastIndex downTo 0) {
-        val extractor = extractorApis[index]
+    for (index in extractorsSnapshot.lastIndex downTo 0) {
+        val extractor = extractorsSnapshot[index]
         val main = extractor.mainUrl.lowercase().replace(schemaStripRegex, "")
         // Host boundary: exact host or subdomain/path under it, so
         // streamtape.com.evil.example does not match streamtape.com.
@@ -932,7 +936,10 @@ suspend fun loadExtractor(
                 emitted = false
                 extractor.getUrl(currentUrl, referer, trackedSubtitle, trackedCallback)
                 if (emitted) return true
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // (v2.11.2 F16) Error isolation: plugin
+                // NoClassDefFoundError/AbstractMethodError falls
+                // through to the next extractor like an Exception.
                 logError(e)
                 // Rethrow if we have timed out
                 if (e is CancellationException) {
@@ -947,8 +954,8 @@ suspend fun loadExtractor(
     }
 
     // this is to match mirror domains - like example.com, example.net
-    for (index in extractorApis.lastIndex downTo 0) {
-        val extractor = extractorApis[index]
+    for (index in extractorsSnapshot.lastIndex downTo 0) {
+        val extractor = extractorsSnapshot[index]
         if (extractor in triedExtractors) continue
         if (Levenshtein.partialRatio(
                 extractor.mainUrl,
@@ -959,7 +966,10 @@ suspend fun loadExtractor(
                 emitted = false
                 extractor.getUrl(currentUrl, referer, trackedSubtitle, trackedCallback)
                 if (emitted) return true
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // (v2.11.2 F16) Error isolation: plugin
+                // NoClassDefFoundError/AbstractMethodError falls
+                // through to the next extractor like an Exception.
                 logError(e)
                 // Rethrow if we have timed out
                 if (e is CancellationException) {
