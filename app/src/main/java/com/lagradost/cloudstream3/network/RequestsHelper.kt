@@ -77,9 +77,10 @@ private object RequestsHelperLock
  * connect/SSL/connect-timeout failure — never a plain
  * lookup failure (the SmartDns chain already tried every
  * candidate) and never a cancellation — SmartDns evicts
- * the answer and rotates the host to the next resolver in
- * owner order, so the provider retry / next provider
- * switch uses a different DNS. Manual modes are untouched:
+ * the answer, demotes that candidate and rotates the host
+ * to its best-known resolver, so the provider retry /
+ * next provider switch uses a different DNS. Manual
+ * modes are untouched:
  * the chosen resolver stays exact. */
 private val smartDnsFeedback = okhttp3.Interceptor { chain ->
     try {
