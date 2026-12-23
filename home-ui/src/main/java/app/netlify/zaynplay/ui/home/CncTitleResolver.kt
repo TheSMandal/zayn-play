@@ -151,6 +151,13 @@ object CncTitleResolver {
             })
             .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
             .dns(PosterLoader.dnsForMode(mode))
+            // (v2.11.1) Automatic-mode connection-failure
+            // feedback, same as engine/poster clients.
+            .addInterceptor(
+                SmartDns.feedbackInterceptor {
+                    PosterLoader.currentDnsMode() == 9
+                },
+            )
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .callTimeout(7, TimeUnit.SECONDS)
