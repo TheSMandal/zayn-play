@@ -337,7 +337,12 @@ object PosterLoader {
      * No custom fallback to another resolver — the setting is
      * honoured exactly, like CloudStream. */
     private class PosterCachedDns(private val primary: Dns) : Dns {
-        private val cache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
+        // (v2.11.1) Entries carry the network generation:
+        // a WiFi<->mobile switch invalidates manual-mode
+        // answers instead of riding them for 5 minutes
+        // (chosen resolver itself never changes).
+        private val cache = ConcurrentHashMap<
+            String, Triple<List<InetAddress>, Long, Long>>()
         // Per-host single-flight without holding a lock across
         // the lookup: one poster host pays one DoH round-trip,
         // unrelated hosts never queue behind each other (the
@@ -347,14 +352,24 @@ object PosterLoader {
             String, java.util.concurrent.CompletableFuture<List<InetAddress>>>()
 
         override fun lookup(hostname: String): List<InetAddress> {
-            cache[hostname]?.let { (ips, ts) ->
-                if (System.currentTimeMillis() - ts < DNS_CACHE_MS) return ips
+            cache[hostname]?.let { (ips, ts, gen) ->
+                if (gen == SmartDns.networkGeneration.get() &&
+                    System.currentTimeMillis() - ts < DNS_CACHE_MS
+                ) return ips
             }
             val mine = java.util.concurrent.CompletableFuture<List<InetAddress>>()
             val existing = inFlight.putIfAbsent(hostname, mine)
             if (existing != null) {
                 return try {
-                    existing.get()
+                    // Bounded waiter (manual DoH 3 s + bounded
+                    // system fallback 3 s): never hang a poster
+                    // lane on another thread's lookup.
+                    existing.get(8, TimeUnit.SECONDS)
+                } catch (e: java.util.concurrent.TimeoutException) {
+                    throw UnknownHostException(hostname).initCause(e)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw UnknownHostException(hostname).initCause(e)
                 } catch (e: java.util.concurrent.ExecutionException) {
                     throw (e.cause as? UnknownHostException)
                         ?: UnknownHostException(hostname).initCause(e.cause)
@@ -363,8 +378,16 @@ object PosterLoader {
             try {
                 val ips = primary.lookup(hostname)
                     .ifEmpty { throw UnknownHostException(hostname) }
-                if (cache.size > 512) cache.clear()
-                cache[hostname] = ips to System.currentTimeMillis()
+                if (cache.size > 512) {
+                    // Stalest slice, never clear-all.
+                    cache.entries.sortedBy { it.value.second }
+                        .take(cache.size - 448)
+                        .forEach { cache.remove(it.key) }
+                }
+                cache[hostname] = Triple(
+                    ips, System.currentTimeMillis(),
+                    SmartDns.networkGeneration.get(),
+                )
                 mine.complete(ips)
                 return ips
             } catch (t: Throwable) {
@@ -389,7 +412,9 @@ object PosterLoader {
         // (v2.8.9) Smart DNS Automatic shares the engine's
         // per-host resolver/scores. Context is set in
         // clientFor before this runs (see below).
-        if (mode == 9) return SmartDns
+        // Background lane: poster/title legs yield pool
+        // permits to foreground provider load.
+        if (mode == 9) return SmartDns.backgroundDns
         val provider = when (mode) {
             1 -> "https://dns.google/dns-query" to listOf("8.8.4.4", "8.8.8.8")
             2 -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1")
@@ -418,8 +443,11 @@ object PosterLoader {
                 .bootstrapDnsHosts(provider.second.map { InetAddress.getByName(it) })
                 .build()
         }
-        // (DNS audit) Manual DoH bounded fallback to system
-        // only when the chosen resolver cannot answer.
+        // Manual DoH fallback to system only when the
+        // chosen resolver cannot answer (kept, as before);
+        // (v2.11.1) the system leg is now bounded like the
+        // engine's, so a hanging ISP resolver cannot stall
+        // poster lookups past every other bound.
         val effective: Dns = if (provider == null) primary else object : Dns {
             override fun lookup(hostname: String): List<InetAddress> =
                 try {
@@ -427,7 +455,9 @@ object PosterLoader {
                         throw UnknownHostException(hostname)
                     }
                 } catch (e: Exception) {
-                    Dns.SYSTEM.lookup(hostname).ifEmpty {
+                    SmartDns.boundedSystemLookup(
+                        hostname, 3_000L,
+                    ).ifEmpty {
                         throw UnknownHostException(hostname)
                     }
                 }
@@ -496,6 +526,15 @@ object PosterLoader {
                 // them) for 7 days — a poisoned entry that could
                 // never heal. Non-image 200s keep the server's own
                 // cache headers (usually no-store).
+                // (v2.11.1) Automatic-mode connection-failure
+                // feedback, same as the engine client: poster
+                // connect failures demote/rotate the host's
+                // resolver. Manual modes untouched.
+                .addInterceptor(
+                    SmartDns.feedbackInterceptor {
+                        currentDnsMode() == 9
+                    },
+                )
                 .addNetworkInterceptor { chain ->
                     val resp = chain.proceed(chain.request())
                     val type = resp.header("Content-Type")
