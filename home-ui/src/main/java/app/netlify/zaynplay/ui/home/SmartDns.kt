@@ -5,7 +5,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
+import kotlinx.coroutines.ThreadContextElement
 import okhttp3.Dns
+import okhttp3.Interceptor
+import kotlin.coroutines.CoroutineContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
@@ -33,106 +36,89 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * (v2.8.9, reworked DNS audit) Smart DNS "Automatic"
+ * (v2.11.1, PIECE 1 DNS) Smart DNS "Automatic"
  * (Settings -> DNS over HTTPS, first row). Manual choices
- * never enter this object. Automatic is per-host with the
- * fixed owner order Google -> Cloudflare -> System ->
- * Quad9 -> AdGuard -> DNS.WATCH -> DNS.SB -> Canadian
- * Shield; a host's learned incumbent goes first, the rest
- * keep owner order.
+ * never enter this object.
  *
- * Why the old shape failed where a manual DNS worked
- * (proven from code, not guessed):
- *  1. Sequential chain, unbounded system leg: candidates
- *     were tried one at a time, each DoH capped 1.5 s but
- *     Dns.SYSTEM uncapped, sitting third in the chain. A
- *     hanging ISP resolver blocked Quad9/AdGuard/... for
- *     as long as Android took to give up, past caller call
- *     timeouts (e.g. CNC titles 7 s) — the working manual
- *     resolver was simply never reached in time.
- *  2. Half the manual budget: manual DoH gets 3 s, the
- *     Automatic candidate got 1.5 s, so a slow-but-working
- *     resolver that manual accepts was declared dead here.
- *  3. Lookup success was treated as usable: a resolver
- *     returning blocked/geo-shifted IPs "succeeded", became
- *     incumbent, and was cached forever (persisted, no
- *     TTL, no connection feedback). Manual choice of a
- *     different resolver returned different IPs and loaded.
- *  4. No single-flight and clear-all maps: 35 providers
- *     hitting one host each walked the whole chain in
- *     parallel, and crossing 512 incumbents / 1024 scores
- *     wiped ALL learned state at once.
- *  5. The background probe only ever probed the first
- *     non-incumbent (Google/Cloudflare) on an unbounded
- *     single-thread queue shared with persistence.
+ * Owner rule 2026-12-24: NO Google/Cloudflare-first
+ * priority. Automatic ordering is learned-best-first per
+ * network + host, with a provider hint (set by host code
+ * around provider calls, never required from plugins)
+ * and a network-global score as fallbacks:
+ * host score -> provider score -> network-global score
+ * -> cold probe. Scores are the persisted EWMA/failure
+ * records every leg already wrote; ordering now reads
+ * them. Anti-flapping hysteresis (SmartDnsScoring
+ * margin/dwell/cooldown + win streak) keeps a proven
+ * incumbent first unless a challenger is proven better
+ * by margin or the incumbent provably fails.
  *
- * New shape: hedged fallback. Candidate 0 launches at
- * once; each next candidate launches after a 500 ms
- * stagger (immediately when every launched candidate has
- * failed, or when the previous candidate's endpoint is
- * known-dead). First success wins, with a 300 ms grace
- * for an earlier candidate still in flight, so Google
- * keeps priority unless it is clearly slower/dead. Every
- * leg is bounded (DoH 2.5 s, system legs run on the pool
- * under the same overall 6.5 s deadline), one flight per
- * host is shared by all waiters, successes cache 60 s
- * tagged with the winning candidate, total failures
- * negative-cache 4 s, and a transport failure against a
- * returned answer rotates the host to the next resolver
- * in owner order (30 s cooldown) so the provider's retry
- * uses a different DNS instead of replaying dead IPs.
- * Learned incumbents expire after 24 h and scores decay,
- * so no failure poisons a host forever.
+ * Cold start (no learning for host/provider/network):
+ * bounded parallel probe — the first COLD_PROBE_WIDTH
+ * candidates launch together, the rest stagger in, and
+ * the rotating candidate set is chosen by hash of
+ * host+network so a 34-provider fan-out does not
+ * stampede the same three endpoints. First success
+ * wins; there is NO grace for any named resolver. Warm
+ * lookups launch the best/incumbent first alone and
+ * hedge on stagger/failure, with a short grace only to
+ * prefer that incumbent when it is still in flight.
+ * Every leg stays bounded (DoH 2.5 s, system legs on
+ * the isolated pool, whole flight 6.5 s), one flight
+ * per host is shared by all waiters, successes cache
+ * 60 s tagged with the winning candidate, total
+ * failures negative-cache 4 s, saturation never
+ * negative-caches and is never scored as a candidate
+ * failure. Connection-failure feedback demotes the
+ * answer's candidate and rotates to the best-known
+ * resolver for that host+network (not fixed-order-next).
+ * Incumbents expire after 24 h to the best-scored
+ * candidate, never back to a named seed.
  *
- * WiFi-vs-mobile (Alliance WiFi fails, mobile works):
- * nothing previously observed network changes, so answers
- * (60 s here, 5 min in the manual caches), incumbents,
- * scores, endpoint-dead marks and OkHttp connection pools
- * all rode across the switch, and learning flip-flopped
- * between networks. Now a default-network monitor
- * fingerprints the network (transport + validated + hash
- * of its DNS servers/private-DNS name; no SSID, no
- * location), incumbents/scores/demotions are learned
+ * Saturation / hang bounds (TEST1/2 lesson, kept and
+ * tightened): 8 hedged DoH legs in flight across ALL
+ * hosts with a reserve for new flights, a per-flight
+ * launched-leg cap (MAX_LEGS_PER_FLIGHT unless every
+ * launched leg failed), foreground (provider/cloud)
+ * leg priority over background (poster/title) legs so
+ * poster rails cannot starve provider load, isolated
+ * bounded system pool + hang breaker, single-flight,
+ * deferral inside the flight deadline instead of fake
+ * failure learning. Background legs still progress
+ * whenever no foreground flight is active.
+ *
+ * Pinned clearance hosts (net89.cc, mlsbd.co,
+ * movielinkbd.*) stay system-first ONLY while system
+ * works. A proven system lookup/connect failure opens
+ * a per-network poisoned cooldown (~30 min) during
+ * which best-scored DoH goes first (system last); after
+ * the cooldown system is retried first again. The
+ * v2.10.2 dead-host demotion keeps its shape (system
+ * alone first, bounded, 10 min), with score-ordered
+ * fallback instead of fixed order.
+ *
+ * WiFi-vs-mobile: a default-network monitor fingerprints
+ * the network (transport + validated + hash of its DNS
+ * servers/private-DNS name; no SSID, no location);
+ * incumbents/scores/demotions/poisoned marks are learned
  * per network, and a debounced change clears short-lived
- * state, bumps [networkGeneration] (manual caches check
- * it) and evicts registered connection pools. IPv6: OkHttp
- * 4.12 has no happy eyeballs and walks routes in answer
- * order, so a blackholed AAAA route on one network burns
- * connect timeouts before IPv4; after a connect failure
- * on a dual-stack answer the host (per network, 30 min)
- * gets IPv4-first ordering — all addresses kept, resolver
- * order otherwise untouched — and only a further failure
- * rotates the resolver. DoH bootstrap hosts stay IPv4
- * literals (IPv6 bootstrap blackholed in owner evidence);
- * a blocked bootstrap/SNI is a bounded candidate failure
- * and the hedge moves to the next resolver/system.
- *
- * Smart Bypass layers (TEST, owner-approved; no switch,
- * no UI, failure-driven only): hedged alternate resolvers
- * (above), IPv4-first family retry with symmetric drop
- * when IPv4-first itself fails, one alternate official
- * DoH endpoint for Cloudflare (https://1.1.1.1/dns-query,
- * Cloudflare-documented) when the hostname endpoint
- * fails fast (SNI/hostname block shape) inside the same
- * candidate budget, per-network relearn + pool eviction
- * on network change, and the existing mirror/host rescue
- * transforms + jsDelivr plugin-file alternate host in
- * their own paths. NOT bypass: no WARP/VPN/proxy relay,
- * no SNI/TLS tricks, no guessed mirror domains, no
- * IP-direct Host/SNI spoofing — an ISP that blocks the
- * content IP/SNI itself (not just DNS) still blocks it;
- * only a different network/relay could change that, and
- * no relay is implemented.
+ * state, bumps [networkGeneration] and evicts registered
+ * connection pools. IPv4-first family learning after a
+ * proven dual-stack connect failure is unchanged.
+ * DoH bootstrap hosts stay IPv4 literals; the Cloudflare
+ * alternate official endpoint (https://1.1.1.1/dns-query)
+ * is still tried once on a fast hostname-endpoint
+ * failure inside the same candidate budget. No
+ * WARP/VPN/proxy relay, no SNI/TLS tricks, no guessed
+ * mirrors — an ISP blocking the content IP/SNI itself
+ * still blocks it; only a different network/relay could
+ * change that, and no relay is implemented.
  *
  * Honest limits: this controls OkHttp DNS in the app/
- * poster/cloud clients only. It cannot control Cronet
- * (player), WebView (Cloudflare solve / plugin bypass),
- * or already-signed stream URLs. Clearance-bound plugin
- * hosts stay pinned to system DNS first (sequential,
- * bounded) so a resolver switch can never disturb a
- * plugin's own bypass state; the v2.10.2 dead-host
- * demotion likewise tries system alone first, bounded,
- * for 10 minutes before normal hedging resumes.
+ * poster/title/cloud clients only. It cannot control
+ * Cronet (player), WebView (Cloudflare solve / plugin
+ * bypass), plugin-internal DNS, or already-signed
+ * stream URLs. Player recovery is unchanged this piece.
  */
 object SmartDnsScoring {
     const val MARGIN = 0.70
@@ -212,10 +198,10 @@ object SmartDnsScoring {
 }
 
 object SmartDns : Dns {
-    // (v2.9.3 owner rule) Automatic priority is fixed:
-    // Google first, Cloudflare second, then smart others.
-    // Per-host failure demotion may move a host down this
-    // order; manual DNS modes never enter SmartDns.
+    // Candidate SET only — list position is NOT priority
+    // (owner rule 2026-12-24). Ordering comes from learned
+    // scores per network+host/provider, or the rotating
+    // cold probe. Manual DNS modes never enter SmartDns.
     val CANDIDATES = listOf(
         "google", "cloudflare", "system", "quad9",
         "adguard", "dnswatch", "dnssb", "canadianshield",
@@ -225,6 +211,19 @@ object SmartDns : Dns {
     // model in scripts/smart-dns-checks.js parses these
     // numbers from this file, so they cannot drift apart.
     const val STAGGER_MS = 500L
+    // Cold probe: first COLD_PROBE_WIDTH candidates launch
+    // together (rotating set by host+network hash), the
+    // rest stagger at COLD_STAGGER_MS. No named-resolver
+    // grace on a cold flight.
+    const val COLD_PROBE_WIDTH = 3
+    const val COLD_STAGGER_MS = 250L
+    // Per-flight launched-leg cap: one host may not hold
+    // more than this many legs in flight; further
+    // candidates launch only when every launched leg has
+    // failed, inside the same deadline.
+    const val MAX_LEGS_PER_FLIGHT = 4
+    // Pinned-host system-poisoned cooldown per network.
+    const val PINNED_POISONED_MS = 30 * 60_000L
     const val GRACE_MS = 300L
     const val CANDIDATE_BUDGET_MS = 2_500L
     const val SYSTEM_BUDGET_MS = 2_000L
@@ -244,7 +243,7 @@ object SmartDns : Dns {
     // across ALL hosts, and legs past the first three of a
     // flight may not consume the last LEG_RESERVE permits,
     // so a burst of 8-leg flights cannot starve a new
-    // host's Google/Cloudflare/system legs or overflow the
+    // host's first legs or overflow the
     // pool queue with stale work. A leg that cannot launch
     // yet is deferred inside its flight deadline, never
     // recorded as a candidate failure.
@@ -300,20 +299,6 @@ object SmartDns : Dns {
             h.startsWith("movielinkbd.") || h.contains(".movielinkbd.")
     }
 
-    /** Provider-preferred seed incumbent for a host. */
-    private fun seedFor(host: String): String {
-        val h = host.lowercase()
-        return when {
-            isPinnedSystem(h) -> "system"
-            h.endsWith("googlevideo.com") || h.endsWith("youtube.com") ||
-                h.endsWith("ytimg.com") -> "google"
-            // (v2.9.3) Every non-pinned host/provider seeds
-            // on Google; failure falls to Cloudflare, then
-            // the smart candidate order, per host.
-            else -> "google"
-        }
-    }
-
     private data class Answer(
         val ips: List<InetAddress>,
         val candidate: String,
@@ -359,6 +344,117 @@ object SmartDns : Dns {
     // "<networkKey>|<host>" like incumbents/demotions.
     private val familyPrefUntil = ConcurrentHashMap<String, Long>()
     private val lastFamilyAt = ConcurrentHashMap<String, Long>()
+    // Pinned hosts whose system answer/lookup provably
+    // failed on this network: best-scored DoH first until
+    // this expiry, then system is retried first.
+    private val pinnedPoisonedUntil =
+        ConcurrentHashMap<String, Long>()
+
+    // ---- Provider hint + leg lane (host-code context) ----
+    // Set by host code around its own provider calls via
+    // ProviderHintElement (a coroutine ThreadContextElement,
+    // so the hint follows the provider coroutine across
+    // dispatcher hops and is restored after). Plugins are
+    // never required to set it; a plugin spawning its own
+    // scope simply loses the hint and host+network learning
+    // applies exactly as before. No plugin ABI change.
+    private val providerHintLocal = ThreadLocal<String?>()
+
+    class ProviderHintElement(
+        private val hint: String?,
+    ) : ThreadContextElement<String?> {
+        companion object Key :
+            CoroutineContext.Key<ProviderHintElement>
+        override val key: CoroutineContext.Key<*> get() = Key
+        override fun updateThreadContext(
+            context: CoroutineContext,
+        ): String? {
+            val old = providerHintLocal.get()
+            providerHintLocal.set(hint)
+            return old
+        }
+        override fun restoreThreadContext(
+            context: CoroutineContext,
+            oldState: String?,
+        ) {
+            providerHintLocal.set(oldState)
+        }
+    }
+
+    fun providerHintElement(hint: String?): ProviderHintElement =
+        ProviderHintElement(
+            hint?.replace('|', '/')?.trim()
+                ?.takeIf { it.isNotBlank() }?.take(120),
+        )
+
+    private fun currentHint(): String? = providerHintLocal.get()
+
+    // Foreground = provider/cloud traffic (the load the
+    // owner sees fail); background = poster/title rails.
+    // Background legs defer to foreground legs for pool
+    // permits so a poster fan-out cannot starve provider
+    // load; with no foreground flight active they use the
+    // full pool. The lane is chosen by which Dns wrapper
+    // the client holds, never by plugins.
+    enum class Lane { FOREGROUND, BACKGROUND }
+    private val laneLocal = ThreadLocal<Lane?>()
+    private val foregroundFlights =
+        java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** Background-lane view of SmartDns for poster/title
+     * clients. Same learning, same bounds, lower leg
+     * priority. */
+    val backgroundDns: Dns = object : Dns {
+        override fun lookup(
+            hostname: String,
+        ): List<InetAddress> {
+            val old = laneLocal.get()
+            laneLocal.set(Lane.BACKGROUND)
+            try {
+                return this@SmartDns.lookup(hostname)
+            } finally {
+                laneLocal.set(old)
+            }
+        }
+    }
+
+    private fun currentLane(): Lane =
+        laneLocal.get() ?: Lane.FOREGROUND
+
+    /** Shared Automatic-mode transport feedback for the
+     * poster/title/cloud clients (the engine client keeps
+     * its identical interceptor in RequestsHelper). A DNS
+     * answer can resolve yet be unusable (blocked/
+     * geo-shifted IPs): on a connect/SSL/connect-timeout
+     * failure — never a plain lookup failure and never a
+     * cancellation — SmartDns demotes that candidate and
+     * rotates the host to its best-known resolver, so the
+     * retry uses a different DNS. Manual modes untouched:
+     * [isAutomatic] is checked per failure. */
+    fun feedbackInterceptor(
+        isAutomatic: () -> Boolean,
+    ): Interceptor = Interceptor { chain ->
+        try {
+            chain.proceed(chain.request())
+        } catch (e: java.io.IOException) {
+            val dnsSignal = e is java.net.ConnectException ||
+                e is javax.net.ssl.SSLException ||
+                (e is java.net.SocketTimeoutException &&
+                    e.message?.contains(
+                        "connect", ignoreCase = true,
+                    ) == true)
+            if (dnsSignal && isAutomatic() &&
+                !chain.call().isCanceled()
+            ) {
+                noteConnectionFailure(
+                    chain.request().url.host,
+                    sslFailure =
+                        e is javax.net.ssl.SSLException,
+                )
+            }
+            throw e
+        }
+    }
 
     /** Current network fingerprint (see class doc). Learned
      * state is keyed by it, so WiFi and mobile each keep
@@ -404,7 +500,7 @@ object SmartDns : Dns {
     // burst buffer: the old 24+160 shape let 8 legs/host
     // from a 35-provider/poster fan-out fill the queue with
     // work that was stale (past its flight deadline) before
-    // it started, then reject fresh hosts' Google legs as
+    // it started, then reject fresh hosts' first legs as
     // fake candidate failures. Saturation now defers a leg
     // inside its own flight instead (see hedge()).
     private val dnsExecutor = ThreadPoolExecutor(
@@ -470,7 +566,7 @@ object SmartDns : Dns {
                 // keyed per network ("<networkKey>|<host>").
                 // Older files keyed by host only (and before
                 // that, poisoned incumbents): drop once and
-                // relearn per network from the Google seed.
+                // relearn per network via the cold probe.
                 if (obj.optInt("priorityVersion", 0) >= 2104) {
                     val now = System.currentTimeMillis()
                     val inc = obj.optJSONObject("incumbents")
@@ -487,6 +583,15 @@ object SmartDns : Dns {
                     dem?.keys()?.forEach { host ->
                         val until = dem.optLong(host, 0L)
                         if (until > now) demotedUntil[host] = until
+                    }
+                    val poi = obj.optJSONObject(
+                        "pinnedPoisonedUntil",
+                    )
+                    poi?.keys()?.forEach { host ->
+                        val until = poi.optLong(host, 0L)
+                        if (until > now) {
+                            pinnedPoisonedUntil[host] = until
+                        }
                     }
                 }
                 val sc = if (obj.optInt("priorityVersion", 0) >= 2104) {
@@ -507,6 +612,7 @@ object SmartDns : Dns {
                 incumbents.clear()
                 incumbentAt.clear()
                 demotedUntil.clear()
+                pinnedPoisonedUntil.clear()
                 scores.clear()
             }
         }
@@ -718,6 +824,11 @@ object SmartDns : Dns {
                     .filter { it.value > now }
                     .take(128)
                     .forEach { (k, v) -> dem.put(k, v) }
+                val poi = JSONObject()
+                pinnedPoisonedUntil.entries
+                    .filter { it.value > now }
+                    .take(128)
+                    .forEach { (k, v) -> poi.put(k, v) }
                 val sc = JSONObject()
                 scores.entries
                     .sortedByDescending { it.value.updatedAtMs }
@@ -738,6 +849,7 @@ object SmartDns : Dns {
                         .put("incumbents", inc)
                         .put("incumbentAt", incAt)
                         .put("demotedUntil", dem)
+                        .put("pinnedPoisonedUntil", poi)
                         .put("scores", sc).toString(),
                 )
             } catch (e: Exception) {
@@ -828,13 +940,13 @@ object SmartDns : Dns {
     private fun scoreKey(host: String, candidate: String) =
         "$networkKey|$host|$candidate"
 
-    private fun recordScore(
-        host: String,
+    private fun recordScoreRaw(
+        keyHost: String,
         candidate: String,
         latencyMs: Long,
         success: Boolean,
     ) {
-        val key = scoreKey(host, candidate)
+        val key = scoreKey(keyHost, candidate)
         val now = System.currentTimeMillis()
         scores.compute(key) { _, prev ->
             SmartDnsScoring.record(prev, latencyMs, success, now)
@@ -846,6 +958,130 @@ object SmartDns : Dns {
                 .take(scores.size - 1280)
                 .forEach { scores.remove(it.key) }
         }
+    }
+
+    /** Record one leg outcome at every learning grain:
+     * this host, the provider hint (when host code set
+     * one), and the network-global aggregate. Ordering
+     * reads host -> provider -> global, so a provider's
+     * known-good resolver seeds its other hosts and a
+     * new provider on a known network starts from what
+     * works on that network — never from a named seed. */
+    private fun recordScore(
+        host: String,
+        candidate: String,
+        latencyMs: Long,
+        success: Boolean,
+        hint: String? = currentHint(),
+    ) {
+        recordScoreRaw(host, candidate, latencyMs, success)
+        if (!hint.isNullOrBlank()) {
+            recordScoreRaw(
+                "provider:$hint", candidate, latencyMs, success,
+            )
+        }
+        recordScoreRaw("*global*", candidate, latencyMs, success)
+    }
+
+    private fun effectiveScore(
+        host: String,
+        candidate: String,
+        hint: String?,
+    ): SmartDnsScoring.Score? =
+        scores[scoreKey(host, candidate)]
+            ?: hint?.takeIf { it.isNotBlank() }
+                ?.let { scores[scoreKey("provider:$it", candidate)] }
+            ?: scores[scoreKey("*global*", candidate)]
+
+    /** Rotating cold-probe order: deterministic per
+     * host+network, spread across the candidate set so a
+     * fan-out does not stampede the same endpoints. */
+    private fun coldOrder(host: String): List<String> {
+        val offset = Math.floorMod(
+            "$networkKey|$host".hashCode(), CANDIDATES.size,
+        )
+        return CANDIDATES.indices.map {
+            CANDIDATES[(offset + it) % CANDIDATES.size]
+        }
+    }
+
+    private data class OrderedCandidates(
+        val order: List<String>,
+        val cold: Boolean,
+        val incumbent: String?,
+    )
+
+    /**
+     * Learned-best-first ordering for one lookup.
+     * Cold (no score at any grain): rotating probe order.
+     * Warm: known candidates sorted by learned score
+     * (EWMA latency incl. failure penalty; endpoint-dead
+     * demoted last among known), unknown candidates after
+     * in cold-rotation order for exploration. A live
+     * incumbent stays first unless a challenger passes
+     * SmartDnsScoring.shouldSwitch hysteresis or the
+     * incumbent's endpoint is known-dead — anti-flapping.
+     */
+    private fun orderFor(
+        host: String,
+        hint: String?,
+    ): OrderedCandidates {
+        val now = System.currentTimeMillis()
+        val scored = CANDIDATES.mapNotNull { candidate ->
+            effectiveScore(host, candidate, hint)
+                ?.let { candidate to it }
+        }
+        if (scored.isEmpty()) {
+            return OrderedCandidates(
+                coldOrder(host), cold = true, incumbent = null,
+            )
+        }
+        val known = scored.sortedWith(
+            compareBy<Pair<String, SmartDnsScoring.Score>> {
+                if ((endpointDeadUntil[it.first] ?: 0L) > now) {
+                    1
+                } else {
+                    0
+                }
+            }.thenBy { it.second.ewmaMs }
+                .thenByDescending { it.second.samples },
+        ).map { it.first }
+        val unknown = coldOrder(host).filter { it !in known }
+        var order = known + unknown
+        var incumbent = incumbents[hostKey(host)]
+            ?.takeIf { it in CANDIDATES }
+        val learnedAt = incumbentAt[hostKey(host)] ?: 0L
+        if (incumbent != null && learnedAt > 0L &&
+            now - learnedAt > INCUMBENT_TTL_MS
+        ) {
+            // Expired incumbent: fall to best-scored,
+            // never back to a named seed.
+            incumbents.remove(hostKey(host))
+            incumbentAt.remove(hostKey(host))
+            incumbent = null
+        }
+        if (incumbent != null && order.first() != incumbent) {
+            val challenger = order.first()
+            val incumbentDead =
+                (endpointDeadUntil[incumbent] ?: 0L) > now
+            val provenBetter = SmartDnsScoring.shouldSwitch(
+                effectiveScore(host, incumbent, hint),
+                effectiveScore(host, challenger, hint),
+                now,
+            )
+            if (!incumbentDead && !provenBetter) {
+                order = listOf(incumbent) +
+                    order.filter { it != incumbent }
+            } else {
+                // Challenger proven better (or incumbent
+                // endpoint dead): it leads; learnFromWin
+                // confirms it as incumbent on success.
+                incumbent = challenger
+            }
+        }
+        return OrderedCandidates(
+            order, cold = false, incumbent = incumbent,
+        )
     }
 
     private fun switchIncumbent(host: String, candidate: String) {
@@ -880,7 +1116,7 @@ object SmartDns : Dns {
 
     /** CloudStream-parity demotion for one exact host: a
      * mirror base/master host whose child proved dead under
-     * Automatic (Google DoH first) is re-probed through the
+     * Automatic is re-probed through the
      * SYSTEM resolver — the resolver CloudStream's plugin
      * traffic uses by default — before the next loadLinks.
      * Failure-driven only (never a blanket pin: imgcdn
@@ -916,14 +1152,20 @@ object SmartDns : Dns {
      *     the resolver, evict the answer, and serve
      *     IPv4-first for [FAMILY_PREF_TTL_MS].
      *  2. Otherwise (SSL failure, single-family answer, or
-     *     IPv4-first already failed): rotate to the next
-     *     candidate in owner order, so the provider's retry
-     *     / next provider switch uses a different DNS
-     *     instead of replaying unusable IPs.
+     *     IPv4-first already failed): demote the answer's
+     *     candidate in score and rotate to the best-known
+     *     resolver for this host+network, so the provider's
+     *     retry uses a different, proven DNS instead of
+     *     replaying unusable IPs.
      * Rotation is bounded by a per-host cooldown so a
-     * genuinely down server cannot spin it. Pinned hosts
-     * keep system (clearance) and only lose the cached
-     * answer. Automatic-only is the caller's check.
+     * genuinely down server cannot spin it. Pinned hosts:
+     * a system answer that provably cannot connect opens
+     * the per-network poisoned cooldown (best-scored DoH
+     * first, system retried after ~30 min) instead of
+     * being trapped on a dead system answer forever; a
+     * failed escaped-DoH answer is score-demoted so the
+     * next order leads with a different resolver.
+     * Automatic-only is the caller's check.
      */
     fun noteConnectionFailure(
         hostname: String,
@@ -969,25 +1211,48 @@ object SmartDns : Dns {
                 familyPrefUntil.remove(hostKey(host))
             }
         }
-        // Pinned hosts: family ordering above is fine
-        // (same system resolver), rotation is not.
-        if (isPinnedSystem(host)) return
         synchronized(lastRotateAt) {
             if (now - (lastRotateAt[host] ?: 0L) <
                 ROTATE_COOLDOWN_MS
             ) return
             lastRotateAt[host] = now
         }
-        val current = answerCandidate ?: incumbents[hostKey(host)]
-            ?: seedFor(host)
+        val hint = currentHint()
+        if (isPinnedSystem(host)) {
+            // Escape a proven-dead system answer; demote a
+            // failed escaped answer. No incumbent switch:
+            // system-first resumes after the cooldown.
+            val failed = answerCandidate ?: "system"
+            recordScore(
+                host, failed,
+                SmartDnsScoring.FAILURE_PENALTY_MS.toLong(),
+                false, hint,
+            )
+            if (failed == "system") {
+                pinnedPoisonedUntil[hostKey(host)] =
+                    now + PINNED_POISONED_MS
+                Log.i(
+                    "SmartDns",
+                    "pinned system poisoned host=$host " +
+                        "net=$networkKey",
+                )
+                persist()
+            }
+            winStreak.remove(host)
+            return
+        }
+        val current = answerCandidate
+            ?: incumbents[hostKey(host)]
+            ?: orderFor(host, hint).order.first()
         recordScore(
             host, current,
-            SmartDnsScoring.FAILURE_PENALTY_MS.toLong(), false,
+            SmartDnsScoring.FAILURE_PENALTY_MS.toLong(),
+            false, hint,
         )
-        val next = CANDIDATES[
-            (CANDIDATES.indexOf(current).coerceAtLeast(0) + 1) %
-                CANDIDATES.size
-        ]
+        // Rotate to best-known (score order after the
+        // demotion above), never fixed-order-next.
+        val next = orderFor(host, hint).order
+            .firstOrNull { it != current } ?: current
         demotedUntil.remove(hostKey(host))
         winStreak.remove(host)
         switchIncumbent(host, next)
@@ -1088,13 +1353,12 @@ object SmartDns : Dns {
      * deadline). Deferral is the saturation safeguard: a
      * leg beyond the first three may not take the last
      * [LEG_RESERVE] leg permits while earlier legs of its
-     * own flight are still running, so new hosts' Google
+     * own flight are still running, so new hosts' first
      * legs always find capacity. The system leg runs on
      * the isolated system pool under pre-enqueue admission;
      * full slots / an open hang breaker produce a
      * saturated-skip task (never scored, never learned
-     * from) and the hedge moves to the next candidate in
-     * owner order. Permits are released by the task when
+     * from) and the hedge moves to the next candidate. Permits are released by the task when
      * the leg actually finishes — losing legs that outlive
      * their flight keep counting until their bounded
      * timeout, which is their real pool occupancy.
@@ -1106,9 +1370,24 @@ object SmartDns : Dns {
         legIndex: Int,
         allLaunchedDone: Boolean,
         abandonAtMs: Long,
+        lane: Lane = Lane.FOREGROUND,
     ): HedgeTask? {
         val task = HedgeTask(candidate, System.currentTimeMillis())
         if (candidate == "system") {
+            // Background system legs yield the last system
+            // slot to foreground flights (saturated-skip:
+            // never scored, hedge moves to the next
+            // candidate). With no foreground flight active
+            // background uses the full system pool.
+            if (lane == Lane.BACKGROUND &&
+                foregroundFlights.get() > 0 &&
+                systemPermits.availablePermits() <= 1
+            ) {
+                task.saturatedSkip = true
+                task.error = DnsSaturatedException(hostname)
+                task.doneAtMs = System.currentTimeMillis()
+                return task
+            }
             if (System.currentTimeMillis() < systemBreakerUntilMs ||
                 !systemPermits.tryAcquire()
             ) {
@@ -1158,6 +1437,20 @@ object SmartDns : Dns {
             legPermits.release()
             return null
         }
+        // Foreground priority: background (poster/title)
+        // legs may not take the last LEG_RESERVE+1 permits
+        // while a foreground flight is active, so provider
+        // load always finds capacity. Deferral is honest:
+        // the candidate is not consumed or scored, and the
+        // flight retries inside its deadline; when the
+        // foreground flight ends, background proceeds.
+        if (lane == Lane.BACKGROUND &&
+            foregroundFlights.get() > 0 &&
+            legPermits.availablePermits() <= LEG_RESERVE
+        ) {
+            legPermits.release()
+            return null
+        }
         try {
             dnsExecutor.execute {
                 Thread.interrupted()
@@ -1192,11 +1485,17 @@ object SmartDns : Dns {
      * only slow failures mark it known-dead, which merely
      * removes the stagger before the next candidate — the
      * candidate is still tried, in order. */
-    private fun recordLeg(host: String, task: HedgeTask) {
+    private fun recordLeg(
+        host: String,
+        task: HedgeTask,
+        hint: String? = null,
+    ) {
         if (task.startedAtMs == 0L || task.saturatedSkip) return
         val latency = (task.doneAtMs - task.startedAtMs)
             .coerceAtLeast(1L)
-        recordScore(host, task.candidate, latency, task.succeeded)
+        recordScore(
+            host, task.candidate, latency, task.succeeded, hint,
+        )
         if (task.succeeded) {
             endpointDeadUntil.remove(task.candidate)
         } else if (latency >= 1_200L) {
@@ -1206,23 +1505,34 @@ object SmartDns : Dns {
     }
 
     /**
-     * Hedged walk of [order] until first success (with
-     * priority grace) or [deadlineAtMs]. Returns the
-     * winning candidate to its answer; throws
-     * UnknownHostException when every candidate failed or
-     * the deadline passed. Learning: a winner whose
-     * earlier candidates all failed becomes incumbent at
-     * once; a winner that merely outran a still-pending
-     * earlier candidate must repeat [WIN_STREAK_TO_SWITCH]
-     * times before it displaces the incumbent.
+     * Hedged walk of [ordered] until first success or
+     * [deadlineAtMs]. Cold flight: first COLD_PROBE_WIDTH
+     * candidates launch together, the rest stagger at
+     * COLD_STAGGER_MS, first success wins with no grace
+     * for any named resolver. Warm flight: best/incumbent
+     * first alone, next candidates after STAGGER_MS (or
+     * immediately on failure / known-dead endpoint), and
+     * a GRACE_MS wait only to prefer the incumbent while
+     * it is still in flight. Per-flight cap: at most
+     * MAX_LEGS_PER_FLIGHT legs in flight; further
+     * candidates launch only when every launched leg has
+     * failed. Saturation defers a leg inside the deadline
+     * and is never scored. Learning: cold winner and a
+     * winner whose incumbent provably failed become
+     * incumbent at once; a winner that merely outran a
+     * pending incumbent needs the win streak plus
+     * hysteresis (see learnFromWin).
      */
     private fun hedge(
         host: String,
         hostname: String,
-        order: List<String>,
+        ordered: OrderedCandidates,
         deadlineAtMs: Long,
         learnIncumbent: Boolean,
+        hint: String? = null,
+        lane: Lane = Lane.FOREGROUND,
     ): Pair<String, List<InetAddress>> {
+        val order = ordered.order
         val tasks = ArrayList<HedgeTask>(order.size)
         var nextIndex = 0
         var nextLaunchAtMs = System.currentTimeMillis()
@@ -1233,58 +1543,87 @@ object SmartDns : Dns {
             val now = System.currentTimeMillis()
             val allLaunchedDone = tasks.isNotEmpty() &&
                 tasks.all { it.done }
-            if (nextIndex < order.size &&
-                (now >= nextLaunchAtMs || allLaunchedDone) &&
-                now < deadlineAtMs
+            val allLaunchedFailed = allLaunchedDone &&
+                tasks.none { it.succeeded }
+            // Per-flight cap: no new leg while
+            // MAX_LEGS_PER_FLIGHT legs are still in flight.
+            val capReached = tasks.count { !it.done } >=
+                MAX_LEGS_PER_FLIGHT
+            if (nextIndex < order.size && !capReached &&
+                (now >= nextLaunchAtMs || allLaunchedFailed) &&
+                now < deadlineAtMs &&
+                tasks.none { it.succeeded }
             ) {
                 val candidate = order[nextIndex]
                 val task = launchTask(
                     host, hostname, candidate, nextIndex,
-                    allLaunchedDone, deadlineAtMs,
+                    allLaunchedDone, deadlineAtMs, lane,
                 )
                 if (task != null) {
                     tasks += task
                     nextIndex++
                     val knownDead =
                         (endpointDeadUntil[candidate] ?: 0L) > now
-                    nextLaunchAtMs =
-                        now + if (knownDead) 0L else STAGGER_MS
+                    nextLaunchAtMs = now + when {
+                        knownDead -> 0L
+                        // Cold probe width launches together.
+                        ordered.cold &&
+                            nextIndex < COLD_PROBE_WIDTH -> 0L
+                        ordered.cold -> COLD_STAGGER_MS
+                        else -> STAGGER_MS
+                    }
                     continue
                 }
                 // Saturated: candidate NOT consumed. Fall
                 // through to the winner/deadline checks and
-                // the 15 ms sleep, then retry the same leg
-                // in owner order. A winner among launched
-                // legs still returns without waiting for
-                // capacity for legs it no longer needs.
+                // the 15 ms sleep, then retry the same leg.
+                // A winner among launched legs still returns
+                // without waiting for unneeded capacity.
             }
 
             val successes = tasks.filter { it.succeeded }
             if (successes.isNotEmpty()) {
                 if (firstSuccessAtMs == 0L) {
-                    firstSuccessAtMs = successes.minOf { it.doneAtMs }
+                    firstSuccessAtMs =
+                        successes.minOf { it.doneAtMs }
                 }
-                val best = successes.first() // earliest in order
-                val earlier = tasks.takeWhile { it !== best }
-                val earlierPending = earlier.any { !it.done }
-                // A saturated-skipped earlier leg never ran:
-                // like a pending leg, it must not let the
-                // winner displace the incumbent on no
-                // evidence (win-streak path instead). Grace
-                // timing still uses real pending only, so a
-                // skip never delays the winner.
-                val earlierUnproven = earlierPending ||
-                    earlier.any { it.saturatedSkip }
-                if (!earlierPending ||
+                // Earliest answer wins (order only breaks
+                // ties), except warm grace for incumbent.
+                val best = successes.minWithOrNull(
+                    compareBy<HedgeTask> { it.doneAtMs }
+                        .thenBy { order.indexOf(it.candidate) },
+                )!!
+                val incumbent = ordered.incumbent
+                val incumbentTask = incumbent?.let { inc ->
+                    tasks.firstOrNull { it.candidate == inc }
+                }
+                val graceApplies = !ordered.cold &&
+                    incumbent != null &&
+                    best.candidate != incumbent &&
+                    incumbentTask != null && !incumbentTask.done
+                if (!graceApplies ||
                     now - firstSuccessAtMs >= GRACE_MS ||
                     now >= deadlineAtMs
                 ) {
-                    tasks.filter { it.done }.forEach { recordLeg(host, it) }
+                    val winner = if (
+                        graceApplies &&
+                        incumbentTask?.succeeded == true
+                    ) {
+                        incumbentTask
+                    } else {
+                        successes.firstOrNull {
+                            it.candidate == incumbent
+                        } ?: best
+                    }
+                    tasks.filter { it.done }
+                        .forEach { recordLeg(host, it, hint) }
                     notePendingSystemHang(tasks)
                     if (learnIncumbent) {
-                        learnFromWin(host, order, best, earlierUnproven)
+                        learnFromWin(
+                            host, ordered, winner, tasks, hint,
+                        )
                     }
-                    return best.candidate to best.ips!!
+                    return winner.candidate to winner.ips!!
                 }
             } else if (nextIndex >= order.size &&
                 tasks.all { it.done }
@@ -1300,7 +1639,7 @@ object SmartDns : Dns {
             }
         }
         tasks.filter { it.done }.forEach {
-            recordLeg(host, it)
+            recordLeg(host, it, hint)
             if (it.error != null) lastError = it.error
         }
         notePendingSystemHang(tasks)
@@ -1334,36 +1673,60 @@ object SmartDns : Dns {
 
     private fun learnFromWin(
         host: String,
-        order: List<String>,
-        best: HedgeTask,
-        earlierPending: Boolean,
+        ordered: OrderedCandidates,
+        winner: HedgeTask,
+        tasks: List<HedgeTask>,
+        hint: String?,
     ) {
-        val incumbent = order.first()
-        if (best.candidate == incumbent) {
+        val incumbent = ordered.incumbent
+        if (incumbent != null && winner.candidate == incumbent) {
             winStreak.remove(host)
             // Refresh the incumbent's TTL on proven success.
             if (incumbents[hostKey(host)] == incumbent) {
-                incumbentAt[hostKey(host)] = System.currentTimeMillis()
+                incumbentAt[hostKey(host)] =
+                    System.currentTimeMillis()
             }
             return
         }
-        if (!earlierPending) {
-            // Every earlier candidate provably failed.
+        if (ordered.cold || incumbent == null) {
+            // Cold probe winner / first scored winner:
+            // proven best right now, becomes incumbent.
             winStreak.remove(host)
-            switchIncumbent(host, best.candidate)
+            switchIncumbent(host, winner.candidate)
             return
         }
+        val incumbentTask =
+            tasks.firstOrNull { it.candidate == incumbent }
+        val incumbentFailed = incumbentTask != null &&
+            incumbentTask.done && !incumbentTask.succeeded &&
+            !incumbentTask.saturatedSkip
+        if (incumbentFailed) {
+            // Incumbent provably failed: switch at once.
+            winStreak.remove(host)
+            switchIncumbent(host, winner.candidate)
+            return
+        }
+        // Winner merely outran a pending / saturated-
+        // skipped incumbent: anti-flapping — require the
+        // win streak AND hysteresis margin (or no incumbent
+        // score to defend) before displacing it.
         val streak = winStreak[host]
-        val count = if (streak?.first == best.candidate) {
+        val count = if (streak?.first == winner.candidate) {
             streak.second + 1
         } else {
             1
         }
-        if (count >= WIN_STREAK_TO_SWITCH) {
+        val now = System.currentTimeMillis()
+        val hysteresisOk = SmartDnsScoring.shouldSwitch(
+            effectiveScore(host, incumbent, hint),
+            effectiveScore(host, winner.candidate, hint),
+            now,
+        )
+        if (count >= WIN_STREAK_TO_SWITCH && hysteresisOk) {
             winStreak.remove(host)
-            switchIncumbent(host, best.candidate)
+            switchIncumbent(host, winner.candidate)
         } else {
-            winStreak[host] = best.candidate to count
+            winStreak[host] = winner.candidate to count
         }
     }
 
@@ -1404,13 +1767,52 @@ object SmartDns : Dns {
         host: String,
         hostname: String,
     ): List<InetAddress> {
+        val lane = currentLane()
+        if (lane == Lane.FOREGROUND) {
+            foregroundFlights.incrementAndGet()
+        }
+        try {
+            return doLookupInner(host, hostname, lane)
+        } finally {
+            if (lane == Lane.FOREGROUND) {
+                foregroundFlights.decrementAndGet()
+            }
+        }
+    }
+
+    private fun doLookupInner(
+        host: String,
+        hostname: String,
+        lane: Lane,
+    ): List<InetAddress> {
         val startMs = System.currentTimeMillis()
         val deadlineAtMs = startMs + DEADLINE_MS
+        val hint = currentHint()
         val pinned = isPinnedSystem(host)
         val demoted = (demotedUntil[hostKey(host)] ?: 0L) > startMs
+        val poisoned = pinned &&
+            (pinnedPoisonedUntil[hostKey(host)] ?: 0L) > startMs
+        if (poisoned) {
+            // Pinned escape: system provably failed on this
+            // network, so best-scored DoH leads and system
+            // is last, until the cooldown expires and
+            // system-first is retried.
+            val ordered = orderFor(host, hint)
+            val order = ordered.order.filter { it != "system" } +
+                "system"
+            val (winner, ips) = hedge(
+                host, hostname,
+                ordered.copy(order = order, incumbent = null),
+                deadlineAtMs,
+                learnIncumbent = false,
+                hint = hint, lane = lane,
+            )
+            return cacheAnswer(host, winner, ips)
+        }
         if (pinned || demoted) {
             // System alone first, bounded: clearance pin and
-            // dead-host demotion keep their exact meaning.
+            // dead-host demotion keep their meaning while
+            // system works.
             var systemSaturated = false
             try {
                 val ips = boundedSystemLookup(
@@ -1423,36 +1825,56 @@ object SmartDns : Dns {
                 )
                 recordScore(
                     host, "system",
-                    System.currentTimeMillis() - startMs, true,
+                    System.currentTimeMillis() - startMs,
+                    true, hint,
                 )
                 endpointDeadUntil.remove("system")
                 return cacheAnswer(host, "system", ips)
             } catch (e: Exception) {
                 // Saturation (all system slots held by hung
                 // lookups) is not a system-resolver failure:
-                // no score, no dead mark, and below it does
-                // not end a demotion or teach an incumbent.
+                // no score, no dead mark, no poisoned mark,
+                // and below it does not end a demotion or
+                // teach an incumbent.
                 systemSaturated = e is DnsSaturatedException
                 if (!systemSaturated) {
                     recordScore(
                         host, "system",
-                        System.currentTimeMillis() - startMs, false,
+                        System.currentTimeMillis() - startMs,
+                        false, hint,
                     )
-                    if (System.currentTimeMillis() - startMs >= 1_200L) {
+                    if (System.currentTimeMillis() - startMs >=
+                        1_200L
+                    ) {
                         endpointDeadUntil["system"] =
-                            System.currentTimeMillis() + ENDPOINT_DEAD_MS
+                            System.currentTimeMillis() +
+                            ENDPOINT_DEAD_MS
+                    }
+                    if (pinned) {
+                        // Proven system lookup failure: escape
+                        // to best-scored DoH for the cooldown,
+                        // then retry system first.
+                        pinnedPoisonedUntil[hostKey(host)] =
+                            System.currentTimeMillis() +
+                            PINNED_POISONED_MS
+                        persist()
                     }
                 }
             }
-            val rest = CANDIDATES.filter { it != "system" }
+            val ordered = orderFor(host, hint)
+            val rest = ordered.order.filter { it != "system" }
             val (winner, ips) = hedge(
-                host, hostname, rest, deadlineAtMs,
-                // Pinned: system stays first next time too.
-                // Demoted: system just failed, so the winner
-                // becomes the learned incumbent. Saturated:
-                // system never ran, so nothing is learned
-                // and the demotion stays for the next lookup.
+                host, hostname,
+                ordered.copy(order = rest, incumbent = null),
+                deadlineAtMs,
+                // Pinned: system stays first next time
+                // (after any poisoned cooldown). Demoted:
+                // system just failed, so the winner becomes
+                // the learned incumbent. Saturated: system
+                // never ran, so nothing is learned and the
+                // demotion stays for the next lookup.
                 learnIncumbent = !pinned && !systemSaturated,
+                hint = hint, lane = lane,
             )
             if (demoted && !pinned && !systemSaturated) {
                 demotedUntil.remove(hostKey(host))
@@ -1461,22 +1883,11 @@ object SmartDns : Dns {
             return cacheAnswer(host, winner, ips)
         }
 
-        var incumbent = incumbents[hostKey(host)] ?: seedFor(host)
-        val learnedAt = incumbentAt[hostKey(host)] ?: 0L
-        if (incumbent != seedFor(host) && learnedAt > 0L &&
-            startMs - learnedAt > INCUMBENT_TTL_MS
-        ) {
-            // Stale learning from another network/day:
-            // re-prove from the Google seed.
-            incumbent = seedFor(host)
-            incumbents.remove(hostKey(host))
-            incumbentAt.remove(hostKey(host))
-        }
-        val order = (listOf(incumbent) +
-            CANDIDATES.filter { it != incumbent }).distinct()
+        val ordered = orderFor(host, hint)
         val (winner, ips) = hedge(
-            host, hostname, order, deadlineAtMs,
+            host, hostname, ordered, deadlineAtMs,
             learnIncumbent = true,
+            hint = hint, lane = lane,
         )
         return cacheAnswer(host, winner, ips)
     }
