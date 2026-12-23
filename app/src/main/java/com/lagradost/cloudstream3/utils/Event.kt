@@ -37,7 +37,11 @@ class Event<T> {
         for (observer in snapshot) {
             try {
                 observer(value)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // (v2.11.2 F16) Error isolation too: a plugin
+                // observer throwing NoClassDefFoundError /
+                // AbstractMethodError must not skip later
+                // observers or break the host.
                 android.util.Log.e("Event", "observer threw: ${e.javaClass.simpleName}: ${e.message}")
             }
         }
@@ -67,7 +71,11 @@ class EmptyEvent {
         for (observer in snapshot) {
             try {
                 observer.run()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // (v2.11.2 F16) Error isolation too: a plugin
+                // observer throwing NoClassDefFoundError /
+                // AbstractMethodError must not skip later
+                // observers or break the host.
                 android.util.Log.e("Event", "observer threw: ${e.javaClass.simpleName}: ${e.message}")
             }
         }
