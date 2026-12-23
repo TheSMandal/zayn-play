@@ -452,6 +452,10 @@ class ZaynPlayer(
     private var currentSubtitleText: String? = null
     private var currentSubtitleLang: String? = null
     private var currentSubtitleUrl: String? = null
+    // (v2.11.2) Provider headers for the attached subtitle URL,
+    // routed only to that exact URI (see mediaSourceFactoryFor).
+    @Volatile
+    private var currentSubtitleHeaders: Map<String, String> = emptyMap()
     // (v1.0.22 B) Last KNOWN audio/subtitle inventory, cached from onTracksChanged (main thread) so the bridge thread can read it without touching the player. Null = no tracks reported for the current item yet.
     @Volatile private var lastTracksJson: JSONObject? = null
     private var tickerRunning = false
@@ -3022,7 +3026,73 @@ class ZaynPlayer(
         } else {
             playFactory
         }
-        return DefaultDataSource.Factory(context, cachedFactory)
+        val baseFactory = DefaultDataSource.Factory(context, cachedFactory)
+        // (v2.11.2) Provider subtitle headers: requests for the
+        // exact attached subtitle URI go through an OkHttp factory
+        // carrying the provider's subtitle headers (its UA wins);
+        // every other request (manifest/segments/license) keeps
+        // the link factory untouched. No headers = no wrapper,
+        // byte-identical to before.
+        val subUrl = currentSubtitleUrl
+        val subHeaders = currentSubtitleHeaders
+        if (subUrl.isNullOrBlank() || subHeaders.isEmpty()) return baseFactory
+        val subUa = subHeaders.entries
+            .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+        val subFactory = OkHttpDataSource.Factory(playerHttpClient())
+            .setUserAgent(subUa ?: USER_AGENT)
+            .setDefaultRequestProperties(
+                subHeaders.filterKeys {
+                    !it.equals("user-agent", ignoreCase = true)
+                },
+            )
+        EngineLogger.log(
+            "player",
+            "subtitle headers routed keys=${subHeaders.keys.sorted().joinToString(",")}",
+        )
+        return SubtitleHeadersDataSourceFactory(baseFactory, subFactory, subUrl)
+    }
+
+    /** (v2.11.2) Routes only the exact subtitle URI to the
+     * subtitle-headers factory; everything else delegates. */
+    private class SubtitleHeadersDataSource(
+        private val base: DataSource.Factory,
+        private val subtitle: DataSource.Factory,
+        private val subtitleUrl: String,
+    ) : DataSource {
+        private var delegate: DataSource? = null
+        private val listeners = mutableListOf<TransferListener>()
+        override fun addTransferListener(transferListener: TransferListener) {
+            listeners.add(transferListener)
+            delegate?.addTransferListener(transferListener)
+        }
+        override fun open(dataSpec: DataSpec): Long {
+            val chosen = (if (dataSpec.uri.toString() == subtitleUrl) {
+                subtitle
+            } else {
+                base
+            }).createDataSource()
+            listeners.forEach { chosen.addTransferListener(it) }
+            delegate = chosen
+            return chosen.open(dataSpec)
+        }
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            delegate?.read(buffer, offset, length) ?: -1
+        override fun getUri(): Uri? = delegate?.uri
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            delegate?.responseHeaders ?: emptyMap()
+        override fun close() {
+            delegate?.close()
+            delegate = null
+        }
+    }
+
+    private class SubtitleHeadersDataSourceFactory(
+        private val base: DataSource.Factory,
+        private val subtitle: DataSource.Factory,
+        private val subtitleUrl: String,
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            SubtitleHeadersDataSource(base, subtitle, subtitleUrl)
     }
 
     /** (v2.1.72 SonyLIV) The media source for one link, DRM-aware.
@@ -3117,6 +3187,7 @@ class ZaynPlayer(
         preferredAudioLang: String? = null,
         subtitleStyle: org.json.JSONObject? = null,
         softwareDecoding: String = "auto",
+        subtitleHeaders: Map<String, String> = emptyMap(),
     ) {
         // (v1.0.13 P2-B T1) Log every player.play() entry (token-redacted):
         // a second play path, if one exists, becomes visible here.
@@ -3221,6 +3292,7 @@ class ZaynPlayer(
             currentSubtitleText = subtitleText
             currentSubtitleLang = subtitleLang
             currentSubtitleUrl = subtitleUrl
+            currentSubtitleHeaders = if (subtitleUrl != null) subtitleHeaders else emptyMap()
             lastTracksJson = null
             currentSubtitleStyle = subtitleStyle
             // A new title must not keep the previous title's subtitle
@@ -3758,15 +3830,22 @@ class ZaynPlayer(
     }
 
     /** (v1.0.22 B) Attach a provider subtitle URL to the current item, keeping position (mirror of setSubtitleText). */
-    fun setSubtitleUrl(url: String?, lang: String?) {
+    fun setSubtitleUrl(
+        url: String?,
+        lang: String?,
+        headers: Map<String, String> = emptyMap(),
+    ) {
         mainHandler.post {
             val p = player ?: return@post
             val link = currentLink ?: return@post
             // (v1.0.28 E-F3) Dedupe: same URL + language already active.
-            if (url == currentSubtitleUrl && lang == currentSubtitleLang && currentSubtitleText == null) return@post
+            if (url == currentSubtitleUrl && lang == currentSubtitleLang &&
+                currentSubtitleText == null && headers == currentSubtitleHeaders
+            ) return@post
             currentSubtitleText = null
             currentSubtitleUrl = url
             currentSubtitleLang = lang
+            currentSubtitleHeaders = headers
             val pos = p.currentPosition
             // (v2.1.50) playWhenReady, not isPlaying: a buffering
             // stream (isPlaying=false) must resume after the rebuild,
@@ -3792,6 +3871,7 @@ class ZaynPlayer(
             currentSubtitleText = null
             currentSubtitleUrl = null
             currentSubtitleLang = null
+            currentSubtitleHeaders = emptyMap()
             onEvent("subtitleCues", JSONObject().put("text", ""))
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
             if (hadExternal) {
@@ -3817,6 +3897,7 @@ class ZaynPlayer(
             currentSubtitleText = text
             currentSubtitleUrl = null
             currentSubtitleLang = lang
+            currentSubtitleHeaders = emptyMap()
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
             val pos = p.currentPosition
             val wasPlaying = p.playWhenReady
