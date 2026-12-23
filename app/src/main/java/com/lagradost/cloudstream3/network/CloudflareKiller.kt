@@ -11,6 +11,8 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -32,13 +34,21 @@ class CloudflareKiller : Interceptor {
         const val TAG = "CloudflareKiller"
         private val ERROR_CODES = listOf(403, 503)
         private val CLOUDFLARE_SERVERS = listOf("cloudflare-nginx", "cloudflare")
-        private val solveLocks = ConcurrentHashMap<String, Any>()
+        // (v2.11.2 F5) Solve queues are bounded semaphores, not
+        // monitors: a waiter used to block in synchronized()
+        // indefinitely (cancellation and OkHttp call timeouts
+        // cannot interrupt a monitor wait), so a queue of
+        // challenged hosts serialised at up to 25-60 s each and
+        // looked like a hang. Waiters now give up after a bounded
+        // wait and return the real challenge response; the solve
+        // itself, cooldown and recheck semantics are unchanged.
+        private val solveLocks = ConcurrentHashMap<String, Semaphore>()
         // (v2.1.94) One WebView solve at a time process-wide, and a
         // host whose solve just failed is not re-solved for a while:
         // plain 403s from Cloudflare-fronted CDNs (hotlink/geo/WAF)
         // used to each block a dispatcher thread in a 60 s WebView
         // solve, starving feed/details/poster traffic app-wide.
-        private val globalSolveLock = Any()
+        private val globalSolveLock = Semaphore(1, true)
         private val failedSolveUntil = ConcurrentHashMap<String, Long>()
         private const val FAILED_SOLVE_COOLDOWN_MS = 5L * 60L * 1000L
         private val CHALLENGE_MARKERS = listOf(
@@ -220,7 +230,8 @@ class CloudflareKiller : Interceptor {
             } else null
         response.close()
         if (saved != null) savedCookies.remove(host)
-        val lock = solveLocks.getOrPut(host) { Any() }
+        val lock = solveLocks.getOrPut(host) { Semaphore(1, true) }
+        var queueTimedOut = false
         fun solveOnce(): Map<String, String>? {
             // (v2.6.1) Recheck the failed-solve cooldown INSIDE
             // the lock: waiters queued behind a failed solve each
@@ -234,8 +245,40 @@ class CloudflareKiller : Interceptor {
             // one: a fresh tapped Play (linkResolve) still
             // re-solves exactly as before.
             val cooldownBeforeWait = failedSolveUntil[host] ?: 0L
-            return synchronized(lock) {
-                savedCookies[host] ?: synchronized(globalSolveLock) {
+            // Bounded queue wait: a tapped Play (linkResolve) may
+            // wait out one in-flight solve; background traffic
+            // gives up quickly instead of piling up behind it.
+            val waitDeadlineMs = System.currentTimeMillis() +
+                if (linkResolve) 70_000L else 6_000L
+            fun acquireBounded(sem: Semaphore): Boolean {
+                val remaining = waitDeadlineMs - System.currentTimeMillis()
+                if (remaining <= 0L) return false
+                return try {
+                    sem.tryAcquire(remaining, TimeUnit.MILLISECONDS)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    false
+                }
+            }
+            if (!acquireBounded(lock)) {
+                queueTimedOut = true
+                EngineLogger.log(
+                    "bridge",
+                    "cloudflare solve queue timeout host=$host linkResolve=$linkResolve",
+                )
+                return savedCookies[host]
+            }
+            try {
+                return savedCookies[host] ?: run {
+                    if (!acquireBounded(globalSolveLock)) {
+                        queueTimedOut = true
+                        EngineLogger.log(
+                            "bridge",
+                            "cloudflare global solve queue timeout host=$host linkResolve=$linkResolve",
+                        )
+                        return@run savedCookies[host]
+                    }
+                    try {
                     savedCookies[host] ?: run {
                         val cooldownNow = failedSolveUntil[host] ?: 0L
                         if (cooldownNow > cooldownBeforeWait &&
@@ -258,7 +301,12 @@ class CloudflareKiller : Interceptor {
                             solved
                         }
                     }
+                    } finally {
+                        globalSolveLock.release()
+                    }
                 }
+            } finally {
+                lock.release()
             }
         }
         val cookies = solveOnce()
@@ -323,8 +371,10 @@ class CloudflareKiller : Interceptor {
                 System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
             return@runBlocking retryResp
         }
-        failedSolveUntil[host] =
-            System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
+        if (!queueTimedOut) {
+            failedSolveUntil[host] =
+                System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
+        }
         challengeFallback ?: chain.proceed(request)
     }
 
