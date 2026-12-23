@@ -28,10 +28,10 @@ const worker = read('cloud/worker.js');
 const readme = read('README.md');
 
 check('version 2.10.2/3002',
-  read('app/build.gradle.kts').includes('versionCode = 3100') &&
-  read('app/build.gradle.kts').includes('versionName = "2.11.0"'));
-check('readme badge 2.11.0', readme.includes('badge/version-2.11.0'));
-check('worker version marker', worker.includes('version: "2.10.2"'));
+  read('app/build.gradle.kts').includes('versionCode = 3101') &&
+  read('app/build.gradle.kts').includes('versionName = "2.11.1"'));
+check('readme badge 2.11.1', readme.includes('badge/version-2.11.1'));
+check('worker version marker', worker.includes('version: "2.11.1"'));
 check('changelog generic, no admin/ban mention',
   !/admin|ban/i.test(readme.slice(
     readme.indexOf("## What's new in v2.10.2"),
