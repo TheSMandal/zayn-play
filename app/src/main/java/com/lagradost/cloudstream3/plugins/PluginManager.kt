@@ -434,18 +434,31 @@ object PluginManager {
 
     private val LOCAL_PLUGINS_PATH = CLOUD_STREAM_FOLDER + "plugins"
 
+    // Diagnostic only, written by concurrent loads: volatile so a
+    // reader never sees a stale/torn value. Last writer wins, as
+    // before — it names A plugin currently loading, not THE one.
+    @Volatile
     var currentlyLoading: String? = null
 
+    // (v2.11.2 F4) Concurrent registries. Boot loads 4 plugins in
+    // parallel while on-demand load/unload/update/repair can overlap
+    // from other threads; the old plain LinkedHashMap/HashMap were
+    // read unsynchronized (containsKey/get/size from engine threads)
+    // while other threads mutated them — lost entries, stale reads,
+    // ConcurrentModificationException, corrupted buckets. Declared
+    // types stay MutableMap (plugin ABI); identity (===) checks in
+    // cleanup/unload are unchanged, and the existing synchronized
+    // blocks around compound check-then-remove stay as they are.
     // Maps filepath to plugin
     val plugins: MutableMap<String, BasePlugin> =
-        LinkedHashMap<String, BasePlugin>()
+        ConcurrentHashMap<String, BasePlugin>()
 
     // Maps urls to plugin
     val urlPlugins: MutableMap<String, BasePlugin> =
-        LinkedHashMap<String, BasePlugin>()
+        ConcurrentHashMap<String, BasePlugin>()
 
     private val classLoaders: MutableMap<ClassLoader, BasePlugin> =
-        HashMap<ClassLoader, BasePlugin>()
+        ConcurrentHashMap<ClassLoader, BasePlugin>()
 
     var loadedLocalPlugins = false
         private set
@@ -959,6 +972,21 @@ object PluginManager {
         // (v0.2.9) Fix G: set when the old version is evicted below, so
         // the catch knows this load was a RELOAD (see there).
         var evictedOldVersion = false
+        // (v2.11.2 F1 diagnosis) Per-plugin boot timing: one start
+        // line here, one finish line in the finally below — bounded
+        // (2 lines per load attempt, EngineLogger rings cap at
+        // 500/200 and redact), no paths/URLs/account data, only the
+        // plugin internal name + file basename already logged on
+        // every load. If a plugin ever wedges boot in non-cooperative
+        // code, its start line is present and its finish line never
+        // arrives, which names it in a phone log. Logging only: no
+        // gate, timeout, or abandonment is added around plugin code.
+        val bootLoadStartMs = System.currentTimeMillis()
+        var bootLoadOk = false
+        EngineLogger.logPerf(
+            "boot",
+            "plugin-load start name=${data.internalName} file=${file.name}",
+        )
 
         return try {
             // In case of Android 14+ then: ART refuses a WRITABLE dex
@@ -1286,6 +1314,7 @@ object PluginManager {
             lastLoadError = null
             lastLoadDetail = null
             currentlyLoading = null
+            bootLoadOk = true
             Triple(true, null, null)
         } catch (e: Throwable) {
             // (v0.2.2) Map the failure to a stable code so the UI can say
@@ -1356,6 +1385,15 @@ object PluginManager {
             }
             currentlyLoading = null
             Triple(false, lastLoadError, lastLoadDetail)
+        } finally {
+            // (v2.11.2 F1 diagnosis) Finish line for every load
+            // attempt, including early returns and cancellation.
+            EngineLogger.logPerf(
+                "boot",
+                "plugin-load finish name=${data.internalName} file=${file.name} " +
+                    "ms=${System.currentTimeMillis() - bootLoadStartMs} ok=$bootLoadOk " +
+                    "apis=${apiCountFor(filePath)}",
+            )
         }
     }
 
