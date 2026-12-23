@@ -69,6 +69,14 @@ class ZaynCloud(
         val mode = EngineApp.dnsMode
         cachedClient?.let { if (it.first == mode) return it.second }
         val built = OkHttpClient.Builder()
+            // (v2.11.1) Automatic-mode connection-failure
+            // feedback, same as the engine client; manual
+            // modes (incl. system fallback below) untouched.
+            .addInterceptor(
+                SmartDns.feedbackInterceptor {
+                    EngineApp.dnsMode == 9
+                },
+            )
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
