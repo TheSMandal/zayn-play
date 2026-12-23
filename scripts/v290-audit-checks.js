@@ -105,12 +105,12 @@ check('CNC cheap failure falls to Details load', !hvm.includes('isCheapTitleCard
 check('CNC browse viewport', bvm.includes('fun prioritizeVisibleTitles') && list.includes('prioritizeVisibleTitles(visibleBlank)'));
 
 // DNS
-check('DNS seed google', smart.includes('else -> "google"'));
+check('DNS no google seed (learned-best-first)', !smart.includes('seedFor') && smart.includes('orderFor'));
 check('DNS unpin imgcdn', !smart.includes('h == "imgcdn.kim"'));
-check('DNS demote dead incumbent', smart.includes('learnFromWin') && smart.includes('switchIncumbent(host, best.candidate)'));
+check('DNS demote dead incumbent', smart.includes('learnFromWin') && smart.includes('switchIncumbent(host, winner.candidate)'));
 check('DNS broken switch gate', smart.includes('incumbentBroken'));
 check('DNS answer cache 60s + clear', smart.includes('const val ANSWER_TTL_MS = 60_000L') && smart.includes('fun clearAnswerCache'));
-check('DNS manual fallback', doh.includes('class FallbackDns') && poster.includes('Manual DoH bounded fallback'));
+check('DNS manual fallback', doh.includes('class FallbackDns') && poster.includes('boundedSystemLookup('));
 check('DNS cloudflare ipv4 bootstrap', !doh.includes('2606:4700') && !poster.includes('2606:4700'));
 check('DNS cloud automatic wired', cloud.includes('9 -> {') && cloud.includes('dns(SmartDns)'));
 check('DNS poster default automatic', poster.includes('dnsMode: Int = 9'));
