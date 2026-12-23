@@ -70,7 +70,7 @@ check('details-ui-bounded-40s', browseVm.includes('160_000L else 40_000L'));
 check('details-reveal-cap-1500ms', detailsScreen.includes('delay(1_500L)'));
 check('title-heal-concurrency-4', titleEnrich.includes('CONCURRENCY = 4'));
 check('title-heal-scan-skips-known', titleEnrich.includes('alreadyKnown'));
-check('preload-distance-1-to-3', homeVm.includes('(1..3).flatMap'));
+check('preload-approved-prev-next-only', homeVm.includes('providers.getOrNull(idx - 1)') && homeVm.includes('providers.getOrNull(idx + 1)') && !homeVm.includes('(1..3).flatMap'));
 check('preload-negative-cache', homeVm.includes('prefetchNegativeUntil'));
 check('preload-whole-feed-bounded', homeVm.includes('sectionCount <= 1') && homeVm.includes('"homeFeed"'));
 const cfKiller = read('app/src/main/java/com/lagradost/cloudstream3/network/CloudflareKiller.kt');
