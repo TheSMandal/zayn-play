@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.11.0-00C2A8.svg" alt="Version 2.11.0" />
+  <img src="https://img.shields.io/badge/version-2.11.1-00C2A8.svg" alt="Version 2.11.1" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,15 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.11.1
+
+- Smart DNS Automatic now learns which DNS works best
+  for each provider, host and network, and tries that
+  one first — no fixed DNS priority.
+- Providers load more reliably when switching between
+  Wi-Fi and mobile data.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.11.0
 
 - See All now opens the exact section you tapped,
@@ -136,17 +145,3 @@ official website, and check the hash matches the release notes.
 - Sync writes less often when nothing changed, so
   the app stays faster and quieter in the background.
 - Stability and bug fixes throughout.
-
-## What's new in v2.10.1
-
-- Provider ON/OFF state now matches exactly everywhere:
-  every profile shows the same providers, the same
-  switches and the same counts, with no duplicate or
-  phantom provider rows.
-- Turning providers ON or OFF for another profile now
-  seeds that profile correctly, and changes made while
-  offline apply in full when the app comes back online.
-- Deleted repositories and removed providers stay
-  deleted across sync, profiles and restores.
-- Stability and bug fixes throughout.
-
