@@ -63,7 +63,6 @@ import kotlinx.serialization.Serializable
 import java.nio.ByteBuffer
 import java.io.File
 import java.io.IOException
-import java.io.InputStreamReader
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
 
@@ -111,6 +110,35 @@ const val PLUGIN_VERSION_ALWAYS_UPDATE = -1
 object PluginManager {
     // Prevent multiple writes at once
     val lock = Mutex()
+
+    // (v2.11.4 F9) Hard size bounds for plugin payloads. A
+    // real .cs3 is a few MB; 64 MB is far above any shipped
+    // provider and bounds disk fill (download stream, local
+    // copy) and decompressed-dex RAM (zip-bomb) alike. The
+    // manifest is a small JSON header: 1 MB is generous.
+    const val MAX_PLUGIN_BYTES: Long = 64L * 1024 * 1024
+    private const val MAX_MANIFEST_BYTES: Long = 1024L * 1024
+
+    /** Read at most [cap] bytes; one byte past the cap is an
+     * IOException, never a silently truncated payload. */
+    private fun readBounded(
+        input: java.io.InputStream,
+        cap: Long,
+    ): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > cap) {
+                throw IOException("plugin payload exceeds $cap bytes")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
 
     // (v0.2.7) One lock per plugin file, covering BOTH the download
     // and the load of that file. (v0.2.8 NOTE: the v0.2.7 theory that
@@ -727,8 +755,22 @@ object PluginManager {
         // Make sure all local plugins are fully refreshed.
         removeKey(PLUGINS_KEY_LOCAL)
 
+        // (v2.11.4 F8) Same concurrency bound as the online
+        // boot load above: local .cs3 loads hold whole dex
+        // bytes in RAM, so an unbounded amap over many/large
+        // local plugins spiked CPU/RAM at boot. Order is
+        // unchanged (alphabetical); only admission is capped.
+        val localLoadGate = Semaphore(4)
         sortedPlugins?.sortedBy { it.name }?.amap { file ->
+          localLoadGate.withPermit {
             try {
+                // (v2.11.4 F9) A local plugin past the hard cap
+                // is never copied/loaded (disk + dex RAM bound,
+                // same cap as downloads); other plugins proceed.
+                if (file.length() > MAX_PLUGIN_BYTES) {
+                    Log.e(TAG, "Local plugin too large, skipped: ${file.name} (${file.length()} B)")
+                    EngineLogger.log("load", "local plugin too large skipped ${file.name} bytes=${file.length()}")
+                } else {
                 val destinationFile = File(pluginDirectory, file.name)
 
                 // Only copy the file if the destination file doesn't exist or if it
@@ -749,10 +791,12 @@ object PluginManager {
 
                 // Load the plugin after it has been copied
                 maybeLoadPlugin(context, destinationFile)
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to copy the file")
                 logError(t)
             }
+          }
         }
 
         loadedLocalPlugins = true
@@ -867,10 +911,16 @@ object PluginManager {
                 null
             } else {
                 try {
+                    // (v2.11.4 F9) Bounded manifest read: a
+                    // hostile/broken zip entry must not OOM the
+                    // loader via an uncapped readText().
                     z.getInputStream(entry).use { stream ->
-                        InputStreamReader(stream).use { reader ->
-                            parseJson<BasePlugin.Manifest>(reader.readText())
-                        }
+                        parseJson<BasePlugin.Manifest>(
+                            String(
+                                readBounded(stream, MAX_MANIFEST_BYTES),
+                                Charsets.UTF_8,
+                            ),
+                        )
                     }
                 } catch (e: Exception) {
                     lastLoadError = "bad_manifest"
@@ -926,8 +976,19 @@ object PluginManager {
                             "multidex ${file.name}: ${dexEntries.joinToString(",") { it.name }}",
                         )
                     }
+                    // (v2.11.4 F9) Decompressed-dex cap across
+                    // ALL entries: a zip-bomb dex OOMed the
+                    // loader (x4 concurrent boot loads) via
+                    // uncapped readBytes(). Entry size hints
+                    // are not trusted; the stream itself is
+                    // counted against the remaining budget.
+                    var dexBudget = MAX_PLUGIN_BYTES
                     dexEntries.map { entry ->
-                        z.getInputStream(entry).use { it.readBytes() }
+                        val bytes = z.getInputStream(entry).use {
+                            readBounded(it, dexBudget)
+                        }
+                        dexBudget -= bytes.size
+                        bytes
                     }
                 }
             }
