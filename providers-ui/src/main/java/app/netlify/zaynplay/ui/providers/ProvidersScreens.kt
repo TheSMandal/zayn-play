@@ -241,7 +241,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 pal,
                 if (state.refreshChecking) ProvidersStrings.refreshing(bn)
                 else ProvidersStrings.refresh(bn),
-                enabled = !state.refreshChecking && state.repos.isNotEmpty(),
+                enabled = !state.refreshChecking && !state.updateChecking && state.repos.isNotEmpty(),
                 modifier = Modifier.weight(1f),
                 tileColors = ZaynTiles.providers,
             ) { vm.runRepoRefresh() }
@@ -249,7 +249,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 pal,
                 if (state.updateChecking) ProvidersStrings.updating(bn)
                 else ProvidersStrings.update(bn),
-                enabled = !state.updateChecking && state.repos.isNotEmpty(),
+                enabled = !state.updateChecking && !state.refreshChecking && state.repos.isNotEmpty(),
                 modifier = Modifier.weight(1f),
                 tileColors = ZaynTiles.update,
             ) { vm.runPluginUpdateCheck() }
@@ -593,7 +593,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         pal,
                         if (state.refreshChecking) ProvidersStrings.refreshing(bn)
                         else ProvidersStrings.refresh(bn),
-                        enabled = !state.refreshChecking,
+                        enabled = !state.refreshChecking && !state.updateChecking,
                         modifier = Modifier.weight(1f),
                         tileColors = ZaynTiles.providers,
                     ) { vm.runRepoRefresh() }
@@ -601,7 +601,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         pal,
                         if (state.updateChecking) ProvidersStrings.updating(bn)
                         else ProvidersStrings.update(bn),
-                        enabled = !state.updateChecking,
+                        enabled = !state.updateChecking && !state.refreshChecking,
                         modifier = Modifier.weight(1f),
                         tileColors = ZaynTiles.update,
                     ) { vm.runPluginUpdateCheck() }
