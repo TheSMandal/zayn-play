@@ -2,7 +2,7 @@
 const fs=require('fs'),path=require('path');const root=path.join(__dirname,'..');const read=p=>fs.readFileSync(path.join(root,p),'utf8');let ok=0,fail=0;const check=(n,c)=>{c?ok++:(fail++,console.log('FAIL',n));};
 const avm=read('account-ui/src/main/java/app/netlify/zaynplay/ui/account/AccountViewModel.kt');
 const worker=read('cloud/worker.js');const repoMgr=read('app/src/main/java/com/lagradost/cloudstream3/plugins/RepositoryManager.kt');
-check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3101')&&read('app/build.gradle.kts').includes('versionName = "2.11.1"'));
+check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3102')&&read('app/build.gradle.kts').includes('versionName = "2.11.2"'));
 check('manual retry budget 15',avm.includes('MAX_MANUAL_SYNC_CONFLICT_RETRIES = 15')&&avm.includes('conflictRetryLimit = MAX_MANUAL_SYNC_CONFLICT_RETRIES'));
 check('background retry budget 6',avm.includes('MAX_SYNC_CONFLICT_RETRIES = 6'));
 check('jittered backoff',avm.includes('backoffMs')&&avm.includes('(25L..150L).random()')&&avm.includes('conflictAttempt < 5 -> 0L'));
@@ -14,7 +14,7 @@ check('worker atomic first insert',worker.includes('INSERT OR IGNORE INTO backup
 check('worker CAS conflict 412',worker.includes('writeChanges === 0'));
 check('schedule coalesces running push',avm.includes('cloudPushExecuting')&&avm.includes('previous?.isActive == true && cloudPushExecuting.get()'));
 check('dirty clear guarded by export start',avm.includes('dirtyAt <= exportStartedAt'));
-check('worker version marker',worker.includes('version: "2.11.1"'));
+check('worker version marker',worker.includes('version: "2.11.2"'));
 // Model: another session writes during the export window of the
 // first 10 attempts, then stops. v2.9.8 (initial+3) exhausted;
 // v2.9.9 manual budget (initial+15) resolves.
