@@ -28,7 +28,7 @@ const sw=bvm.slice(bvm.indexOf('fun onProfileSwitched()'),bvm.indexOf('fun onAcc
 check('real profile switch still resets Browse',sw.includes('backStack = listOf(BrowseDestination.Search)'));
 const prof=main.slice(main.indexOf('avm.onProfileSwitched'),main.indexOf('avm.pullCloudStateOnStart'));
 check('real profile switch still wired',prof.includes('browseViewModel?.onProfileSwitched()'));
-check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3103')&&read('app/build.gradle.kts').includes('versionName = "2.11.3"'));
+check('version 2.10.2/3002',read('app/build.gradle.kts').includes('versionCode = 3104')&&read('app/build.gradle.kts').includes('versionName = "2.11.4"'));
 const pvm=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersViewModel.kt');
 const pscr=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersScreens.kt');
 const pstr=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersStrings.kt');
@@ -41,7 +41,7 @@ check('update result never Refresh toast',upd.includes('pluginUpdateResult')&&!u
 check('refresh result added/removed',ref.includes('repoRefreshResult')&&eng.includes('"added"')&&eng.includes('addedCount'));
 check('separate status state',pvm.includes('val refreshStatus')&&pvm.includes('val updateStatus'));
 check('separate status lines UI',pscr.includes('state.refreshStatus')&&pscr.includes('state.updateStatus'));
-check('no shared busy disable',!pscr.includes('!state.refreshChecking && !state.updateChecking')&&!pscr.includes('!state.updateChecking && !state.refreshChecking'));
+check('honest shared busy disable (v2.11.4 H4)',pscr.includes('!state.refreshChecking && !state.updateChecking')||pscr.includes('!state.updateChecking && !state.refreshChecking'));
 check('distinct button colours',pscr.includes('tileColors = ZaynTiles.providers')&&pscr.includes('tileColors = ZaynTiles.update'));
 console.log(`v296 search-jump checks: ${ok} PASS / ${fail} FAIL`);
 process.exit(fail?1:0);
