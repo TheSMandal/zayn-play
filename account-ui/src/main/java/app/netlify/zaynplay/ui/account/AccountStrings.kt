@@ -12,9 +12,8 @@ import app.netlify.zaynplay.ui.home.ZaynI18n
 object AccountStrings {
     /** zpAuthReqErr — status/code -> user-facing message.
      * (v2.1.24) bn=true -> Bengali, following the BrowseStrings Fix-19
-     * pattern. Server-supplied `message` text is passed through as-is
-     * (the server only sends English); the other 9 languages fall back
-     * to English — no source tables exist for them. */
+     * pattern. (v2.11.4) Server-supplied `message` text is never
+     * passed through (English-only); codes map to local strings. */
     fun authReqError(
         status: Int,
         code: String,
@@ -31,7 +30,7 @@ object AccountStrings {
             if (retryAfterSec > 0) {
                 ZaynI18n.t("Too many code requests — please try again in \$mins minute(s).", "অনেকবার কোড চাওয়া হয়েছে — \$mins মিনিট পরে আবার চেষ্টা করুন।", "mins" to (mins))
             } else {
-                message.ifBlank { ZaynI18n.t("Too many code requests. Please try again later.", "অনেকবার কোড চাওয়া হয়েছে — পরে আবার চেষ্টা করুন।") }
+                ZaynI18n.t("Too many code requests. Please try again later.", "অনেকবার কোড চাওয়া হয়েছে — পরে আবার চেষ্টা করুন।")
             }
         }
         code == "account_banned" || status == 403 -> ZaynI18n.t("This account has been banned — please contact Zayn Play support.", "এই অ্যাকাউন্ট বন্ধ করা হয়েছে — Zayn Play সাপোর্টে যোগাযোগ করুন।")
@@ -39,8 +38,17 @@ object AccountStrings {
         code == "invalid_mobile_number" -> ZaynI18n.t("Please enter a valid mobile number.", "সঠিক মোবাইল নম্বর লিখুন।")
         code == "invalid_sex" -> ZaynI18n.t("Please choose Male or Female.", "পুরুষ বা মহিলা বেছে নিন।")
         code == "invalid_birth_date" -> ZaynI18n.t("Please enter a valid date of birth (DD / MM / YYYY).", "সঠিক জন্ম তারিখ লিখুন (DD / MM / YYYY)।")
-        code == "invalid_email" || code == "invalid_input" -> message.ifBlank { ZaynI18n.t("Please check the email address.", "ইমেল ঠিকানাটি দেখে নিন।") }
-        message.isNotBlank() -> message
+        code == "invalid_email" || code == "invalid_input" -> ZaynI18n.t("Please check the email address.", "ইমেল ঠিকানাটি দেখে নিন।")
+        // (v2.11.4) Server messages are English-only; map by
+        // code to a local string instead of passing the raw
+        // server text into a non-English UI.
+        code == "invalid_code" -> ZaynI18n.t("Wrong or expired code", "ভুল বা মেয়াদ শেষ কোড")
+        code == "too_many_attempts" -> ZaynI18n.t("Too many incorrect attempts. Please request a new code.", "অনেকবার ভুল চেষ্টা হয়েছে। নতুন কোড চান।")
+        code == "email_failed" -> ZaynI18n.t("Could not send the code — try again", "কোড পাঠানো যায়নি — আবার চেষ্টা করুন")
+        code == "email_rate_limited" || code == "rate_limited" -> ZaynI18n.t("Too many code requests. Please try again later.", "অনেকবার কোড চাওয়া হয়েছে — পরে আবার চেষ্টা করুন।")
+        code == "email_config_error" || code == "server_misconfigured" ->
+            ZaynI18n.t("The email service is not working right now — please try again later", "ইমেল সার্ভিস এখন কাজ করছে না — পরে আবার চেষ্টা করুন")
+        status in 400..499 -> ZaynI18n.t("Something went wrong — please try again", "কিছু ভুল হয়েছে — আবার চেষ্টা করুন")
         else -> ZaynI18n.t("Could not reach the Zayn Play server — check your connection and try again.", "Zayn Play সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।")
     }
 
