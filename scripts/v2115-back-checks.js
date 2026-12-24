@@ -9,7 +9,7 @@ check('exit via finish direct',(main.match(/finish\(\)/g)||[]).length>=5);
 check('cooldown 1200',main.includes('lastModuleChangeAtMs < 1200L'));
 check('single settle replay',main.includes('backSettlePending'));
 check('player locked back unlocks',player.includes('playerControlsLocked -> { playerControlsLocked = false; true }'));
-check('version 2.11.5/3105',read('app/build.gradle.kts').includes('versionCode = 3105'));
+check('version 2.11.6/3106',read('app/build.gradle.kts').includes('versionCode = 3106'));
 // model: root->home, rapid backs within cooldown swallowed, arm only after
 function sim(times){let state='root',arm=0,change=0,out=[];for(const t of times){
  if(state==='root'){state='home';change=t;out.push('home');}
