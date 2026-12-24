@@ -148,8 +148,8 @@ check('no SharedFeedCatalog/shared flights',
 check('no completeness FeedResult',
   !home.includes('FeedResult') && !browse.includes('FeedResult'));
 check('version testD2/3008',
-  read('app/build.gradle.kts').includes('versionCode = 3103') &&
-  read('app/build.gradle.kts').includes('versionName = "2.11.3"'));
+  read('app/build.gradle.kts').includes('versionCode = 3104') &&
+  read('app/build.gradle.kts').includes('versionName = "2.11.4"'));
 
 // ---- JS models: occurrence selection / pagination / retry ----
 function selectExact(sections, idx, name, occ) {
