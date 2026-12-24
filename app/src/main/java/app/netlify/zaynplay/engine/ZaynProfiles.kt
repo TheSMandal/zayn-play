@@ -355,6 +355,51 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         return hashPin(profile.str("pinSalt", ""), pin) == hash
     }
 
+    // (v2.11.4 A1) PIN attempt limit, persisted per profile in
+    // the profiles document: 5 fails -> 30 s lock, doubling per
+    // further fail, capped at 30 min. Success clears the
+    // counter; forgot-PIN (clearPinAfterOtp) clears it too, so
+    // the owner is never locked out permanently.
+    // Returns 0 = OK, -1 = wrong PIN, >0 = locked, wait seconds.
+    private fun checkPin(doc: JSONObject, profile: JSONObject, pin: String): Long {
+        if (profile.str("pinHash", "").isBlank()) return 0L
+        val now = System.currentTimeMillis()
+        val lockedUntil = profile.optLong("pinLockedUntil", 0L)
+        if (lockedUntil > now) {
+            return (lockedUntil - now + 999L) / 1000L
+        }
+        // No PIN entered is not a guess — never counts.
+        if (pin.isBlank()) return -1L
+        if (pinOk(profile, pin)) {
+            if (profile.optInt("pinFails", 0) != 0 || lockedUntil != 0L) {
+                profile.put("pinFails", 0)
+                profile.put("pinLockedUntil", 0L)
+                saveDoc(doc)
+            }
+            return 0L
+        }
+        val fails = profile.optInt("pinFails", 0) + 1
+        profile.put("pinFails", fails)
+        if (fails >= 5) {
+            val shift = minOf(fails - 5, 6) // 30s..1920s, capped below
+            val delaySec = minOf(30L shl shift, 1800L)
+            profile.put("pinLockedUntil", now + delaySec * 1000L)
+            saveDoc(doc)
+            return delaySec
+        }
+        saveDoc(doc)
+        return -1L
+    }
+
+    private fun pinLockedErr(waitSec: Long): JSONObject =
+        err("pin_locked", "Too many wrong PINs — try again in ${waitSec} seconds")
+            .put("waitSec", waitSec)
+
+    private fun clearPinAttempts(profile: JSONObject) {
+        profile.put("pinFails", 0)
+        profile.put("pinLockedUntil", 0L)
+    }
+
     fun hasPin(id: String): Boolean = synchronized(LOCK) {
         find(docLocked(), id)?.str("pinHash", "")?.isNotBlank() == true
     }
@@ -509,7 +554,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         val doc = docLocked()
         val profile = find(doc, id) ?: return err("not_found", "Profile not found")
         val isActive = doc.str("activeId", "") == id
-        if (!pinOk(profile, pin)) {
+        val pinCheck = checkPin(doc, profile, pin)
+        if (pinCheck > 0) return pinLockedErr(pinCheck)
+        if (pinCheck < 0) {
             return err("pin_required", "Enter this profile's PIN")
         }
         val cleanName = name.trim().take(MAX_NAME)
@@ -543,12 +590,15 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         synchronized(LOCK) {
             val doc = docLocked()
             val profile = find(doc, id) ?: return err("not_found", "Profile not found")
-            if (profile.str("pinHash", "").isNotBlank() && !pinOk(profile, currentPin)) {
-                return err("wrong_pin", "Wrong PIN")
+            if (profile.str("pinHash", "").isNotBlank()) {
+                val pinCheck = checkPin(doc, profile, currentPin)
+                if (pinCheck > 0) return pinLockedErr(pinCheck)
+                if (pinCheck < 0) return err("wrong_pin", "Wrong PIN")
             }
             if (newPin.isNotBlank() && !validPin(newPin)) {
                 return err("invalid_pin", "PIN must be 4 to 8 digits")
             }
+            clearPinAttempts(profile)
             if (newPin.isBlank()) {
                 profile.put("pinHash", "")
                 profile.put("pinSalt", "")
@@ -570,6 +620,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         val profile = find(doc, id) ?: return err("not_found", "Profile not found")
         profile.put("pinHash", "")
         profile.put("pinSalt", "")
+        clearPinAttempts(profile)
         profile.put("updatedAt", System.currentTimeMillis())
         touchMeta(doc)
         if (!saveDoc(doc)) return err("write_failed", "Could not clear the PIN")
@@ -577,8 +628,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
     }
 
     fun verifyPin(id: String, pin: String): Boolean = synchronized(LOCK) {
-        val profile = find(docLocked(), id) ?: return false
-        pinOk(profile, pin)
+        val doc = docLocked()
+        val profile = find(doc, id) ?: return false
+        checkPin(doc, profile, pin) == 0L
     }
 
     /** Switch the active profile. Returns changed provider keys in
@@ -587,7 +639,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         val doc = docLocked()
         val target = find(doc, id) ?: return err("not_found", "Profile not found")
         if (doc.str("activeId", "") == id) return ok()
-        if (!pinOk(target, pin)) return err("wrong_pin", "Wrong PIN")
+        val pinCheck = checkPin(doc, target, pin)
+        if (pinCheck > 0) return pinLockedErr(pinCheck)
+        if (pinCheck < 0) return err("wrong_pin", "Wrong PIN")
         captureActiveLocked(doc)
         doc.put("activeId", id)
         touchMeta(doc)
@@ -623,7 +677,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         }
         val profile = find(doc, id) ?: return err("not_found", "Profile not found")
         val isActive = doc.str("activeId", "") == id
-        if (!pinOk(profile, pin)) {
+        val pinCheck = checkPin(doc, profile, pin)
+        if (pinCheck > 0) return pinLockedErr(pinCheck)
+        if (pinCheck < 0) {
             return err("pin_required", "Enter this profile's PIN")
         }
         var changed = emptyList<String>()
@@ -684,7 +740,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
     fun setDefault(id: String, pin: String = ""): JSONObject = synchronized(LOCK) {
         val doc = docLocked()
         val profile = find(doc, id) ?: return err("not_found", "Profile not found")
-        if (!pinOk(profile, pin)) {
+        val pinCheck = checkPin(doc, profile, pin)
+        if (pinCheck > 0) return pinLockedErr(pinCheck)
+        if (pinCheck < 0) {
             return err("pin_required", "Enter this profile's PIN")
         }
         captureActiveLocked(doc)
