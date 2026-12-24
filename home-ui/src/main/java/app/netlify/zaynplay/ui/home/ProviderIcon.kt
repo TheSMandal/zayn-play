@@ -89,7 +89,14 @@ private fun localProviderIconRes(name: String, pluginName: String): Int? {
         .removeSuffix("mirror").removeSuffix("provider")
     val n = norm(name)
     val p = norm(pluginName)
-    fun hit(vararg keys: String) = n in keys || p in keys
+    // (Step1 H8) Exact identity: the provider's OWN name decides.
+    // pluginName counts only for a collapsed row (name ==
+    // pluginName, where it adds nothing) or a blank name — an
+    // unlisted inner of a known plugin must never inherit the
+    // parent plugin's icon (wrong icon, owner rule). Intended
+    // shares stay explicit in the key lists (MovieBox IN).
+    val own = n.ifBlank { p }
+    fun hit(vararg keys: String) = own in keys
     return when {
         hit("netflix") -> app.netlify.zaynplay.homeui.R.drawable.provider_netflix
         hit("prime", "primevideo", "amazonprime", "amazonprimevideo") -> app.netlify.zaynplay.homeui.R.drawable.provider_prime
@@ -115,8 +122,15 @@ private fun localProviderIconRes(name: String, pluginName: String): Int? {
 }
 
 private fun brandIconUrl(name: String, pluginName: String): String? {
-    val norm = (name + pluginName).lowercase().filter { it.isLetterOrDigit() }
-    val domain = PROVIDER_BRAND_DOMAINS.firstOrNull { norm.contains(it.first) }?.second
+    // (Step1 H8) Exact normalised own-name match only: the old
+    // substring match over name+pluginName gave a brand favicon
+    // to any provider merely CONTAINING the brand word (or
+    // crossing the name/plugin boundary). pluginName counts
+    // only for a collapsed/blank-name row, as above.
+    fun norm(v: String) = v.lowercase().filter { it.isLetterOrDigit() }
+        .removeSuffix("mirror").removeSuffix("provider")
+    val own = norm(name).ifBlank { norm(pluginName) }
+    val domain = PROVIDER_BRAND_DOMAINS.firstOrNull { own == it.first }?.second
         ?: return null
     return "https://www.google.com/s2/favicons?domain=$domain&sz=256"
 }
