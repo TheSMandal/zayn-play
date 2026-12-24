@@ -462,7 +462,7 @@ class AccountViewModel(
                 restoreFailedInSession = true
                 _uiState.update {
                     it.copy(backup = it.backup.copy(
-                        lastSyncError = "Sync blocked for account safety",
+                        lastSyncError = ZaynI18n.t("Sync blocked for account safety", "অ্যাকাউন্টের নিরাপত্তার জন্য সিঙ্ক বন্ধ"),
                     ))
                 }
                 return@launch
@@ -802,7 +802,7 @@ class AccountViewModel(
                 // (v2.1.77) Honest reason when the engine gives one
                 // (e.g. WebView Proxy unsupported on this device):
                 // the toggle reverts above and the real message shows.
-                toast((e as? EngineError)?.message ?: "Could not save setting")
+                toast((e as? EngineError)?.message?.let { ZaynI18n.t(it) } ?: ZaynI18n.t("Could not save setting", "সেটিংস সংরক্ষণ করা যায়নি"))
             }
         }
     }
@@ -915,7 +915,7 @@ class AccountViewModel(
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(login = it.login.copy(busy = false), otp = it.otp.copy(sending = false, sent = false, failed = true, error = "Could not reach the Zayn Play server — check your connection and try again."))
+                    it.copy(login = it.login.copy(busy = false), otp = it.otp.copy(sending = false, sent = false, failed = true, error = ZaynI18n.t("Could not reach the Zayn Play server — check your connection and try again.", "Zayn Play সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।")))
                 }
             }
         }
@@ -974,7 +974,7 @@ class AccountViewModel(
                 _uiState.update { it.copy(otp = it.otp.copy(sending = false)) }
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(otp = it.otp.copy(sending = false, failed = true, error = "Could not reach the Zayn Play server — check your connection and try again.")) }
+                _uiState.update { it.copy(otp = it.otp.copy(sending = false, failed = true, error = ZaynI18n.t("Could not reach the Zayn Play server — check your connection and try again.", "Zayn Play সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।"))) }
             }
         }
     }
@@ -1033,7 +1033,7 @@ class AccountViewModel(
                         restoreFailedInSession = true
                         _uiState.update {
                             it.copy(backup = it.backup.copy(
-                                lastSyncError = "Sync blocked for account safety",
+                                lastSyncError = ZaynI18n.t("Sync blocked for account safety", "অ্যাকাউন্টের নিরাপত্তার জন্য সিঙ্ক বন্ধ"),
                             ))
                         }
                     }
@@ -1095,7 +1095,7 @@ class AccountViewModel(
                 _uiState.update { it.copy(otp = it.otp.copy(verifying = false)) }
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(otp = it.otp.copy(verifying = false, error = "Could not reach the Zayn Play server — check your connection and try again.")) }
+                _uiState.update { it.copy(otp = it.otp.copy(verifying = false, error = ZaynI18n.t("Could not reach the Zayn Play server — check your connection and try again.", "Zayn Play সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।"))) }
             }
         }
     }
@@ -1140,6 +1140,7 @@ class AccountViewModel(
      * always stays — sign-out never wipes library/progress/downloads/
      * settings. */
     fun signOut() {
+        clearVerifiedPins()
         // (v2.1.29 item 6) Single-flight: double-tap must not run two
         // sign-out sequences.
         if (!signingOutGuard.compareAndSet(false, true)) return
@@ -1192,6 +1193,7 @@ class AccountViewModel(
      * the old signed-in account. Navigation to Login is
      * MainActivity's (showNativeLogin) — no toast, no re-entry. */
     fun onExternalSignOut() {
+        clearVerifiedPins()
         _uiState.update { it.copy(signedIn = false, signedInEmail = "", profile = ProfileData()) }
         loadSettings()
     }
@@ -1199,6 +1201,7 @@ class AccountViewModel(
     /** 401 expiry (zpCloudSessionExpired, HTML:6153-6159): clear the
      * keys, toast, show the welcome page. */
     private suspend fun sessionExpired() {
+        clearVerifiedPins()
         try {
             callData("accountMarkOwner", JSONObject().put("id", "")
                 .put("email", _uiState.value.signedInEmail.ifBlank { _uiState.value.profile.email }))
@@ -1233,6 +1236,12 @@ class AccountViewModel(
 
     fun rememberVerifiedPin(id: String, pin: String) {
         verifiedProfilePins[id] = pin
+    }
+
+    /** (v2.11.4 A2) Plain verified PINs never outlive the
+     * action/session that needed them. */
+    fun clearVerifiedPins() {
+        verifiedProfilePins.clear()
     }
 
     private fun parseProfilesState(state: JSONObject) {
@@ -1310,12 +1319,21 @@ class AccountViewModel(
                 toast(
                     when (e.code) {
                         "wrong_pin" -> ZaynI18n.t("Wrong PIN", "ভুল PIN")
+                        "pin_locked" -> {
+                            val waitSec = Regex("(\\d+)").find(e.message ?: "")
+                                ?.groupValues?.get(1) ?: "30"
+                            ZaynI18n.t(
+                                "Too many wrong PINs — try again in \$arg0 seconds",
+                                "অনেকবার ভুল PIN — \$arg0 সেকেন্ড পরে আবার চেষ্টা করুন",
+                                "arg0" to waitSec,
+                            )
+                        }
                         "pin_required" -> ZaynI18n.t("Enter this profile's PIN", "এই প্রোফাইলের PIN দিন")
                         "invalid_pin" -> ZaynI18n.t("PIN must be 4 to 8 digits", "PIN 4–8 সংখ্যার হতে হবে")
                         "invalid_name" -> ZaynI18n.t("Name cannot be blank", "নাম খালি রাখা যাবে না")
                         "last_profile" -> ZaynI18n.t("The last profile cannot be deleted", "শেষ প্রোফাইল মোছা যাবে না")
                         "switch_first" -> ZaynI18n.t("Switch to another profile first — the others are PIN-locked", "আগে অন্য প্রোফাইলে বদলান — বাকিগুলো PIN লক করা")
-                        else -> e.message ?: "Could not save"
+                        else -> e.message?.let { ZaynI18n.t(it) } ?: ZaynI18n.t("Could not save", "সেভ করা যায়নি")
                     },
                 )
                 loadProfiles()
@@ -1352,7 +1370,10 @@ class AccountViewModel(
             .put("avatar", avatar)
             .put("pin", pin.ifBlank { verifiedProfilePins[id] ?: "" })
         if (photo != null) params.put("photo", photo)
-        profileCall("profileUpdate", params) { onOk() }
+        profileCall("profileUpdate", params) {
+            verifiedProfilePins.remove(id)
+            onOk()
+        }
     }
 
     fun setSubProfilePin(id: String, currentPin: String, newPin: String, onOk: () -> Unit) {
@@ -1360,7 +1381,10 @@ class AccountViewModel(
             "profileSetPin",
             JSONObject().put("id", id).put("currentPin", currentPin)
                 .put("newPin", newPin),
-        ) { onOk() }
+        ) {
+            verifiedProfilePins.remove(id)
+            onOk()
+        }
     }
 
     /** Switch active profile; Home/providers reload for the new one. */
@@ -1369,6 +1393,7 @@ class AccountViewModel(
             "profileSwitch",
             JSONObject().put("id", id).put("pin", pin),
         ) {
+            clearVerifiedPins()
             onProfileSwitched?.invoke()
             onOk()
         }
@@ -1380,6 +1405,7 @@ class AccountViewModel(
             JSONObject().put("id", id)
                 .put("pin", pin.ifBlank { verifiedProfilePins[id] ?: "" }),
         ) {
+            verifiedProfilePins.remove(id)
             onProfileSwitched?.invoke()
             onOk()
         }
@@ -1390,7 +1416,10 @@ class AccountViewModel(
             "profileSetDefault",
             JSONObject().put("id", id)
                 .put("pin", pin.ifBlank { verifiedProfilePins[id] ?: "" }),
-        ) { onOk() }
+        ) {
+            verifiedProfilePins.remove(id)
+            onOk()
+        }
     }
 
     fun setAskOnOpen(ask: Boolean) {
@@ -1419,7 +1448,7 @@ class AccountViewModel(
         val email = _uiState.value.signedInEmail
             .ifBlank { _uiState.value.profile.email }
         if (email.isBlank()) {
-            onResult(false, "Sign in first")
+            onResult(false, ZaynI18n.t("Sign in first", "আগে সাইন ইন করুন"))
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1436,12 +1465,12 @@ class AccountViewModel(
                 if (status in 200..299) {
                     onResult(true, email)
                 } else {
-                    onResult(false, "Could not send the code — try again")
+                    onResult(false, ZaynI18n.t("Could not send the code — try again", "কোড পাঠানো যায়নি — আবার চেষ্টা করুন"))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onResult(false, "Could not reach the server — check your connection")
+                onResult(false, ZaynI18n.t("Could not reach the server — check your connection", "সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখুন"))
             }
         }
     }
@@ -1461,7 +1490,7 @@ class AccountViewModel(
                     .put("auth", false)
                 val data = callRaw("cloudHttp", params)
                 if (data.optInt("status", 0) != 200) {
-                    onResult(false, "Wrong or expired code")
+                    onResult(false, ZaynI18n.t("Wrong or expired code", "ভুল বা মেয়াদ শেষ কোড"))
                     return@launch
                 }
                 callData("profileClearPinAfterOtp", JSONObject().put("id", profileId))
@@ -1471,7 +1500,7 @@ class AccountViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onResult(false, "Could not verify — try again")
+                onResult(false, ZaynI18n.t("Could not verify — try again", "যাচাই করা যায়নি — আবার চেষ্টা করুন"))
             }
         }
     }
@@ -1628,7 +1657,7 @@ class AccountViewModel(
             if (ok) {
                 toast(ZaynI18n.t("Synced ✓ — your settings are saved in the cloud"))
             } else {
-                val err = _uiState.value.backup.lastSyncError ?: "Sync failed"
+                val err = _uiState.value.backup.lastSyncError ?: ZaynI18n.t("Sync failed", "সিঙ্ক ব্যর্থ")
                 toast(ZaynI18n.t("Sync failed: \$err", null, "err" to err))
             }
         }
@@ -1799,7 +1828,7 @@ class AccountViewModel(
             // proven-absent snapshot) the precondition still
             // protects the push, so it may proceed.
             if (!pulled && lastSyncEtag.isBlank() && !syncKnownAbsent) {
-                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync failed")) }
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Sync failed", "সিঙ্ক ব্যর্থ"))) }
                 return false
             }
             // Fast no-op: pull proved unchanged and nothing is
@@ -1832,7 +1861,7 @@ class AccountViewModel(
             val export = callData("backupExport", JSONObject())
             val json = export.str("json", "")
             if (json.isBlank()) {
-                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync blocked for account safety")) }
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Sync blocked for account safety", "অ্যাকাউন্টের নিরাপত্তার জন্য সিঙ্ক বন্ধ"))) }
                 return false
             }
             val jsonBytes = json.toByteArray(Charsets.UTF_8).size
@@ -1843,7 +1872,12 @@ class AccountViewModel(
                 // the change is not silently forgotten.
                 _uiState.update {
                     it.copy(backup = it.backup.copy(
-                        lastSyncError = "Backup too large (${jsonBytes / 1024} KB, limit ${MAX_SNAPSHOT_BYTES / 1024} KB)",
+                        lastSyncError = ZaynI18n.t(
+                            "Backup too large (\$arg0 KB, limit \$arg1 KB)",
+                            "ব্যাকআপ খুব বড় (\$arg0 KB, সীমা \$arg1 KB)",
+                            "arg0" to (jsonBytes / 1024),
+                            "arg1" to (MAX_SNAPSHOT_BYTES / 1024),
+                        ),
                     ))
                 }
                 return false
@@ -1961,7 +1995,7 @@ class AccountViewModel(
                 if (!pullSync(fromPush = true) &&
                     lastSyncEtag.isBlank() && !syncKnownAbsent
                 ) {
-                    _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync failed")) }
+                    _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Sync failed", "সিঙ্ক ব্যর্থ"))) }
                     false
                 } else {
                     cloudBackupNowLocked(
@@ -1984,26 +2018,27 @@ class AccountViewModel(
                     scheduleCloudBackup()
                     _uiState.update {
                         it.copy(backup = it.backup.copy(
-                            lastSyncError = "Another device is still updating — sync will finish automatically",
+                            lastSyncError = ZaynI18n.t("Another device is still updating — sync will finish automatically", "অন্য ডিভাইস এখনো আপডেট হচ্ছে — সিঙ্ক নিজে থেকে শেষ হবে"),
                         ))
                     }
                 } else {
                     _uiState.update {
                         it.copy(backup = it.backup.copy(
-                            lastSyncError = "Another device updated your account — please tap Sync again",
+                            lastSyncError = ZaynI18n.t("Another device updated your account — please tap Sync again", "অন্য ডিভাইস আপনার অ্যাকাউন্ট আপডেট করেছে — আবার সিঙ্কে ট্যাপ করুন"),
                         ))
                     }
                 }
                 false
             } else {
-                val msg = data.optJSONObject("json")?.str("message", "") ?: ""
-                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = msg.ifBlank { "Sync failed" })) }
+                // (v2.11.4) Never surface the Worker's raw English
+                // message in a non-English UI.
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Sync failed", "সিঙ্ক ব্যর্থ"))) }
                 false
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Could not reach the Zayn Play server")) }
+            _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Could not reach the Zayn Play server", "Zayn Play সার্ভারে পৌঁছানো যায়নি"))) }
             false
         }
     }
@@ -2031,7 +2066,7 @@ class AccountViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = "Could not write the backup file")) }
+                _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = ZaynI18n.t("Could not write the backup file", "ব্যাকআপ ফাইল লেখা যায়নি"))) }
                 toast(ZaynI18n.t("Could not write the backup file"))
             }
         }
@@ -2076,7 +2111,7 @@ class AccountViewModel(
                 _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = msg)) }
                 toast(msg)
             } catch (e: Exception) {
-                _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = "Invalid backup file")) }
+                _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = ZaynI18n.t("Invalid backup file", "ভুল ব্যাকআপ ফাইল"))) }
                 toast(ZaynI18n.t("Invalid backup file"))
             }
         }
@@ -2135,7 +2170,7 @@ class AccountViewModel(
                 // (v2.9.0 F17) A truncated snapshot body is a
                 // failed restore, never a partial import.
                 restoreFailedInSession = true
-                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Restore failed")) }
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Restore failed", "রিস্টোর ব্যর্থ"))) }
                 return false
             }
             if (status == 404) {
@@ -2158,7 +2193,7 @@ class AccountViewModel(
             if (status != 200) {
                 if (status == 401) sessionExpired()
                 restoreFailedInSession = true
-                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Restore failed")) }
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Restore failed", "রিস্টোর ব্যর্থ"))) }
                 return false
             }
             // (stability audit) A 200 with no parseable JSON (truncated
@@ -2170,7 +2205,7 @@ class AccountViewModel(
             // account's cloud copy.
             val json = data.optJSONObject("json") ?: run {
                 restoreFailedInSession = true
-                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Restore failed")) }
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Restore failed", "রিস্টোর ব্যর্থ"))) }
                 return false
             }
             val snapshot = json.optJSONObject("snapshot") ?: json
@@ -2219,7 +2254,7 @@ class AccountViewModel(
             // the retry re-runs the whole restore.
             if (imported.optInt("reposFailed", 0) > 0) {
                 restoreFailedInSession = true
-                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Restore failed")) }
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Restore failed", "রিস্টোর ব্যর্থ"))) }
                 return false
             }
             clearRestoreFailed()
@@ -2258,7 +2293,7 @@ class AccountViewModel(
             throw e
         } catch (e: Exception) {
             restoreFailedInSession = true
-            _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Could not reach the Zayn Play server")) }
+            _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = ZaynI18n.t("Could not reach the Zayn Play server", "Zayn Play সার্ভারে পৌঁছানো যায়নি"))) }
             return false
         } finally {
             restoreInFlight = false
@@ -2582,7 +2617,7 @@ class AccountViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(downloads = it.downloads.copy(loading = false, error = "Could not load downloads")) }
+                _uiState.update { it.copy(downloads = it.downloads.copy(loading = false, error = ZaynI18n.t("Could not load downloads", "ডাউনলোড লোড করা যায়নি"))) }
             }
         }
     }
