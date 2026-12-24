@@ -51,19 +51,57 @@ class WebViewResolver constructor(
     Interceptor {
 
     companion object {
+        @Volatile
         var webViewUserAgent: String? = null
         val DEFAULT_TIMEOUT = 60_000L
         private const val TAG = "WebViewResolver"
+        private val userAgentLock = Any()
 
         @JvmName("getWebViewUserAgent1")
         fun getWebViewUserAgent(): String? {
-            return webViewUserAgent ?: (getContext() as? Context)?.let { ctx ->
-                runBlocking {
-                    mainWork {
-                        WebView(ctx).settings.userAgentString.also { userAgent ->
-                            webViewUserAgent = userAgent
-                        }
+            webViewUserAgent?.let { return it }
+            val ctx = getContext() as? Context ?: return null
+            // (v2.11.4 F25) Cache fill without the deadlock
+            // shape: the old runBlocking { mainWork { ... } }
+            // self-deadlocked when called ON the main thread
+            // before the cache was filled (Dispatchers.Main
+            // posts to the handler the blocked main thread
+            // cannot run). On Main, read directly; off Main,
+            // hop as before. The probe WebView is destroyed
+            // either way (it previously leaked, one per
+            // process), and the fill is single-flighted.
+            fun readUserAgent(): String? {
+                webViewUserAgent?.let { return it }
+                var probe: WebView? = null
+                return try {
+                    probe = WebView(ctx)
+                    probe.settings.userAgentString.also {
+                        webViewUserAgent = it
                     }
+                } catch (e: Exception) {
+                    logError(e)
+                    null
+                } finally {
+                    try {
+                        probe?.destroy()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            return if (android.os.Looper.myLooper() ==
+                android.os.Looper.getMainLooper()
+            ) {
+                synchronized(userAgentLock) {
+                    webViewUserAgent ?: readUserAgent()
+                }
+            } else {
+                // Never hold the lock across the Main hop: a
+                // Main-thread caller taking the lock while an
+                // off-Main caller waits for Main would deadlock
+                // both. A duplicate concurrent fill is harmless
+                // (same UA, probe destroyed, cache re-checked).
+                webViewUserAgent ?: runBlocking {
+                    mainWork { readUserAgent() }
                 }
             }
         }
@@ -289,7 +327,15 @@ class WebViewResolver constructor(
 
         // A bit sloppy, but couldn't find a better way
         while (loop < totalTime / delayTime && !shouldExit) {
-            if (fixedRequest != null) return fixedRequest to extraRequestList
+            if (fixedRequest != null) {
+                // (v2.11.4 F25) Destroy on the success path
+                // too, not only on timeout: the intercept
+                // callback queues a destroy, but this return
+                // must not depend on that race. destroyWebView
+                // is null-safe/idempotent on Main.
+                destroyWebView()
+                return fixedRequest to extraRequestList
+            }
             delay(delayTime)
             loop += 1
         }
