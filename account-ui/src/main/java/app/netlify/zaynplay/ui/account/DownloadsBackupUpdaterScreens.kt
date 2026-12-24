@@ -247,11 +247,10 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     Spacer(Modifier.height(6.dp))
                     AccountDangerButton(
                         spal,
-                        when {
-                            deleteCompletedArmed && bn -> "আবার ট্যাপ করুন — সম্পন্ন ডাউনলোড মুছে যাবে"
-                            deleteCompletedArmed -> "Tap again — completed downloads will be deleted"
-                            bn -> "সম্পন্ন ডাউনলোড মুছুন ($doneCount)"
-                            else -> "Delete completed ($doneCount)"
+                        if (deleteCompletedArmed) {
+                            ZaynI18n.t("Tap again — completed downloads will be deleted", "আবার ট্যাপ করুন — সম্পন্ন ডাউনলোড মুছে যাবে")
+                        } else {
+                            ZaynI18n.t("Delete completed (\$arg0)", "সম্পন্ন ডাউনলোড মুছুন (\$arg0)", "arg0" to doneCount)
                         },
                     ) {
                         if (deleteCompletedArmed) {
@@ -632,12 +631,8 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
                 Spacer(Modifier.height(16.dp))
                 AccountPrimaryButton(
                     spal,
-                    when {
-                        backup.busy && bn -> "ব্যাকআপ হচ্ছে…"
-                        backup.busy -> "Backing up…"
-                        bn -> "এখন ব্যাকআপ করুন"
-                        else -> "Back up now"
-                    },
+                    if (backup.busy) ZaynI18n.t("Backing up…", "ব্যাকআপ হচ্ছে…")
+                    else ZaynI18n.t("Back up now", "এখন ব্যাকআপ করুন"),
                     enabled = !backup.busy,
                 ) {
                     vm.manualBackup()
@@ -688,12 +683,8 @@ fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                 Spacer(Modifier.height(16.dp))
                 AccountPrimaryButton(
                     spal,
-                    when {
-                        backup.busy && bn -> "রিস্টোর হচ্ছে…"
-                        backup.busy -> "Restoring…"
-                        bn -> "ব্যাকআপ ফাইল বেছে নিন"
-                        else -> "Choose backup file"
-                    },
+                    if (backup.busy) ZaynI18n.t("Restoring…", "রিস্টোর হচ্ছে…")
+                    else ZaynI18n.t("Choose backup file", "ব্যাকআপ ফাইল বেছে নিন"),
                     enabled = !backup.busy,
                 ) {
                     vm.onNavigate(AccountNav.PickRestoreFile)
