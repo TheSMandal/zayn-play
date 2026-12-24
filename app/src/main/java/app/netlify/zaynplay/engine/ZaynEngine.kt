@@ -16987,12 +16987,13 @@ class ZaynEngine(
         is JSONArray -> {
             // (v2.11.4 F22) Arrays count toward the depth cap:
             // nested arrays used to recurse unbounded.
-            if (depth >= 4) return null
             var found: String? = null
+            if (depth < 4) {
             var i = 0
             while (found == null && i < minOf(v.length(), 3)) {
                 found = titleFromJsonValue(v.opt(i), depth + 1)
                 i++
+            }
             }
             found
         }
@@ -17127,12 +17128,13 @@ class ZaynEngine(
         is JSONArray -> {
             // (v2.11.4 F22) Arrays count toward the depth cap:
             // nested arrays used to recurse unbounded.
-            if (depth >= 4) return null
             var found: String? = null
+            if (depth < 4) {
             var i = 0
             while (found == null && i < minOf(v.length(), 3)) {
                 found = backdropFromJsonValue(v.opt(i), depth + 1)
                 i++
+            }
             }
             found
         }
@@ -17165,12 +17167,13 @@ class ZaynEngine(
         is JSONArray -> {
             // (v2.11.4 F22) Arrays count toward the depth cap:
             // nested arrays used to recurse unbounded.
-            if (depth >= 4) return null
             var found: String? = null
+            if (depth < 4) {
             var i = 0
             while (found == null && i < minOf(v.length(), 3)) {
                 found = posterFromJsonValue(v.opt(i), depth + 1)
                 i++
+            }
             }
             found
         }
