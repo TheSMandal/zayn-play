@@ -178,6 +178,13 @@ class MainActivity : AppCompatActivity() {
     private var downloadPlayToken = 0
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    // (v2.11.6 back fix) Any tap disarms double-back exit: an arm
+    // must not survive opening/closing a dialog or menu by tap.
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
+        if (ev?.actionMasked == android.view.MotionEvent.ACTION_DOWN) noteNavigation()
+        return super.dispatchTouchEvent(ev)
+    }
+
     /** Any navigation/module change disarms double-back exit. */
     private fun noteNavigation() {
         lastComposeBackPress = 0L
@@ -2092,6 +2099,7 @@ class MainActivity : AppCompatActivity() {
         if (::composeBrowseView.isInitialized && composeBrowseView.visibility == View.VISIBLE) return composeBrowseView
         if (::composeAccountView.isInitialized && composeAccountView.visibility == View.VISIBLE) return composeAccountView
         if (::composeProvidersView.isInitialized && composeProvidersView.visibility == View.VISIBLE) return composeProvidersView
+        if (::composePlayerView.isInitialized && composePlayerView.visibility == View.VISIBLE) return composePlayerView
         return null
     }
 
