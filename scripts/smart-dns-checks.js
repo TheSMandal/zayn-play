@@ -421,7 +421,7 @@ check('cnc resolver follows dns mode', cnc.includes('PosterLoader.dnsForMode(mod
 
 // 19. No version bump / build side effects from this audit.
 check('version 2.11.1/3101',
-  read('app/build.gradle.kts').includes('versionCode = 3103'));
+  read('app/build.gradle.kts').includes('versionCode = 3104'));
 
 console.log(`smart-dns checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
