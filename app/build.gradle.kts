@@ -45,8 +45,8 @@ android {
         // (v2.10.2) Derived scheme major*1000+minor*100+patch
         // (scripts/generate-update-manifest.js derivedVersionCode):
         // 2.9.9 -> 2909, 2.10.0 -> 3000, so 2.10.2 -> 3002.
-        versionCode = 3104
-        versionName = "2.11.4"
+        versionCode = 3105
+        versionName = "2.11.5"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
