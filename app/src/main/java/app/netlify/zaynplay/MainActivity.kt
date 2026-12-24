@@ -164,7 +164,7 @@ class MainActivity : AppCompatActivity() {
     /** Native double-back timestamp for Compose Home (same toast as every other root). */
     private var lastComposeBackPress = 0L
 
-    // (v2.1.74 Back) Module-change stamp for the 500 ms double-back
+    // (v2.1.74 Back) Module-change stamp for the 1200 ms double-back
     // cooldown, pending posted-navigation count (Back settles it
     // before acting on a stale module), and the cross-module
     // return target: Providers entered from Settings backs to
@@ -172,6 +172,7 @@ class MainActivity : AppCompatActivity() {
     private var lastModuleChangeAtMs = 0L
     private var pendingNavCount = 0
     private var backSettleAttempts = 0
+    private var backSettlePending = false
     private var providersReturnToSettings = false
     private var downloadPlayJob: Job? = null
     private var downloadPlayToken = 0
@@ -198,9 +199,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** True inside the 500 ms post-module-change cooldown. */
+    /** True inside the 1200 ms post-module-change cooldown. */
     private fun inBackCooldown(): Boolean =
-        SystemClock.uptimeMillis() - lastModuleChangeAtMs < 500L
+        SystemClock.uptimeMillis() - lastModuleChangeAtMs < 1200L
 
     // Engine bridge (phase B): the store behind settingsGet/settingsSet,
     // the real dispatcher (ZaynEngine), and an IO coroutine scope for
@@ -1264,10 +1265,17 @@ class MainActivity : AppCompatActivity() {
                 // module switch must land before Back decides, or
                 // Back acts on the stale module underneath it.
                 if (pendingNavCount > 0 && backSettleAttempts < 20) {
-                    backSettleAttempts++
-                    mainHandler.postDelayed({
-                        onBackPressedDispatcher.onBackPressed()
-                    }, 50L)
+                    // (v2.11.5 back fix) One replay only: extra
+                    // presses during a transition are dropped, not
+                    // queued to pop pages the user opens next.
+                    if (!backSettlePending) {
+                        backSettlePending = true
+                        backSettleAttempts++
+                        mainHandler.postDelayed({
+                            backSettlePending = false
+                            onBackPressedDispatcher.onBackPressed()
+                        }, 50L)
+                    }
                     return
                 }
                 backSettleAttempts = 0
@@ -1333,8 +1341,7 @@ class MainActivity : AppCompatActivity() {
                     if (inBackCooldown()) { noteNavigation(); return }
                     val now = SystemClock.uptimeMillis()
                     if (now - lastAccountBackPress < 2000) {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
+                        finish()
                     } else {
                         lastAccountBackPress = now
                         Toast.makeText(this@MainActivity, ZaynI18n.t("Press Back again to exit", "বের হতে আবার Back চাপুন"), Toast.LENGTH_SHORT).show()
@@ -1363,8 +1370,7 @@ class MainActivity : AppCompatActivity() {
                     if (inBackCooldown()) { noteNavigation(); return }
                     val now = SystemClock.uptimeMillis()
                     if (now - lastComposeBackPress < 2000) {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
+                        finish()
                     } else {
                         lastComposeBackPress = now
                         Toast.makeText(this@MainActivity, ZaynI18n.t("Press Back again to exit", "বের হতে আবার Back চাপুন"), Toast.LENGTH_SHORT).show()
@@ -1376,8 +1382,7 @@ class MainActivity : AppCompatActivity() {
                 if (inBackCooldown()) { noteNavigation(); return }
                 val now = SystemClock.uptimeMillis()
                 if (now - lastComposeBackPress < 2000) {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                    finish()
                 } else {
                     lastComposeBackPress = now
                     Toast.makeText(this@MainActivity, ZaynI18n.t("Press Back again to exit", "বের হতে আবার Back চাপুন"), Toast.LENGTH_SHORT).show()
