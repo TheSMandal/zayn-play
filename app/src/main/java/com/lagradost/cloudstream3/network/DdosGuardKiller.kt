@@ -5,6 +5,8 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.nicehttp.Requests
 import com.lagradost.nicehttp.cookies
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
@@ -39,6 +41,20 @@ class DdosGuardKiller(private val alwaysBypass: Boolean) : Interceptor {
     @Volatile
     private var ddosBypassPath: String? = null
 
+    // (v2.11.4 F25) Per-host single-flight: concurrent 403s
+    // for one host each fetched bypass cookies (stampede on
+    // the guard endpoint + racing map writes). One fetch per
+    // host now; waiters re-check the cache inside the lock.
+    // The bypass-path lookup is single-flighted the same way.
+    // Striped locks: same host always lands on the same
+    // stripe (single-flight guaranteed, no getOrPut race on
+    // first creation), retention bounded at 64 mutexes
+    // however many hosts a plugin contacts.
+    private val hostLockStripes = Array(64) { Mutex() }
+    private fun hostLock(host: String): Mutex =
+        hostLockStripes[Math.floorMod(host.hashCode(), 64)]
+    private val bypassPathLock = Mutex()
+
     override fun intercept(chain: Interceptor.Chain): Response = runBlocking {
         val request = chain.request()
         if (alwaysBypass) return@runBlocking bypassDdosGuard(request)
@@ -51,21 +67,41 @@ class DdosGuardKiller(private val alwaysBypass: Boolean) : Interceptor {
     }
 
     private suspend fun bypassDdosGuard(request: Request): Response {
-        ddosBypassPath = ddosBypassPath ?: Regex("'(.*?)'").find(
-            app.get(
-                "https://check.ddos-guard.net/check.js"
-            ).text
-        )?.groupValues?.get(1)
-
-        val cookies =
-            savedCookiesMap[request.url.host]
-            // If no cookies are found fetch and save em.
-                ?: (request.url.scheme + "://" + request.url.host + (ddosBypassPath ?: "")).let {
-                    // Somehow app.get fails (upstream comment)
-                    Requests().get(it).cookies.also { cookies ->
-                        savedCookiesMap[request.url.host] = cookies
-                    }
+        if (ddosBypassPath == null) {
+            bypassPathLock.withLock {
+                if (ddosBypassPath == null) {
+                    ddosBypassPath = Regex("'(.*?)'").find(
+                        app.get(
+                            "https://check.ddos-guard.net/check.js"
+                        ).text
+                    )?.groupValues?.get(1)
                 }
+            }
+        }
+
+        val host = request.url.host
+        val cookies = savedCookiesMap[host]
+            ?: hostLock(host).withLock {
+                // Re-check inside the lock: a concurrent 403
+                // for this host may have just fetched them.
+                savedCookiesMap[host]
+                    // If no cookies are found fetch and save em.
+                    ?: (request.url.scheme + "://" + host + (ddosBypassPath ?: "")).let {
+                        // Somehow app.get fails (upstream comment)
+                        Requests().get(it).cookies.also { fetched ->
+                            // Bounded retention: cookie sets
+                            // are per-host and small; forget
+                            // arbitrary hosts past the cap
+                            // (they simply re-fetch on 403).
+                            if (savedCookiesMap.size >= 512) {
+                                savedCookiesMap.keys
+                                    .take(savedCookiesMap.size - 448)
+                                    .forEach { savedCookiesMap.remove(it) }
+                            }
+                            savedCookiesMap[host] = fetched
+                        }
+                    }
+            }
 
         val headers = getHeaders(request.headers.toMap(), cookies + request.cookies)
         return app.baseClient.newCall(
