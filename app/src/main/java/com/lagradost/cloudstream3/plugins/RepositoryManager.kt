@@ -1050,6 +1050,15 @@ object RepositoryManager {
     // corrupting it. Different plugins still download in parallel.
     private val downloadLocks = ConcurrentHashMap<String, Mutex>()
 
+    // (v2.11.4 F9) In-stream download bound (same 64 MB hard
+    // cap as PluginManager.MAX_PLUGIN_BYTES): a broken/hostile
+    // repo file previously streamed to .part unbounded for the
+    // whole 45 s window and could fill the disk; the size was
+    // only checked after the body finished.
+    private class PluginTooLargeException(
+        val limitBytes: Long,
+    ) : Exception("plugin download exceeds $limitBytes bytes")
+
     suspend fun downloadPluginToFile(
         context: Context,
         pluginUrl: String,
@@ -1132,6 +1141,14 @@ object RepositoryManager {
                 partialHashFile.writeText(expectedFileHash)
             } catch (_: Exception) {
             }
+        }
+        // (v2.11.4 F9) A partial already past the hard cap can
+        // never become a valid plugin: drop it instead of
+        // resuming (and growing) it.
+        if (partialFile.exists() &&
+            partialFile.length() > PluginManager.MAX_PLUGIN_BYTES
+        ) {
+            partialFile.delete()
         }
 
         // (v0.2.2) FORCE_NETWORK: a .cs3 must always come from the
@@ -1294,6 +1311,41 @@ object RepositoryManager {
                 }
                 try { onP(done, totalBytes) } catch (_: Exception) { }
             }
+            // (v2.11.4 F9) Abort limit for THIS stream. With an
+            // expected hash, the hash remains the arbiter (a
+            // stale manifest size must not reject a hash-true
+            // file — the v0.2.6 rule below), so only the hard
+            // cap aborts. Without a hash, the manifest size is
+            // the only arbiter, so exceeding it aborts too.
+            // Either way the disk bound is the hard cap, and
+            // resume/hash handling below is unchanged.
+            val limitBytes = if (expectedFileHash != null) {
+                PluginManager.MAX_PLUGIN_BYTES
+            } else {
+                minOf(
+                    expectedFileSize ?: PluginManager.MAX_PLUGIN_BYTES,
+                    PluginManager.MAX_PLUGIN_BYTES,
+                )
+            }
+            val baseBytes = if (append) downloadedBytes else 0L
+            // Early abort when the server itself declares a
+            // total past the limit (actual Content-Length, not
+            // the possibly-stale manifest size in totalBytes).
+            val declaredTotal = when {
+                contentLen <= 0 -> null
+                response.code == 206 -> downloadedBytes + contentLen
+                else -> contentLen
+            }
+            if (declaredTotal != null && declaredTotal > limitBytes) {
+                partialFile.delete()
+                partialHashFile.delete()
+                lastDownloadError = "download_too_large"
+                EngineLogger.log("download", "plugin too large ${file.name}: declared $declaredTotal B > limit $limitBytes B")
+                return PluginDownloadResult.Err(
+                    "download_too_large",
+                    "Plugin file is too large ($declaredTotal B)",
+                )
+            }
             try {
                 body.byteStream().use { stream ->
                     java.io.FileOutputStream(partialFile, append).use { out ->
@@ -1301,8 +1353,11 @@ object RepositoryManager {
                         var written = 0L
                         var read = stream.read(buf)
                         while (read != -1) {
-                            out.write(buf, 0, read)
                             written += read
+                            if (baseBytes + written > limitBytes) {
+                                throw PluginTooLargeException(limitBytes)
+                            }
+                            out.write(buf, 0, read)
                             reportProgress(written)
                             read = stream.read(buf)
                         }
@@ -1317,6 +1372,18 @@ object RepositoryManager {
                 // relabel as "download_failed". Bytes already written
                 // stay in the partial for the next attempt.
                 throw e
+            } catch (e: PluginTooLargeException) {
+                // (v2.11.4 F9) Oversize is not a transport
+                // failure: never retried, and the partial is
+                // dropped so a later tap cannot resume-grow it.
+                partialFile.delete()
+                partialHashFile.delete()
+                lastDownloadError = "download_too_large"
+                EngineLogger.log("download", "plugin too large ${file.name}: stream exceeded ${e.limitBytes} B, aborted")
+                return PluginDownloadResult.Err(
+                    "download_too_large",
+                    "Plugin file is too large (over ${e.limitBytes} B)",
+                )
             } catch (e: Exception) {
                 // (v0.2.3) Same timeout mapping as the GET catch above.
                 // (v0.2.4) Retry transport failures; bytes already
