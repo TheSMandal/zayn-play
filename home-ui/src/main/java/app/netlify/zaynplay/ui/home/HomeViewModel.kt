@@ -275,6 +275,14 @@ data class HomeUiState(
     /** Fixed-shell rails (only when dynamicSections is empty). */
     val trendingLabel: String = "Featured",
     val trending: List<HomeItem> = emptyList(),
+    /** (Step1 S3) Exact identity of the section the trending
+     * rail was derived from (raw index/name/occurrence), so
+     * Trending See All pages THAT section, never the whole
+     * feed flattened. -1/"" = "Featured" fallback (first feed
+     * items, no real section to page). */
+    val trendingSectionIndex: Int = -1,
+    val trendingSectionName: String = "",
+    val trendingSectionOccurrence: Int = 0,
     val series: List<HomeItem> = emptyList(),
     val movies: List<HomeItem> = emptyList(),
     val heroItems: List<HomeItem> = emptyList(),
@@ -1441,7 +1449,13 @@ class HomeViewModel(
         try { store.getSettingStringList("media", emptyList()).contains("NSFW") } catch (e: Exception) { false }
 
     private fun providerOrder(): List<String> =
-        try { store.getSettingStringList("providerOrder", emptyList()) } catch (e: Exception) { emptyList() }
+        // (Step1 H10) Dedupe stored order on read: a duplicated
+        // key (sync merge artefact) overflowed the reorder merge
+        // (visibleKeys[vi++] per stored occurrence) and rolled
+        // every drag back. First occurrence wins.
+        try {
+            store.getSettingStringList("providerOrder", emptyList()).distinct()
+        } catch (e: Exception) { emptyList() }
 
     /** L6: update banner (arm `appUpdateCheck`, `{manual:false}`, 60 s). Best-effort, never surfaces. */
     private fun checkUpdate() {
@@ -1574,8 +1588,12 @@ class HomeViewModel(
         // stable sort preserves providersLocal's row order.
         // (v2.1.29 Bug 1) De-dupe by key: duplicate Lazy keys crash.
         val order = providerOrder()
+        // (Step1 H10) First-index map, not indexOf inside the
+        // comparator (O(providers) per comparison).
+        val orderIndex = HashMap<String, Int>()
+        order.forEachIndexed { i, k -> if (k !in orderIndex) orderIndex[k] = i }
         return out.distinctBy { it.key }.sortedWith(
-            compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
+            compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE }
         )
     }
 
@@ -1812,11 +1830,37 @@ class HomeViewModel(
         fun isHotstar(p: HomeProvider): Boolean =
             norm(p.name) == "hotstar" || norm(p.name) == "jiohotstar"
         val sony = providers.filter { isSony(it) }
-        if (sony.isEmpty() || providers.none { isHotstar(it) }) return providers
-        val rest = providers.filterNot { isSony(it) }.toMutableList()
-        val hotstarIndex = rest.indexOfFirst { isHotstar(it) }
-        rest.addAll(hotstarIndex + 1, sony)
-        return rest
+        val hotstars = providers.filter { isHotstar(it) }
+        if (sony.isEmpty() || hotstars.isEmpty()) return providers
+        // (Step1 H6) Same-repo pairing only: a SonyLIV moves
+        // after the first Hotstar/JioHotstar OF ITS OWN REPO
+        // (main SonyLIV after CNC Hotstar; Blast SonyLIV after
+        // Blast JioHotstar). The old shape dragged EVERY
+        // SonyLIV after the FIRST Hotstar across repos, pulling
+        // Blast SonyLIV out of its block and snapping its drag
+        // order back on every apply. A SonyLIV with no Hotstar
+        // in its repo keeps its place. Blank-repo legacy rows
+        // pair only when the pair is unambiguous (one each).
+        fun movable(p: HomeProvider): Boolean =
+            if (p.repoId.isNotBlank()) {
+                hotstars.any { it.repoId == p.repoId }
+            } else {
+                sony.size == 1 && hotstars.size == 1 &&
+                    hotstars.single().repoId.isBlank()
+            }
+        val moving = sony.filter { movable(it) }
+        if (moving.isEmpty()) return providers
+        val movingKeys = moving.map { it.key }.toSet()
+        val out = mutableListOf<HomeProvider>()
+        val placedRepos = mutableSetOf<String>()
+        for (p in providers) {
+            if (p.key in movingKeys) continue
+            out.add(p)
+            if (isHotstar(p) && placedRepos.add(p.repoId)) {
+                out.addAll(moving.filter { it.repoId == p.repoId })
+            }
+        }
+        return out
     }
 
     private fun applyProviders(providersIn: List<HomeProvider>, seq: Long) {
@@ -2086,6 +2130,9 @@ class HomeViewModel(
                 // provider-independent and stays.
                 dynamicSections = if (cached == null && it.feedKey != key) emptyList() else it.dynamicSections,
                 trending = if (cached == null && it.feedKey != key) emptyList() else it.trending,
+                trendingSectionIndex = if (cached == null && it.feedKey != key) -1 else it.trendingSectionIndex,
+                trendingSectionName = if (cached == null && it.feedKey != key) "" else it.trendingSectionName,
+                trendingSectionOccurrence = if (cached == null && it.feedKey != key) 0 else it.trendingSectionOccurrence,
                 series = if (cached == null && it.feedKey != key) emptyList() else it.series,
                 movies = if (cached == null && it.feedKey != key) emptyList() else it.movies,
                 heroItems = if (cached == null && it.feedKey != key) emptyList() else it.heroItems,
@@ -3018,6 +3065,9 @@ class HomeViewModel(
                 dynamicSections = dynamic,
                 trendingLabel = trendingLabel,
                 trending = if (showFixed) trendingItems else emptyList(),
+                trendingSectionIndex = if (showFixed) trendSec?.index ?: -1 else -1,
+                trendingSectionName = if (showFixed) trendSec?.name ?: "" else "",
+                trendingSectionOccurrence = if (showFixed) trendSec?.occurrence ?: 0 else 0,
                 series = series,
                 movies = movies,
                 heroItems = heroItems,
@@ -3253,7 +3303,10 @@ class HomeViewModel(
         }
     }
 
-    /** JS cwEntries (HTML :10660): furthest episode wins, most-recent first. */
+    /** (Step1 S2) Group winner = newest updatedAt unfinished
+     * row (furthest position only as tiebreak), most-recent
+     * first. The old furthest-episode rule showed an old
+     * episode's position with a newer episode's recency. */
     private fun buildCw(rows: List<JSONObject>): List<CwEntry> {
         data class Group(
             var title: String, var url: String, var providerName: String, var poster: String,
@@ -3273,19 +3326,25 @@ class HomeViewModel(
             // url from two providers is two titles, never one card.
             val urlPart = p.str("url", "").ifBlank { title }
             val base = "$urlPart|${p.str("providerName", "")}"
-            val g = groups.getOrPut(base) {
-                Group(title, p.str("url", ""), p.str("providerName", ""), p.str("poster", ""), 0, 0, "", 0)
-            }
-            if (pos > g.posSec) {
+            val at = p.optLong("updatedAt", 0)
+            val g = groups[base]
+            if (g == null) {
+                groups[base] = Group(
+                    title, p.str("url", ""), p.str("providerName", ""),
+                    p.str("poster", ""), pos, dur, p.str("ep", ""), at,
+                )
+            } else if (at > g.updatedAt || (at == g.updatedAt && pos > g.posSec)) {
+                g.title = title
+                g.url = p.str("url", "")
+                g.providerName = p.str("providerName", "")
+                if (p.str("poster", "").isNotBlank()) g.poster = p.str("poster", "")
                 g.posSec = pos
                 g.durSec = dur
                 g.ep = p.str("ep", "")
-                if (p.str("poster", "").isNotBlank()) g.poster = p.str("poster", "")
+                g.updatedAt = at
             } else if (g.poster.isBlank()) {
                 g.poster = p.str("poster", "")
             }
-            g.updatedAt = maxOf(g.updatedAt, p.optLong("updatedAt", 0))
-            if (g.title.isBlank()) g.title = title
         }
         return groups.entries
             .sortedByDescending { it.value.updatedAt }
@@ -3360,19 +3419,61 @@ class HomeViewModel(
         titleEnricher.enqueue(byw)
     }
 
-    /** Resume position for a hero item from the progress rows (title + provider match). */
+    /** (Step1 S1) Resume position for a hero item: shared
+     * progress-identity rules (Browse twin) — url+provider
+     * primary, title only as legacy fallback, ep-blank rows
+     * only (hero Play carries no episode, so an episode row's
+     * position must never leak into it), newest row wins. */
     fun resumeSecFor(item: HomeItem): Int {
         if (!_uiState.value.resumeEnabled) return 0
-        var best = 0
+        var bestPos = 0
+        var bestAt = -1L
         for (p in progressRows) {
-            val title = p.str("title", "")
-            if (title.isBlank() || title != item.title) continue
-            if (p.str("providerName", "").isNotBlank() && p.str("providerName", "") != item.providerName) continue
+            if (!progressRowMatches(p, item)) continue
+            if (p.str("ep", "").isNotBlank()) continue
+            if (p.optBoolean("completed", false)) continue
             val pos = p.optInt("posSec", 0)
             val dur = p.optInt("durSec", 0)
-            if (pos > 0 && !(dur > 0 && pos >= dur - 30)) best = maxOf(best, pos)
+            if (pos <= 10) continue
+            if (dur > 0 && pos >= dur - 30) continue
+            val at = p.optLong("updatedAt", 0)
+            if (at > bestAt || (at == bestAt && pos > bestPos)) {
+                bestAt = at
+                bestPos = pos
+            }
         }
-        return best
+        return bestPos
+    }
+
+    /** (Step1 S1) One progress row = this item? Progress rows
+     * carry url/providerName/title/ep (no repoId/apiName
+     * today; checked when present). Primary: exact url +
+     * provider (providerName or apiName form). Legacy: blank
+     * row url needs exact title + provider; a blank row
+     * provider needs exact url + title. Title alone never
+     * matches, and a renamed title still resumes by url. */
+    private fun progressRowMatches(p: JSONObject, item: HomeItem): Boolean {
+        val rowRepo = p.str("repoId", "")
+        if (rowRepo.isNotBlank() && item.repoId.isNotBlank() &&
+            rowRepo != item.repoId
+        ) return false
+        val rowApi = p.str("apiName", "")
+        if (rowApi.isNotBlank() && item.apiName.isNotBlank() &&
+            rowApi != item.apiName && rowApi != item.providerName
+        ) return false
+        val rowUrl = p.str("url", "")
+        val rowProvider = p.str("providerName", "")
+        val providerOk = rowProvider.isNotBlank() &&
+            (rowProvider == item.providerName || rowProvider == item.apiName)
+        val titleOk = item.title.isNotBlank() &&
+            cleanNull(p.str("title", "")) == item.title
+        return when {
+            rowUrl.isNotBlank() && item.url.isNotBlank() ->
+                rowUrl == item.url && (providerOk ||
+                    (rowProvider.isBlank() && titleOk))
+            rowUrl.isBlank() -> titleOk && providerOk
+            else -> titleOk && providerOk
+        }
     }
 
     // ---- hero ----
@@ -3391,24 +3492,31 @@ class HomeViewModel(
     private fun loadLibraryMembership() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val data = callData("library", JSONObject())
-                val items = data.optJSONArray("items") ?: return@launch
-                val keys = mutableSetOf<String>()
-                val allKeys = mutableSetOf<String>()
-                for (i in 0 until items.length()) {
-                    val o = items.optJSONObject(i) ?: continue
-                    val k = "${o.str("url", "")}|${o.str("providerName", "")}"
-                    allKeys.add(k)
-                    if (o.str("status", "") == "plantowatch") {
-                        keys.add(k)
-                    }
-                }
-                _uiState.update { it.copy(planToWatchKeys = keys, libraryKeys = allKeys) }
+                refreshLibraryMembership()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
             }
         }
+    }
+
+    /** Re-read library membership into state; false = read
+     * failed (caller falls back to the painted keys). */
+    private suspend fun refreshLibraryMembership(): Boolean {
+        val data = callData("library", JSONObject())
+        val items = data.optJSONArray("items") ?: return false
+        val keys = mutableSetOf<String>()
+        val allKeys = mutableSetOf<String>()
+        for (i in 0 until items.length()) {
+            val o = items.optJSONObject(i) ?: continue
+            val k = "${o.str("url", "")}|${o.str("providerName", "")}"
+            allKeys.add(k)
+            if (o.str("status", "") == "plantowatch") {
+                keys.add(k)
+            }
+        }
+        _uiState.update { it.copy(planToWatchKeys = keys, libraryKeys = allKeys) }
+        return true
     }
 
     // (v2.1.24 B8) Keys with a Plan-to-Watch toggle in flight: a rapid
@@ -3421,6 +3529,20 @@ class HomeViewModel(
             val key = "${item.url}|${item.providerName}"
             if (!planToggleInFlight.add(key)) return@launch
             try {
+                // (Step1 S10) Never demote Watching/Completed to
+                // Plan to Watch: membership is re-read first
+                // (painted keys can be stale), and an item in
+                // the library under another status is a no-op.
+                try {
+                    refreshLibraryMembership()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Fall back to the painted keys below.
+                }
+                if (key in _uiState.value.libraryKeys &&
+                    key !in _uiState.value.planToWatchKeys
+                ) return@launch
                 val adding = key !in _uiState.value.planToWatchKeys
                 _uiState.update {
                     it.copy(
@@ -3859,9 +3981,24 @@ class HomeViewModel(
                 SeeAllRequest(
                     kind = kind,
                     providerKey = providerKey,
-                    sectionIndex = -1,
-                    sectionName = "",
-                    occurrence = 0,
+                    // (Step1 S3) Trending carries its exact
+                    // section identity; series/movies are
+                    // type slices of the whole feed (no section).
+                    sectionIndex = if (kind == "trending") {
+                        state.trendingSectionIndex
+                    } else {
+                        -1
+                    },
+                    sectionName = if (kind == "trending") {
+                        state.trendingSectionName
+                    } else {
+                        ""
+                    },
+                    occurrence = if (kind == "trending") {
+                        state.trendingSectionOccurrence
+                    } else {
+                        0
+                    },
                     page = 1,
                     hasNext = null,
                     items = items,
@@ -3950,8 +4087,15 @@ class HomeViewModel(
                 val visible = visibleKeys.toSet()
                 val out = mutableListOf<String>()
                 var vi = 0
+                // providerOrder() is deduped on read (H10); the
+                // vi bound is belt-and-braces so a duplicate can
+                // never overflow and roll the drag back.
                 for (k in providerOrder()) {
-                    if (k in visible) out.add(visibleKeys[vi++]) else out.add(k)
+                    if (k in visible && vi < visibleKeys.size) {
+                        out.add(visibleKeys[vi++])
+                    } else if (k !in visible) {
+                        out.add(k)
+                    }
                 }
                 while (vi < visibleKeys.size) out.add(visibleKeys[vi++])
                 callData(
@@ -4086,6 +4230,8 @@ class HomeViewModel(
                 providers = emptyList(), selectedKey = null, feedKey = null,
                 providersLoading = true, emptyNoProvider = false,
                 dynamicSections = emptyList(), trending = emptyList(),
+                trendingSectionIndex = -1, trendingSectionName = "",
+                trendingSectionOccurrence = 0,
                 series = emptyList(), movies = emptyList(),
                 heroItems = emptyList(), cw = emptyList(), byw = emptyList(),
                 appliedFilter = HomeFilter(), showFilter = false,
