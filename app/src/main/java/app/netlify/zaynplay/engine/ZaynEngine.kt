@@ -6602,11 +6602,21 @@ class ZaynEngine(
         // ON transfer first: a suppressed inner ON means the
         // plugin was ON, so its kept inners stay ON at the same
         // decision time (sync merge keeps the user's decision).
+        // (Step1 H2) Transfer ONLY to a kept inner with NO row
+        // at all: a kept inner the user explicitly turned OFF
+        // has an OFF row, and OFF stays OFF forever — the old
+        // shape resurrected it ON at the suppressed row's
+        // timestamp and sync propagated that as the decision.
+        // No-row is the first-suppression case (the user only
+        // ever toggled the plugin/suppressed name), so the tab
+        // is still kept there.
         for (name in suppressed) {
             val row = store.providerRowSnapshot(rid, name) ?: continue
             if (!row.on) continue
             for (keptName in kept) {
-                if (!store.isProviderOn(rid, keptName)) {
+                if (!store.isProviderOn(rid, keptName) &&
+                    store.providerRowSnapshot(rid, keptName) == null
+                ) {
                     store.setProviderOnAt(rid, keptName, true, row.updatedAt)
                     store.setProviderAutoOff(rid, keptName, false)
                 }
