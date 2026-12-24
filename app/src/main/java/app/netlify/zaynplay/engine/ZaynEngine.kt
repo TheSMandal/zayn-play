@@ -1104,6 +1104,8 @@ class ZaynEngine(
         // goes, so a different account signing in wipes it first.
         try { store.setDataOwner("", cloudEmail()) } catch (e: Exception) { }
         try { cloud.signOut() } catch (e: Exception) { }
+        // (v2.11.4 N5) Sign-out clears poster cookies/memory.
+        try { PosterLoader.clearAccountState() } catch (e: Exception) { }
     }
     private val updater = ZaynUpdater(activity) { downloaded, total ->
         onEvent(
@@ -1216,6 +1218,10 @@ class ZaynEngine(
         // links (fresh loadLinks) when the ranked list is exhausted.
         val params: JSONObject,
         val subtitleHeaders: Map<String, String> = emptyMap(),
+        // (v2.11.4 P3) The session's provider subtitles, so the
+        // live Sources list serves them (with headers) instead
+        // of an always-empty array.
+        val providerSubtitles: List<SubtitleFile> = emptyList(),
         // (v1.0.13 P4-B) A fresh re-resolve has already been spent once
         // for a MANIFEST_AUTH failure in this session — never spend it twice.
         @Volatile var authReresolved: Boolean = false,
@@ -3936,7 +3942,13 @@ class ZaynEngine(
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cloud.http(params) }
                 }
                 "cloudStatus" -> ok(cloud.status())
-                "cloudSignOut" -> ok(cloud.signOut())
+                "cloudSignOut" -> {
+                    val r = cloud.signOut()
+                    // (v2.11.4 N5) Sign-out clears poster
+                    // cookies/memory (account isolation).
+                    try { PosterLoader.clearAccountState() } catch (e: Exception) { }
+                    ok(r)
+                }
                 // (v2.7.3 account isolation) Called right after OTP
                 // verify, BEFORE applyUser/restore/upload.
                 "accountIsolate" -> ok(accountIsolate(params.str("id", ""), params.str("email", ""), params.optBoolean("adoptIfUnknown", false)))
@@ -8853,11 +8865,16 @@ class ZaynEngine(
         var firstTitleLen = -1
         for ((respIndex, resp) in sections.withIndex()) {
             if (resp == null) continue
+            // (v2.11.4 F10) Section-count cap: a provider
+            // returning unbounded sections cannot blow up the
+            // feed JSON/Compose. 100 is far above real feeds.
+            if (arr.length() >= 100) break
             hasNext = hasNext || resp.hasNext
             for (list in resp.items) {
+                if (arr.length() >= 100) break
                 val items = JSONArray()
                 // (v2.1.29 E-58) Cap items per section.
-                for (item in list.list.filter { mediaAllowed(it) }.take(500)) {
+                for (item in list.list.asSequence().filter { mediaAllowed(it) }.take(500)) {
                     if (firstTitleLen < 0) firstTitleLen = item.name.length
                     if (item.name.isNotBlank()) titledItems++
                     items.put(searchItemJson(item, api.mainUrl))
@@ -8961,11 +8978,16 @@ class ZaynEngine(
         var firstTitleLen = -1
         for ((respIndex, resp) in sections.withIndex()) {
             if (resp == null) continue
+            // (v2.11.4 F10) Section-count cap: a provider
+            // returning unbounded sections cannot blow up the
+            // feed JSON/Compose. 100 is far above real feeds.
+            if (arr.length() >= 100) break
             hasNext = hasNext || resp.hasNext
             for (list in resp.items) {
+                if (arr.length() >= 100) break
                 val items = JSONArray()
                 // (v2.1.29 E-58) Cap items per section.
-                for (item in list.list.filter { mediaAllowed(it) }.take(500)) {
+                for (item in list.list.asSequence().filter { mediaAllowed(it) }.take(500)) {
                     if (firstTitleLen < 0) firstTitleLen = item.name.length
                     if (item.name.isNotBlank()) titledItems++
                     items.put(searchItemJson(item, api.mainUrl))
@@ -9072,7 +9094,7 @@ class ZaynEngine(
             val arr = JSONArray()
             var titledItems = 0
             var firstTitleLen = -1
-            for (item in list.items.filter { mediaAllowed(it) }.take(500)) {
+            for (item in list.items.asSequence().filter { mediaAllowed(it) }.take(500)) {
                 if (firstTitleLen < 0) firstTitleLen = item.name.length
                 if (item.name.isNotBlank()) titledItems++
                 arr.put(searchItemJson(item, api.mainUrl))
@@ -9285,7 +9307,7 @@ class ZaynEngine(
                 } else {
                     hasNext = hasNext || list.hasNext
                     perProvider.put(JSONObject().put("provider", name).put("count", list.items.size))
-                    for (item in list.items.filter { mediaAllowed(it) }.take(500)) results.put(searchItemJson(item, listAndMain?.second))
+                    for (item in list.items.asSequence().filter { mediaAllowed(it) }.take(500)) results.put(searchItemJson(item, listAndMain?.second))
                 }
             } else if (started.contains("$repoId|$name")) {
                 partial = true
@@ -9345,6 +9367,10 @@ class ZaynEngine(
             imdbId = runCatching { resp.getImdbId() }.getOrNull()?.takeIf { it.isNotBlank() },
             tmdbId = runCatching { resp.getTMDbId() }.getOrNull()?.takeIf { it.isNotBlank() },
         )
+        // (v2.11.4 F10) Bounded: evict wholesale at 256 entries
+        // (same pattern as subtitleCache) — ids re-derive on
+        // the next Details/play, never a correctness loss.
+        if (skipIdCache.size >= 256) skipIdCache.clear()
         skipIdCache["$providerName|$url"] = SkipIdEntry(ids, resp.type)
     }
 
@@ -12606,8 +12632,13 @@ class ZaynEngine(
      * ranking then falls through to speed, honestly.
      */
     private fun audioFromName(name: String): String? {
-        val n = " ${name.lowercase()} "
-        if (n.contains("dual audio") || n.contains("multi audio") || n.contains("dual-audio")) return null
+        val n = name.lowercase()
+        // (v2.11.4 P4) Dual/multi-audio names carry no single
+        // language. Otherwise the EARLIEST language word wins
+        // (Blast names put the language first: "Hindi English
+        // 1080p" is Hindi), matched on word boundaries so a
+        // substring inside another word never classifies.
+        if (Regex("""\b(dual|multi)[\s\-]*audio\b""").containsMatchIn(n)) return null
         val langs = listOf(
             "english" to "en", "hindi" to "hi", "bengali" to "bn", "bangla" to "bn",
             "tamil" to "ta", "telugu" to "te", "malayalam" to "ml", "marathi" to "mr",
@@ -12616,8 +12647,13 @@ class ZaynEngine(
             "french" to "fr", "german" to "de", "portuguese" to "pt", "russian" to "ru",
             "arabic" to "ar", "turkish" to "tr",
         )
-        for ((word, code) in langs) if (n.contains(word)) return code
-        return null
+        var bestIdx = Int.MAX_VALUE
+        var bestCode: String? = null
+        for ((word, code) in langs) {
+            val idx = Regex("""\b""" + word + """\b""").find(n)?.range?.first ?: continue
+            if (idx < bestIdx) { bestIdx = idx; bestCode = code }
+        }
+        return bestCode
     }
 
     /** Settings store audio as display names (English / বাংলা); map to codes. */
@@ -12826,7 +12862,7 @@ class ZaynEngine(
         // top-5 scores/tiers are already final), yet the old
         // all-links check fired a 5-wide HEAD burst for them.
         val needsTtfb = if (srcPrioSpeed) {
-            topScored.map { when { it.second.first >= 10000 -> 2; it.second.first >= 5000 -> 1; else -> 0 } }
+            topScored.map { when { it.second.first >= 10000 -> 3; it.second.first >= 5000 -> 2; it.second.first >= 2500 -> 1; else -> 0 } }
                 .let { it.size != it.toSet().size }
         } else {
             topScored.map { it.second.first }.let { it.size != it.toSet().size }
@@ -12837,10 +12873,12 @@ class ZaynEngine(
         }.sortedWith(
             if (srcPrioSpeed) {
                 compareByDescending<RankedLink> {
-                    // Language tier only: a1 (10000+) > a2 (5000+) > none.
+                    // Language tier only: a1 (10000+) > a2 (5000+)
+                    // > a3 (2500+, v2.11.4 P5) > none.
                     when {
-                        it.score >= 10000 -> 2
-                        it.score >= 5000 -> 1
+                        it.score >= 10000 -> 3
+                        it.score >= 5000 -> 2
+                        it.score >= 2500 -> 1
                         else -> 0
                     }
                 }
@@ -13947,7 +13985,7 @@ class ZaynEngine(
         ) {
             val arr = JSONArray()
             for ((i, r) in apLive.ranked.withIndex()) arr.put(linkJson(r, i))
-            return ok(JSONObject().put("links", arr).put("subtitles", JSONArray()).put("partial", backgroundCollection != null))
+            return ok(JSONObject().put("links", arr).put("subtitles", subtitlesJson(apLive.providerSubtitles)).put("partial", backgroundCollection != null))
         }
         // (audit P1 #15) Repo-scoped when the caller sends repoId;
         // blank keeps the global fallback for old callers.
@@ -13991,11 +14029,8 @@ class ZaynEngine(
         if (params.optBoolean("streamOptions", false)) {
             appendHlsVariantOptions(arr, ranked)
         }
-        val subs = JSONArray()
-        for (s in resolved.subtitles) {
-            subs.put(JSONObject().put("lang", s.lang).put("url", s.url).put("source", "provider"))
-        }
-        return ok(JSONObject().put("links", arr).put("subtitles", subs).put("partial", resolved.partial))
+        // (v2.11.4 P3) Same header-carrying shape as play/manual.
+        return ok(JSONObject().put("links", arr).put("subtitles", subtitlesJson(resolved.subtitles)).put("partial", resolved.partial))
     }
 
     // (v1.0.12 §7) Serialized entry point: one play() at a time, and a
@@ -14647,7 +14682,7 @@ class ZaynEngine(
             )
             return err("superseded", "Superseded by a newer play request")
         }
-        val newActivePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, subtitleHeaders = subtitleHeaders, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(triedIdentity(link)) }, api = resolved.api)
+        val newActivePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, subtitleHeaders = subtitleHeaders, providerSubtitles = resolved.subtitles, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(triedIdentity(link)) }, api = resolved.api)
         activePlay = newActivePlay
         // (v2.6.4 fast-play) Remaining servers keep loading in
         // the background during playback and append live.
@@ -15185,19 +15220,35 @@ class ZaynEngine(
         val wantQ = params.str("quality", "").ifBlank {
             store.getSettingString("dlQuality", "Auto")
         }
+        // (v2.11.4 P2) DRM is in-app only, never a download.
+        // An explicit server pick that is DRM-only errors
+        // honestly; Auto/quality ranking filters DRM out so a
+        // downloadable alternative is never blocked by a
+        // DRM-first pick.
+        val downloadable = ranked.filter { it.link !is DrmExtractorLink }
+        if (downloadable.isEmpty()) {
+            return err("playback_error", "This stream uses DRM, which is not supported")
+        }
+        val pool = downloadable
         // (v2.1.29) Nearest-quality ladder: exact, else best
         // at-or-below, else lowest above. Unknown quality last.
         val picked = if (wantQ != "Auto") {
             val wantH = qualityValue(wantQ)
-            val known = ranked.filter { qualityLabel(it.link.quality).isNotEmpty() }
+            val known = pool.filter { qualityLabel(it.link.quality).isNotEmpty() }
             known.firstOrNull { it.link.quality == wantH }
                 ?: known.filter { it.link.quality < wantH }
                     .maxByOrNull { it.link.quality }
                 ?: known.filter { it.link.quality > wantH }
                     .minByOrNull { it.link.quality }
-                ?: ranked.first()
+                ?: pool.first()
         } else {
-            ranked.first()
+            pool.first()
+        }
+        // (v2.11.4 P2) Check DRM on the ORIGINAL picked link
+        // before any quality clone below (the clone is a plain
+        // ExtractorLink and would strip the DRM type).
+        if (picked.link is DrmExtractorLink) {
+            return err("playback_error", "This stream uses DRM, which is not supported")
         }
         // (v2.8.9) Honour the chosen quality inside an HLS
         // master: the sheet now offers real variant heights,
@@ -15529,7 +15580,9 @@ class ZaynEngine(
     private suspend fun backupImportInner(jsonText: String, source: String = "file"): JSONObject {
         val json = try {
             JSONObject(jsonText)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // (v2.11.4 F22) Deeply nested JSON can overflow the
+            // parser stack (StackOverflowError, not Exception).
             return err("invalid_backup", "That file is not a Zayn Play backup")
         }
         val format = json.str("format", "")
@@ -16932,10 +16985,13 @@ class ZaynEngine(
     private fun titleFromJsonValue(v: Any?, depth: Int): String? = when (v) {
         is JSONObject -> titleFromJsonObject(v, depth)
         is JSONArray -> {
+            // (v2.11.4 F22) Arrays count toward the depth cap:
+            // nested arrays used to recurse unbounded.
+            if (depth >= 4) return null
             var found: String? = null
             var i = 0
             while (found == null && i < minOf(v.length(), 3)) {
-                found = titleFromJsonValue(v.opt(i), depth)
+                found = titleFromJsonValue(v.opt(i), depth + 1)
                 i++
             }
             found
@@ -17069,10 +17125,13 @@ class ZaynEngine(
     private fun backdropFromJsonValue(v: Any?, depth: Int): String? = when (v) {
         is JSONObject -> backdropFromJsonObject(v, depth)
         is JSONArray -> {
+            // (v2.11.4 F22) Arrays count toward the depth cap:
+            // nested arrays used to recurse unbounded.
+            if (depth >= 4) return null
             var found: String? = null
             var i = 0
             while (found == null && i < minOf(v.length(), 3)) {
-                found = backdropFromJsonValue(v.opt(i), depth)
+                found = backdropFromJsonValue(v.opt(i), depth + 1)
                 i++
             }
             found
@@ -17104,10 +17163,13 @@ class ZaynEngine(
     private fun posterFromJsonValue(v: Any?, depth: Int): String? = when (v) {
         is JSONObject -> posterFromJsonObject(v, depth)
         is JSONArray -> {
+            // (v2.11.4 F22) Arrays count toward the depth cap:
+            // nested arrays used to recurse unbounded.
+            if (depth >= 4) return null
             var found: String? = null
             var i = 0
             while (found == null && i < minOf(v.length(), 3)) {
-                found = posterFromJsonValue(v.opt(i), depth)
+                found = posterFromJsonValue(v.opt(i), depth + 1)
                 i++
             }
             found
@@ -17229,10 +17291,15 @@ class ZaynEngine(
             is LiveStreamLoadResponse -> data = resp.dataUrl
             is TvSeriesLoadResponse -> {
                 data = resp.url
-                for (e in resp.episodes) episodes.put(episodeJson(e, mainUrl = mainUrl))
+                // (v2.11.4 F10) Generous caps: 5000 episodes is
+                // far beyond real long series; only a hostile/
+                // broken payload ever reaches them.
+                for (e in resp.episodes.asSequence().take(5000)) {
+                    episodes.put(episodeJson(e, mainUrl = mainUrl))
+                }
                 // (v1.0.16 P12-01) Season display names, when the provider
                 // supplies them (MainAPI TvSeriesLoadResponse.seasonNames).
-                for (s in resp.seasonNames ?: emptyList()) {
+                for (s in (resp.seasonNames ?: emptyList()).asSequence().take(500)) {
                     seasonNames.put(
                         JSONObject()
                             .put("season", s.season)
@@ -17249,18 +17316,22 @@ class ZaynEngine(
                         "Subbed" -> "subbed"
                         else -> null
                     }
-                    for (e in list) episodes.put(episodeJson(e, dub, mainUrl))
+                    for (e in list.asSequence().take(5000 - episodes.length())) {
+                        episodes.put(episodeJson(e, dub, mainUrl))
+                    }
                 }
             }
             else -> data = resp.url
         }
         val recs = JSONArray()
-        for (r in resp.recommendations ?: emptyList()) recs.put(searchItemJson(r, mainUrl))
+        for (r in (resp.recommendations ?: emptyList()).asSequence().take(100)) {
+            recs.put(searchItemJson(r, mainUrl))
+        }
         val cast = JSONArray()
         // (v1.0.16 P12-06) Cast photos + roles were dropped by the old
         // names-only bridge; carry them (null image = initials placeholder
         // in the UI, never a broken image or an invented face).
-        for (a in resp.actors ?: emptyList()) {
+        for (a in (resp.actors ?: emptyList()).asSequence().take(200)) {
             cast.put(
                 JSONObject()
                     .put("name", a.actor.name)
@@ -17292,7 +17363,7 @@ class ZaynEngine(
         }
         val nextAiring = (resp as? EpisodeResponse)?.nextAiring
         val synonyms = JSONArray()
-        for (s in anime?.synonyms ?: emptyList()) {
+        for (s in (anime?.synonyms ?: emptyList()).asSequence().take(200)) {
             realStrOrNull(s)?.let { synonyms.put(it) }
         }
         return JSONObject()
@@ -17312,7 +17383,7 @@ class ZaynEngine(
             .put("rating", resp.score?.toDouble(10) ?: JSONObject.NULL)
             .put("plot", resp.plot ?: JSONObject.NULL)
             .put("duration", resp.duration ?: JSONObject.NULL)
-            .put("tags", JSONArray(resp.tags ?: emptyList<String>()))
+            .put("tags", JSONArray((resp.tags ?: emptyList<String>()).take(200)))
             .put("cast", cast)
             .put("episodes", episodes)
             .put("seasonNames", seasonNames)
