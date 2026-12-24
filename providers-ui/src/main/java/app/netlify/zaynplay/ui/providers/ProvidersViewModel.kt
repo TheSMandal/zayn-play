@@ -1634,9 +1634,17 @@ class ProvidersViewModel(
                     (data.optJSONArray("failed")?.length() ?: 0) +
                     (data.optJSONArray("deferred")?.length() ?: 0)
                 val bn = _uiState.value.isBengali
-                val result = ProvidersStrings.pluginUpdateResult(bn, n, notUpdated)
+                // (v2.11.4 H4) Report removals the sweep
+                // reconciled, and push the healed state like
+                // Refresh does — never a silent purge.
+                val removed = data.optInt("removed", 0)
+                val result = ProvidersStrings.pluginUpdateResult(bn, n, notUpdated, removed)
                 _uiState.update { it.copy(updateStatus = result) }
                 toast(result)
+                if (removed > 0) {
+                    loadSettings()
+                    onProviderToggled?.invoke()
+                }
                 loadCatalog()
             } catch (e: CancellationException) {
                 throw e
