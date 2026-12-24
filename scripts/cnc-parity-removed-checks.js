@@ -26,8 +26,8 @@ const smartDns = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/SmartD
 const gradle = read('app/build.gradle.kts');
 
 check('version 2.10.2/3002',
-  gradle.includes('versionCode = 3102') &&
-  gradle.includes('versionName = "2.11.2"'));
+  gradle.includes('versionCode = 3103') &&
+  gradle.includes('versionName = "2.11.3"'));
 
 // ---- body classification model (mirrors classifyBody) ----
 function classify(body, tooLarge = false) {
