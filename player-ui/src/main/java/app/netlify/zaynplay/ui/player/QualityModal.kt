@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -62,14 +63,31 @@ internal fun QualityModal(
                             PlayerLoadingIndicator()
                         }
                     } else {
+                        // Two ranked links can share one URL (same
+                        // manifest for different audio/quality), so
+                        // the row key is position + link identity,
+                        // never the bare URL — duplicate LazyColumn
+                        // keys crash. Selection state carries only
+                        // the URL, so among same-URL rows only the
+                        // first is marked selected instead of all.
+                        val firstSelectedPos = sources.indexOfFirst {
+                            it.url == selectedServerUrl
+                        }
                         LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            items(sources, key = { it.url }) { link ->
+                            itemsIndexed(
+                                sources,
+                                key = { pos, link ->
+                                    "$pos|${link.index}|${link.url}|" +
+                                        "${link.source}|${link.name}|" +
+                                        "${link.quality}|${link.type}"
+                                },
+                            ) { pos, link ->
                                 PlayerPanelRow(
                                     title = link.name.ifBlank { link.source }
                                         .ifBlank { link.qualityLabel }
                                         .ifBlank { "${PlayerStrings.SOURCES} ${link.index + 1}" },
                                     subtitle = link.qualityLabel.takeIf { it.isNotBlank() },
-                                    selected = link.url == selectedServerUrl,
+                                    selected = pos == firstSelectedPos,
                                     onClick = { onSelectServer(link) },
                                 )
                                 PlayerPanelDivider()
