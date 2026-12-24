@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -73,7 +73,18 @@ internal fun PlayerSourcesPanel(
             }
             else -> {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(sources, key = { it.url }) { link ->
+                    // Two ranked links can share one URL (same
+                    // manifest for different audio/quality), so the
+                    // row key is position + link identity, never the
+                    // bare URL — duplicate LazyColumn keys crash.
+                    itemsIndexed(
+                        sources,
+                        key = { pos, link ->
+                            "$pos|${link.index}|${link.url}|" +
+                                "${link.source}|${link.name}|" +
+                                "${link.quality}|${link.type}"
+                        },
+                    ) { _, link ->
                         PlayerPanelRow(
                             // (v2.1.29 null-fix) Real values only:
                             // blank quality hides the subtitle line
