@@ -15,10 +15,10 @@ const engine = read('app/src/main/java/app/netlify/zaynplay/engine/ZaynEngine.kt
 const quality = read('player-ui/src/main/java/app/netlify/zaynplay/ui/player/QualityModal.kt');
 const sources = read('player-ui/src/main/java/app/netlify/zaynplay/ui/player/PlayerSourcesPanel.kt');
 
-check('version 2.11.3/3103', gradle.includes('versionCode = 3103') && gradle.includes('versionName = "2.11.3"'));
+check('version 2.11.3/3103', gradle.includes('versionCode = 3104') && gradle.includes('versionName = "2.11.4"'));
 check('derived versionCode 3103', 2 * 1000 + 11 * 100 + 3 === 3103);
 check('README whats-new 2.11.3 first, last3', readme.indexOf("What's new in v2.11.3") < readme.indexOf("What's new in v2.11.2") && !readme.includes("What's new in v2.11.0"));
-check('worker version marker', worker.includes('version: "2.11.3"'));
+check('worker version marker', worker.includes('version: "2.11.4"'));
 check('owner cannot be banned', worker.includes('The owner account cannot be banned.'));
 check('owner cannot be deleted', worker.includes('The owner account cannot be deleted.'));
 check('privacy no google/guest claims', !/Google sign-in|guest use|Drive backup/i.test(privacy.replace(/no guest|no Google|not.*Google/gi, '')) || privacy.includes('OTP'));
