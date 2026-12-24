@@ -129,7 +129,7 @@ check('limits stated in source (no relay claim)',
   /WARP\/VPN\/proxy relay/.test(smart) &&
   smart.includes('no relay is implemented'));
 check('version 2.11.1/3101',
-  read('app/build.gradle.kts').includes('versionCode = 3103'));
+  read('app/build.gradle.kts').includes('versionCode = 3104'));
 
 console.log(`smart-bypass checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
