@@ -287,8 +287,18 @@ object PosterLoader {
      * for the live client; the old cacheClear deleted the
      * compose-posters folder recursively under this still-open
      * Cache, corrupting its journal until process restart. */
+    /** (v2.11.4 N5) Account wipe/sign-out: poster cookies and
+     * the in-memory bitmaps must not cross accounts. Disk
+     * cache entries are header-blind URL entries (public
+     * posters); memory + cookies are the account-scoped part. */
+    fun clearAccountState() {
+        clearMemCache()
+        synchronized(posterCookies) { posterCookies.clear() }
+    }
+
     fun clearDiskCache() {
         clearMemCache()
+        synchronized(posterCookies) { posterCookies.clear() }
         try {
             diskCache?.evictAll()
         } catch (t: Throwable) {
@@ -643,27 +653,47 @@ object PosterLoader {
             "data:#" + digest.joinToString("") { "%02x".format(it) }
         } else url
 
-    private fun cacheKey(url: String, maxPx: Int, centerIcon: Boolean = false): String =
-        keyUrl(url) + "@" + maxPx + if (centerIcon) "|c" else ""
+    // (v2.11.4 N5) Header identity in the memory key: the same
+    // URL fetched with different Referer/Cookie (another
+    // provider/account) must not serve the first bitmap.
+    // Headerless keeps the exact old key (no cache churn).
+    private fun headerSuffix(headers: Map<String, String>): String {
+        if (headers.isEmpty()) return ""
+        val joined = headers.entries
+            .sortedBy { it.key.lowercase() }
+            .joinToString("&") { "${it.key.lowercase()}=${it.value}" }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(joined.toByteArray(Charsets.UTF_8))
+        return "|h" + digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    private fun cacheKey(
+        url: String,
+        maxPx: Int,
+        centerIcon: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
+    ): String =
+        keyUrl(url) + headerSuffix(headers) + "@" + maxPx + if (centerIcon) "|c" else ""
 
     fun peek(
         url: String,
         maxPx: Int = CARD_MAX_PX,
         baseUrl: String? = null,
         centerIcon: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
     ): ImageBitmap? {
         val u = normalizeUrl(url, baseUrl) ?: return null
         return synchronized(memCache) {
             if (centerIcon) {
-                return@synchronized memCache[cacheKey(u, maxPx, centerIcon = true)]?.image
+                return@synchronized memCache[cacheKey(u, maxPx, centerIcon = true, headers = headers)]?.image
             }
             // (v2.2.3) Reuse a larger cached decode for a smaller
             // request (hero 1200 -> card 512, card -> icon): the
             // size-keyed cache used to re-fetch/re-decode the
             // same URL at every size. Smallest sufficient wins;
             // a smaller decode is never upscaled for a bigger ask.
-            memCache[cacheKey(u, maxPx)]?.image
-                ?: memIndex[u]?.higherEntry(maxPx)?.value
+            memCache[cacheKey(u, maxPx, headers = headers)]?.image
+                ?: memIndex[keyUrl(u) + headerSuffix(headers)]?.higherEntry(maxPx)?.value
                     ?.let { memCache[it]?.image }
         }
     }
@@ -1181,11 +1211,12 @@ object PosterLoader {
         val url = normalizeUrl(url, baseUrl)
             ?: return PosterResult(null, PosterFailure.DEFINITIVE)
         ensureTrimHook(context.applicationContext)
-        val key = cacheKey(url, maxPx, centerIcon)
-        peek(url, maxPx, baseUrl, centerIcon)?.let { return PosterResult(it, null) }
+        val key = cacheKey(url, maxPx, centerIcon, headers)
+        peek(url, maxPx, baseUrl, centerIcon, headers)?.let { return PosterResult(it, null) }
         // (v2.1.42 perf) In-flight dedupe must not merge a
         // headerless fetch with a headered one (hotlink CDNs answer
-        // them differently); the memory key stays URL+size.
+        // them differently); the memory key carries the header
+        // hash too (v2.11.4 N5).
         val flightKey = key + "|" + headers.entries
             .sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }.hashCode()
         val flight: Flight
@@ -1333,7 +1364,7 @@ object PosterLoader {
     ): FetchOutcome {
         // (v2.11.2) A concurrent flight at another size may have
         // landed while this one queued: recheck memory first.
-        peek(memUrl, maxPx, centerIcon = centerIcon)?.let {
+        peek(memUrl, maxPx, centerIcon = centerIcon, headers = headers)?.let {
             return FetchOutcome(it, 200)
         }
         // One attempt, plus (v2.1.43) a single FORCE_NETWORK
@@ -1390,7 +1421,7 @@ object PosterLoader {
                 }
             }
             if (image != null) {
-                memPut(cacheKey(memUrl, maxPx, centerIcon), image)
+                memPut(cacheKey(memUrl, maxPx, centerIcon, headers), image)
                 return FetchOutcome(image, httpCode)
             }
             if (flight.cancelled) return FetchOutcome(null, httpCode)
@@ -1754,7 +1785,7 @@ fun PosterImage(
         .firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
     var bitmap by remember(url, targetMaxPx, centerIconContent) {
         mutableStateOf(
-            PosterLoader.peek(url, targetMaxPx, refererBase, centerIconContent),
+            PosterLoader.peek(url, targetMaxPx, refererBase, centerIconContent, headers),
         )
     }
     // D10: one retry after ~0.7 s (transient network/CDN hiccup;
