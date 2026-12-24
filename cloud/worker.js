@@ -3549,7 +3549,12 @@ async function handleAdminUserDetail(request, env) {
 // ban_revoked, and unbanning restores exactly those sessions — the
 // account is never logged out by a ban/unban (owner rule v2.7.2);
 // while banned, verifySession rejects the account on every route
-// anyway. Unknown email -> 404.
+// anyway. Unknown email -> 404. The owner account itself can never
+// be banned (mirror of the delete guard below): a banned owner could
+// never pass requireOwner to unban, so one mistaken tap would lock
+// out all admin until the database is edited by hand. Unbanning an
+// owner address stays allowed, so a ban set any other way can still
+// be lifted through this route once a session exists.
 async function handleAdminUserBan(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
@@ -3562,6 +3567,9 @@ async function handleAdminUserBan(request, env) {
   }
   if (banned !== 0 && banned !== 1) {
     return errorResponse(400, "invalid_banned", "banned must be 0 or 1.");
+  }
+  if (banned === 1 && OWNER_EMAILS.has(email)) {
+    return errorResponse(403, "owner_protected", "The owner account cannot be banned.");
   }
   const user = await env.DB.prepare("SELECT id, email FROM users WHERE email = ?").bind(email).first();
   if (!user) {
@@ -4210,7 +4218,7 @@ $('usersBody').addEventListener('click', async function(ev){
   if(!b.hasAttribute('data-ban-email')) return;
   var em = b.getAttribute('data-ban-email');
   var to = Number(b.getAttribute('data-ban-to'));
-  if(!window.confirm(to===1?('Ban করবেন '+em+' ?\nতিনি সব জায়গা থেকে logout হয়ে যাবেন এবং Unban না করা পর্যন্ত আর login করতে পারবেন না।'):('Unban করবেন '+em+' ?\nতিনি আবার login করতে পারবেন।'))) return;
+  if(!window.confirm(to===1?('Ban করবেন '+em+' ?\nতিনি logout হবেন না, কিন্তু Unban না করা পর্যন্ত অ্যাপ ব্যবহার করতে বা নতুন করে login করতে পারবেন না।'):('Unban করবেন '+em+' ?\nতিনি আবার অ্যাপ ব্যবহার করতে পারবেন।'))) return;
   var res = await authedPost('/admin/user/ban', {email: em, banned: to});
   if(!res.ok) msg('statsMsg', res.data.message || res.data.error || 'Could not change it.', true);
   else loadStats();
@@ -4564,7 +4572,7 @@ export default {
       const method = request.method.toUpperCase();
 
       if (method === "GET" && path === "/") {
-        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.11.2" });
+        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.11.3" });
       }
       // (v2.9.0) Public update-manifest mirror (no auth).
       if (method === "GET" && path === "/app/update.json") {
