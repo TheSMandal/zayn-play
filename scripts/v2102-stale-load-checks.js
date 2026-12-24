@@ -131,8 +131,8 @@ check('disk write captured profile, not re-resolved',
   store.includes('override fun feedCacheProfileKey()'));
 
 // ---- (5) cancel prefetch/loadMore/retry/target ----
-check('details prefetch cancelled on provider change + details open',
-  (browse.match(/detailsPrefetchJob\?\.cancel\(\)/g) || []).length >= 3);
+check('details prefetch removed (approved preload bound v2.11.4)',
+  !browse.includes('detailsPrefetchJob'));
 check('retry-before-fetch gen guard home+browse',
   home.includes('Retry-before-fetch guard') &&
   browse.includes('Retry-before-fetch guard'));
