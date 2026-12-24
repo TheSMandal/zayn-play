@@ -269,6 +269,19 @@ object SmartDns : Dns {
     // (7 DoH + 1 alt) under atomic resolver creation;
     // this cap is a hard retention bound, not a target.
     const val MAX_BOOTSTRAP_CLIENTS = 16
+    // (v2.11.4 F18) Learned-map eviction cap: every host-keyed
+    // learned map (incumbents, demotions, poisoned marks,
+    // family preference, rotate/family timestamps, win
+    // streaks) is trimmed to this size, oldest/expired first
+    // — the same 512 shape the answer/negative caches already
+    // had. Best-working-first ordering and manual-mode
+    // exactness are untouched: eviction only forgets the
+    // stalest Automatic learning, which then relearns via the
+    // ordinary cold probe. Scores keep their 1536 bound
+    // (3 learning grains x 512: host / provider / global);
+    // endpointDeadUntil is keyed by candidate name only
+    // (<= 9 keys by construction).
+    const val LEARNED_MAP_CAP = 512
 
     private val DOH = mapOf(
         "cloudflare" to ("https://cloudflare-dns.com/dns-query" to
@@ -349,6 +362,52 @@ object SmartDns : Dns {
     // this expiry, then system is retried first.
     private val pinnedPoisonedUntil =
         ConcurrentHashMap<String, Long>()
+
+    // (v2.11.4 F18) Eviction helpers. Until-maps drop expired
+    // entries first, then the soonest to expire; timestamp
+    // maps drop the oldest; win streaks carry no timestamp,
+    // so excess streaks (never the just-written host) are
+    // dropped — a forgotten streak only delays an incumbent
+    // switch by WIN_STREAK_TO_SWITCH wins, nothing breaks.
+    private fun trimUntilMap(map: ConcurrentHashMap<String, Long>) {
+        if (map.size <= LEARNED_MAP_CAP) return
+        val now = System.currentTimeMillis()
+        map.entries.removeIf { it.value <= now }
+        if (map.size > LEARNED_MAP_CAP) {
+            map.entries.sortedBy { it.value }
+                .take(map.size - (LEARNED_MAP_CAP - 64))
+                .forEach { map.remove(it.key) }
+        }
+    }
+
+    private fun trimTimestampMap(map: ConcurrentHashMap<String, Long>) {
+        if (map.size <= LEARNED_MAP_CAP) return
+        map.entries.sortedBy { it.value }
+            .take(map.size - (LEARNED_MAP_CAP - 64))
+            .forEach { map.remove(it.key) }
+    }
+
+    private fun trimWinStreak(keepHost: String) {
+        if (winStreak.size <= LEARNED_MAP_CAP) return
+        var excess = winStreak.size - (LEARNED_MAP_CAP - 64)
+        for (key in winStreak.keys) {
+            if (excess <= 0) break
+            if (key == keepHost) continue
+            winStreak.remove(key)
+            excess--
+        }
+    }
+
+    private fun trimIncumbents() {
+        if (incumbents.size <= LEARNED_MAP_CAP) return
+        incumbents.keys
+            .sortedBy { incumbentAt[it] ?: 0L }
+            .take(incumbents.size - (LEARNED_MAP_CAP - 64))
+            .forEach {
+                incumbents.remove(it)
+                incumbentAt.remove(it)
+            }
+    }
 
     // ---- Provider hint + leg lane (host-code context) ----
     // Set by host code around its own provider calls via
@@ -607,6 +666,11 @@ object SmartDns : Dns {
                         updatedAtMs = o.optLong("u", 0L),
                     )
                 }
+                // (v2.11.4 F18) Persisted state from older
+                // builds may exceed the learned-map cap.
+                trimIncumbents()
+                trimUntilMap(demotedUntil)
+                trimUntilMap(pinnedPoisonedUntil)
             } catch (e: Exception) {
                 // Corrupt local state: start fresh, never crash.
                 incumbents.clear()
@@ -1087,15 +1151,7 @@ object SmartDns : Dns {
     private fun switchIncumbent(host: String, candidate: String) {
         incumbents[hostKey(host)] = candidate
         incumbentAt[hostKey(host)] = System.currentTimeMillis()
-        if (incumbents.size > 768) {
-            incumbents.keys
-                .sortedBy { incumbentAt[it] ?: 0L }
-                .take(incumbents.size - 640)
-                .forEach {
-                    incumbents.remove(it)
-                    incumbentAt.remove(it)
-                }
-        }
+        trimIncumbents()
         val key = scoreKey(host, candidate)
         scores.computeIfPresent(key) { _, v ->
             v.copy(lastSwitchAtMs = System.currentTimeMillis())
@@ -1131,8 +1187,10 @@ object SmartDns : Dns {
         if (h.isBlank() || isPinnedSystem(h)) return
         incumbents[hostKey(h)] = "system"
         incumbentAt[hostKey(h)] = System.currentTimeMillis()
+        trimIncumbents()
         demotedUntil[hostKey(h)] =
             System.currentTimeMillis() + DEMOTE_TTL_MS
+        trimUntilMap(demotedUntil)
         answerCache.remove(h)
         negativeUntil.remove(h)
         winStreak.remove(h)
@@ -1190,9 +1248,11 @@ object SmartDns : Dns {
                         ROTATE_COOLDOWN_MS
                     ) return
                     lastFamilyAt[host] = now
+                    trimTimestampMap(lastFamilyAt)
                 }
                 familyPrefUntil[hostKey(host)] =
                     now + FAMILY_PREF_TTL_MS
+                trimUntilMap(familyPrefUntil)
                 Log.i(
                     "SmartDns",
                     "ipv4-first host=$host net=$networkKey",
@@ -1216,6 +1276,7 @@ object SmartDns : Dns {
                 ROTATE_COOLDOWN_MS
             ) return
             lastRotateAt[host] = now
+            trimTimestampMap(lastRotateAt)
         }
         val hint = currentHint()
         if (isPinnedSystem(host)) {
@@ -1231,6 +1292,7 @@ object SmartDns : Dns {
             if (failed == "system") {
                 pinnedPoisonedUntil[hostKey(host)] =
                     now + PINNED_POISONED_MS
+                trimUntilMap(pinnedPoisonedUntil)
                 Log.i(
                     "SmartDns",
                     "pinned system poisoned host=$host " +
@@ -1727,6 +1789,7 @@ object SmartDns : Dns {
             switchIncumbent(host, winner.candidate)
         } else {
             winStreak[host] = winner.candidate to count
+            trimWinStreak(host)
         }
     }
 
@@ -1857,6 +1920,7 @@ object SmartDns : Dns {
                         pinnedPoisonedUntil[hostKey(host)] =
                             System.currentTimeMillis() +
                             PINNED_POISONED_MS
+                        trimUntilMap(pinnedPoisonedUntil)
                         persist()
                     }
                 }
