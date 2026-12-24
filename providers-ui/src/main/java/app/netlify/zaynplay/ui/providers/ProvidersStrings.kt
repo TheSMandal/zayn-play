@@ -140,7 +140,19 @@ object ProvidersStrings {
     }
     /** (v2.9.6) Update = download newer versions of existing
      * ON plugins. Never says "Refresh". */
-    fun pluginUpdateResult(bn: Boolean, updated: Int, notUpdated: Int): String = when {
+    fun pluginUpdateResult(bn: Boolean, updated: Int, notUpdated: Int, removed: Int = 0): String {
+        // (v2.11.4 H4) The update sweep also reconciles removed
+        // providers; that must never be silent in its result.
+        val base = pluginUpdateResultBase(bn, updated, notUpdated)
+        return if (removed > 0) {
+            base + " · " + ZaynI18n.t(
+                "\$removed removed provider(s) cleared",
+                "\$removedটি সরানো প্রোভাইডার বাদ",
+                "removed" to removed,
+            )
+        } else base
+    }
+    private fun pluginUpdateResultBase(bn: Boolean, updated: Int, notUpdated: Int): String = when {
         updated > 0 && notUpdated > 0 -> ZaynI18n.t(
             "Update done ✓ · \$updated plugin(s) updated · \$notUpdated not updated",
             "আপডেট শেষ ✓ · \$updatedটি প্লাগিন আপডেট হয়েছে · \$notUpdatedটি হয়নি",
