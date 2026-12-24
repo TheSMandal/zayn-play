@@ -24,10 +24,10 @@ const gradle = read('app/build.gradle.kts');
 const readme = read('README.md');
 
 // Version + updater rule
-check('version 2.11.2/3102', gradle.includes('versionCode = 3105') &&
-  gradle.includes('versionName = "2.11.5"'));
+check('version 2.11.2/3102', gradle.includes('versionCode = 3106') &&
+  gradle.includes('versionName = "2.11.6"'));
 check('derived versionCode accepts 3102', 2 * 1000 + 11 * 100 + 2 === 3102);
-check('README whats-new 2.11.2 first', readme.indexOf("What's new in v2.11.5") < readme.indexOf("What's new in v2.11.4") && readme.includes('version-2.11.5'));
+check('README whats-new 2.11.2 first', readme.indexOf("What's new in v2.11.6") < readme.indexOf("What's new in v2.11.4") && readme.includes('version-2.11.6'));
 
 // F2 init isolation: snapshot, lock released, per-api Throwable guard
 check('F2 init snapshot+guard', mainApi.includes('val snapshot = allProviders.toList()') &&
