@@ -177,7 +177,7 @@ check('busy check preserves manual/force pending',
   has(store, 'fun setPluginUpdatePending(manual: Boolean, force: Boolean)'));
 check('offline dead repos keep force pending and retry',
   has(engine, 'dead > 0 -> {') &&
-  has(engine, 'drainPluginUpdatePending(120_000L)'));
+  has(engine, 'deadRepoBackoffMs()'));
 check('completed check clears pending only when flags covered',
   has(engine, 'store.clearPluginUpdatePending()') &&
   has(engine, 'pending.optBoolean("manual", false)'));
