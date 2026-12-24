@@ -81,6 +81,13 @@ private val JS_DEFAULT_MAX_EXECUTION_TIME: Duration = 5.seconds
 /** Hard backstop on statements/expressions executed, independent of wall-clock time. */
 private const val JS_DEFAULT_MAX_INSTRUCTIONS: Long = 50_000_000L
 
+/** (v2.11.4 F23) Single-allocation cap for repeat/pad/Array:
+ * one instruction must not allocate unboundedly before the
+ * execution budget is next checked ("x".repeat(2e9) OOMed).
+ * 16M chars/elements is far above any real provider script
+ * payload; results are truncated to the cap, never thrown. */
+private const val JS_MAX_SINGLE_ALLOC: Int = 16_000_000
+
 /**
  * Convert any JS runtime value to its JavaScript string representation.
  * Mirrors what JS `String(value)` would produce.
@@ -1036,7 +1043,15 @@ private class JsInterpreter(
         globalScope.define("Infinity", Double.POSITIVE_INFINITY)
 
         globalScope.define("Array", nativeFn("Array") { args ->
-            if (args.size == 1 && args[0] is Double) JsList(MutableList((args[0] as Double).toInt()) { Unit })
+            // (v2.11.4 F23) Array(n) capped (see
+            // JS_MAX_SINGLE_ALLOC); negative/NaN sizes become
+            // an empty array instead of throwing.
+            if (args.size == 1 && args[0] is Double) JsList(
+                MutableList(
+                    (args[0] as Double).toInt()
+                        .coerceIn(0, JS_MAX_SINGLE_ALLOC),
+                ) { Unit },
+            )
             else JsList(args.toMutableList())
         })
 
@@ -1530,14 +1545,39 @@ private class JsInterpreter(
             "trim" -> nativeFn("trim") { _ -> obj.trim() }
             "trimStart", "trimLeft" -> nativeFn("trimStart") { _ -> obj.trimStart() }
             "trimEnd", "trimRight" -> nativeFn("trimEnd") { _ -> obj.trimEnd() }
-            "repeat" -> nativeFn("repeat") { args -> obj.repeat(toNumber(args.getOrNull(0)).toInt().coerceAtLeast(0)) }
+            // (v2.11.4 F23) repeat/pad capped at
+            // JS_MAX_SINGLE_ALLOC result chars. The pad repeat
+            // count is derived from the NEEDED length, so a
+            // long pad string cannot multiply the allocation
+            // past the cap either.
+            "repeat" -> nativeFn("repeat") { args ->
+                val count = toNumber(args.getOrNull(0)).toInt().coerceAtLeast(0)
+                if (obj.isEmpty() || count == 0) ""
+                else obj.repeat(
+                    minOf(count, JS_MAX_SINGLE_ALLOC / obj.length),
+                )
+            }
             "padStart" -> nativeFn("padStart") { args ->
-                val len = toNumber(args.getOrNull(0)).toInt(); val pad = args.getOrNull(1)?.let { toJsString(it) } ?: " "
-                if (obj.length >= len) obj else (pad.repeat(len) + obj).takeLast(len)
+                val len = toNumber(args.getOrNull(0)).toInt()
+                    .coerceIn(0, JS_MAX_SINGLE_ALLOC)
+                val pad = args.getOrNull(1)?.let { toJsString(it) } ?: " "
+                if (obj.length >= len || pad.isEmpty()) obj
+                else {
+                    val need = len - obj.length
+                    val reps = (need + pad.length - 1) / pad.length
+                    pad.repeat(reps).take(need) + obj
+                }
             }
             "padEnd" -> nativeFn("padEnd") { args ->
-                val len = toNumber(args.getOrNull(0)).toInt(); val pad = args.getOrNull(1)?.let { toJsString(it) } ?: " "
-                if (obj.length >= len) obj else (obj + pad.repeat(len)).take(len)
+                val len = toNumber(args.getOrNull(0)).toInt()
+                    .coerceIn(0, JS_MAX_SINGLE_ALLOC)
+                val pad = args.getOrNull(1)?.let { toJsString(it) } ?: " "
+                if (obj.length >= len || pad.isEmpty()) obj
+                else {
+                    val need = len - obj.length
+                    val reps = (need + pad.length - 1) / pad.length
+                    obj + pad.repeat(reps).take(need)
+                }
             }
             "toString" -> nativeFn("toString") { _ -> obj }
             "valueOf" -> nativeFn("valueOf") { _ -> obj }
