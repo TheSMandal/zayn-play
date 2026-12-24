@@ -543,7 +543,19 @@ class MainActivity : AppCompatActivity() {
         // api-level context for WebViewResolver, then the initial plugin
         // load (online + local .cs3) — engineReady means that load was
         // attempted, even if it failed.
+        // (v2.11.4 F17) Timing log ONLY: EngineStore is still
+        // constructed synchronously on Main exactly as before
+        // (no move off Main, allowMainThreadQueries untouched)
+        // — this line exists so a first-boot/upgrade migration
+        // block, if real, shows its magnitude in the perf log
+        // before anyone proposes changing boot order.
+        val engineStoreT0 = SystemClock.elapsedRealtime()
         engineStore = EngineStore(this)
+        EngineLogger.logPerf(
+            "boot",
+            "engineStore-construct ms=" +
+                (SystemClock.elapsedRealtime() - engineStoreT0),
+        )
         EngineApp.init(this, engineStore)
         // (v2.5.2) Posters honour the same CloudStream DNS mode.
         CncTitleResolver.init(this)
@@ -1001,8 +1013,7 @@ class MainActivity : AppCompatActivity() {
             },
         )[BrowseViewModel::class.java]
         browseViewModel = bvm
-        // (v2.1.74) Home hero + first-rail details prefetch.
-        hvm.onFeedSettled = { items -> browseViewModel?.prefetchDetails(items) }
+        // (v2.11.4 H3) No background Details prefetch.
         bvm.onNavigate = ::onComposeBrowseNavigate
         // Search-history Settings writes sync like any other
         // Settings change (coalesced account push).
