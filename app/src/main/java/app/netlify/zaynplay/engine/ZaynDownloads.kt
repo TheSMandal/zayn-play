@@ -34,8 +34,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Request
@@ -110,6 +108,11 @@ class ZaynDownloads(
             never deletes anything. */
         private const val ORPHAN_SWEEP_MAX_DEPTH = 8
         private const val ORPHAN_SWEEP_MAX_ENTRIES = 10_000
+        /** (v2.11.4 F13) HLS bounds: segment-count cap and
+         * identity-manifest write debounce (see downloadHls). */
+        private const val MAX_HLS_SEGMENTS = 20_000
+        private const val MANIFEST_DEBOUNCE_MS = 2_000L
+        private const val MANIFEST_BATCH_SEGMENTS = 32
         /** (v2.1.29 E-19) Foreground-service notification id. */
         const val FGS_NOTIFICATION_ID = 3099
 
@@ -1685,6 +1688,17 @@ class ZaynDownloads(
             }
         }
         if (totalSegments == 0) throw IllegalStateException("empty HLS playlist")
+        // (v2.11.4 F13) Segment-count cap: a hostile/broken
+        // playlist with unbounded segment lines grew the task
+        // list, manifest and coroutine set without limit.
+        // 20,000 segments is ~11 h at 2 s/segment (~22 h at
+        // 4 s) — far past any real title; resume identity of
+        // playlists under the cap is unchanged.
+        if (totalSegments > MAX_HLS_SEGMENTS) {
+            throw IllegalStateException(
+                "HLS playlist too large ($totalSegments segments)",
+            )
+        }
 
         // (phase2) Identity manifest: resume-skip/append only for
         // segments proven to be the same segment of the same encode.
@@ -1757,6 +1771,34 @@ class ZaynDownloads(
         // (paused) attempt count from the first report — a resume
         // shows its real % immediately instead of restarting at 0.
         val lock = Any()
+        // (v2.11.4 F13) Manifest-write debounce: writeManifest()
+        // serialises ALL tasks, and it ran under the lock on
+        // EVERY segment completion — O(n^2) work that made long
+        // HLS downloads slow progressively and look hung. Now
+        // at most one write per MANIFEST_DEBOUNCE_MS or per
+        // MANIFEST_BATCH_SEGMENTS completions, plus a forced
+        // flush when the fetch phase ends for ANY reason
+        // (done / failure / pause-cancel, see finally below).
+        // Resume identity is preserved: a process death inside
+        // the debounce window leaves segment files whose
+        // manifest entry still says pending, and the reuse
+        // check above already refuses (deletes + re-fetches)
+        // any file the manifest does not prove complete — it
+        // can never splice unproven bytes, it only re-fetches
+        // at most one debounce window of segments.
+        var manifestDirty = 0
+        var lastManifestWriteMs = System.currentTimeMillis()
+        fun writeManifestDebouncedLocked() {
+            manifestDirty++
+            val now = System.currentTimeMillis()
+            if (manifestDirty >= MANIFEST_BATCH_SEGMENTS ||
+                now - lastManifestWriteMs >= MANIFEST_DEBOUNCE_MS
+            ) {
+                try { writeManifest() } catch (e: Exception) { }
+                manifestDirty = 0
+                lastManifestWriteMs = now
+            }
+        }
         var completedBytes = 0L
         var segDone = 0
         var segDoneBytes = 0L
@@ -1811,14 +1853,26 @@ class ZaynDownloads(
         // stop at once (CancellationException is never collected).
         val missing = tasks.filter { !(it.file.exists() && it.file.length() > 0) }
         if (missing.isNotEmpty()) {
-            val sem = Semaphore(6)
             val failures = java.util.Collections.synchronizedList(
                 mutableListOf<Pair<HlsTask, Exception>>(),
             )
+            // (v2.11.4 F13) Bounded producer: exactly 6 worker
+            // coroutines pull the next missing segment from a
+            // shared index — the same 6-at-a-time concurrency
+            // the old semaphore admitted, but no longer one
+            // queued coroutine per missing segment (a 10k-
+            // segment playlist queued 10k coroutines before
+            // admission). Segment order of completion, failure
+            // collection and pause/cancel semantics unchanged.
+            val nextMissing = java.util.concurrent.atomic.AtomicInteger(0)
+            try {
             supervisorScope {
-                missing.map { task ->
+                (0 until minOf(6, missing.size)).map {
                     async {
-                        sem.withPermit {
+                        while (true) {
+                            val idx = nextMissing.getAndIncrement()
+                            if (idx >= missing.size) break
+                            val task = missing[idx]
                             ensureActive()
                             try {
                                 val segState = arrayOf(task.etag, task.lastModified,
@@ -1840,13 +1894,13 @@ class ZaynDownloads(
                                 synchronized(lock) { inflight.remove(task.file.name) }
                                 failures.add(task to e)
                                 report(force = true)
-                                return@withPermit
+                                continue
                             }
                             // Hash outside the lock, once.
                             task.headTailSha = headTailSha(task.file)
                             synchronized(lock) {
                                 inflight.remove(task.file.name)
-                                try { writeManifest() } catch (e: Exception) { }
+                                writeManifestDebouncedLocked()
                                 completedBytes += task.file.length()
                                 if (task.isSegment) {
                                     segDone++
@@ -1857,6 +1911,17 @@ class ZaynDownloads(
                         }
                     }
                 }.awaitAll()
+            }
+            } finally {
+                // (v2.11.4 F13) Forced manifest flush however
+                // the fetch phase ended (all done, failures, or
+                // pause/cancel): on-disk resume state is exact
+                // at every stop the user can cause.
+                synchronized(lock) {
+                    try { writeManifest() } catch (e: Exception) { }
+                    manifestDirty = 0
+                    lastManifestWriteMs = System.currentTimeMillis()
+                }
             }
             if (failures.isNotEmpty()) {
                 val first = failures.first().second
