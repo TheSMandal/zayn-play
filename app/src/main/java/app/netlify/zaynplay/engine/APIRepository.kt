@@ -117,6 +117,29 @@ class APIRepository(val api: MainAPI) {
             if (api.name in OWN_SOLVER_NAMES) OWN_SOLVER_CAP_MS else MAIN_PAGE_CAP_MS
         fun getTimeoutCapped(desired: Long?, capMs: Long): Long =
             minOf(getTimeout(desired), capMs)
+
+        // (v2.11.4 F24) Search/quickSearch effective cap =
+        // the engine's own search budget (dispatch search
+        // withTimeout 150 s; the fan-out already wraps each
+        // provider at min(getTimeout, 150 s)). Capping here
+        // too bounds the callers that did not wrap (health
+        // probe search) and a plugin-declared 480 s search
+        // timeout, without changing any in-budget search:
+        // the 120 s default is untouched, own-solver
+        // providers keep exactly this same 150 s.
+        // loadLinks is deliberately NOT capped here: the
+        // engine play budget legitimately runs to 480 s
+        // (user stream-timeout up to 300 s -> 450 s resolve
+        // deadline + reserve), and the fast-play path already
+        // wraps loadLinks at 150 s — a cap here would cut
+        // user-configured resolves mid-flight.
+        const val SEARCH_CAP_MS = 150_000L
+        fun searchCapFor(api: MainAPI): Long =
+            if (api.name in OWN_SOLVER_NAMES) {
+                OWN_SOLVER_CAP_MS
+            } else {
+                SEARCH_CAP_MS
+            }
     }
 
     // (v2.11.1 PIECE 1) Provider hint for Smart DNS
@@ -242,7 +265,7 @@ class APIRepository(val api: MainAPI) {
             return Resource.Success(newSearchResponseList(emptyList()))
 
         return safeApiCall {
-            withTimeout(getTimeout(api.searchTimeoutMs)) {
+            withTimeout(getTimeoutCapped(api.searchTimeoutMs, searchCapFor(api))) {
                 (withProviderHint { api.search(query, page) }
                     ?: throw ErrorLoadingException())
                 //                .filter { typesActive.contains(it.type) }
@@ -255,7 +278,7 @@ class APIRepository(val api: MainAPI) {
             return Resource.Success(newSearchResponseList(emptyList()))
 
         return safeApiCall {
-            withTimeout(getTimeout(api.quickSearchTimeoutMs)) {
+            withTimeout(getTimeoutCapped(api.quickSearchTimeoutMs, searchCapFor(api))) {
                 newSearchResponseList(
                     withProviderHint { api.quickSearch(query) } ?: throw ErrorLoadingException(),
                     false
