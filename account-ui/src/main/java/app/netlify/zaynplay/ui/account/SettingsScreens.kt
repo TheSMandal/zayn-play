@@ -1569,12 +1569,8 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             // restore act directly here; result shows inline.
             AccountRow(
                 pal,
-                when {
-                    backup.busy && bn -> "ব্যাকআপ হচ্ছে…"
-                    backup.busy -> "Backing up…"
-                    bn -> "এখন ব্যাকআপ করুন"
-                    else -> "Back up now"
-                },
+                if (backup.busy) ZaynI18n.t("Backing up…", "ব্যাকআপ হচ্ছে…")
+                else ZaynI18n.t("Back up now", "এখন ব্যাকআপ করুন"),
                 ZaynI18n.t("Save a backup file to Downloads", "ডাউনলোডে ব্যাকআপ ফাইল রাখুন"),
                 onClick = { if (!backup.busy) vm.manualBackup() },
             )
@@ -1662,12 +1658,8 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             var clearArmed by remember { mutableStateOf(false) }
             AccountRow(
                 pal,
-                when {
-                    clearArmed && bn -> "আবার ট্যাপ করুন — ইতিহাস মুছে যাবে"
-                    clearArmed -> "Tap again — history will be cleared"
-                    bn -> "দেখার ইতিহাস মুছুন"
-                    else -> "Clear watch history"
-                },
+                if (clearArmed) ZaynI18n.t("Tap again — history will be cleared", "আবার ট্যাপ করুন — ইতিহাস মুছে যাবে")
+                else ZaynI18n.t("Clear watch history", "দেখার ইতিহাস মুছুন"),
                 ZaynI18n.t("Removes Continue Watching and resume positions", "Continue Watching ও রিজিউম অবস্থান মুছে যাবে"),
                 onClick = {
                     if (clearArmed) {
@@ -1682,12 +1674,8 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             var resetArmed by remember { mutableStateOf(false) }
             AccountRow(
                 pal,
-                when {
-                    resetArmed && bn -> "আবার ট্যাপ করুন — সেটিংস রিসেট হবে"
-                    resetArmed -> "Tap again — settings will reset"
-                    bn -> "সেটিংস রিসেট"
-                    else -> "Reset settings"
-                },
+                if (resetArmed) ZaynI18n.t("Tap again — settings will reset", "আবার ট্যাপ করুন — সেটিংস রিসেট হবে")
+                else ZaynI18n.t("Reset settings", "সেটিংস রিসেট"),
                 ZaynI18n.t("Restore all settings to defaults", "সব সেটিংস ডিফল্টে ফিরিয়ে নিন"),
                 onClick = {
                     if (resetArmed) {
@@ -2071,12 +2059,8 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     Spacer(Modifier.height(16.dp))
                     AccountPrimaryButton(
                         fpal,
-                        when {
-                            state.backup.syncing && bn -> "সিঙ্ক হচ্ছে…"
-                            state.backup.syncing -> "Syncing…"
-                            bn -> "এখন সিঙ্ক করুন"
-                            else -> "Sync now"
-                        },
+                        if (state.backup.syncing) ZaynI18n.t("Syncing…", "সিঙ্ক হচ্ছে…")
+                        else ZaynI18n.t("Sync now", "এখন সিঙ্ক করুন"),
                         enabled = !state.backup.syncing && !state.signingOut,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     ) { vm.syncNow() }
@@ -2098,12 +2082,8 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     Spacer(Modifier.height(12.dp))
                     AccountDangerButton(
                         fpal,
-                        when {
-                            state.signingOut && bn -> "সাইন আউট হচ্ছে…"
-                            state.signingOut -> "Signing out…"
-                            bn -> "সাইন আউট"
-                            else -> "Sign out"
-                        },
+                        if (state.signingOut) ZaynI18n.t("Signing out…", "সাইন আউট হচ্ছে…")
+                        else ZaynI18n.t("Sign out", "সাইন আউট"),
                         enabled = !state.signingOut && !state.backup.syncing,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     ) { vm.signOut() }
