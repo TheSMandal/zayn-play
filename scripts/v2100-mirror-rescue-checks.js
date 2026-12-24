@@ -28,10 +28,10 @@ check('derived 2.10.0 = 3000', derivedVersionCode('2.10.0') === 3000);
 check('derived 2.10.2 = 3002', derivedVersionCode('2.10.2') === 3002);
 check('derived 2.9.9 = 2909 (scheme proof)', derivedVersionCode('2.9.9') === 2909);
 check('version 2.10.2/3002',
-  gradle.includes('versionCode = 3101') &&
-  gradle.includes('versionName = "2.11.1"'));
-check('readme badge 2.11.1', readme.includes('badge/version-2.11.1'));
-check('worker version marker', worker.includes('version: "2.11.1"'));
+  gradle.includes('versionCode = 3102') &&
+  gradle.includes('versionName = "2.11.2"'));
+check('readme badge 2.11.1', readme.includes('badge/version-2.11.2'));
+check('worker version marker', worker.includes('version: "2.11.2"'));
 check('changelog no admin/ban mention',
   !/admin|ban/i.test(readme.slice(
     readme.indexOf("## What's new in v2.10.2"),
