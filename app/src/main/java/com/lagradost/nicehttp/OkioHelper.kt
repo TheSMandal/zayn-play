@@ -53,6 +53,27 @@ object OkioHelper {
         return totalBytesRead
     }
 
+    // (v2.11.4 F25) Read at most max bytes from an already
+    // BOM-consumed source; past the cap throws the same
+    // IllegalStateException as the fast path. Buffered bytes
+    // already pulled into the source are served first by
+    // BufferedSource.read, so nothing is lost or re-read.
+    private fun readBoundedString(
+        source: BufferedSource,
+        charset: Charset,
+        max: Long,
+    ): String {
+        val buffer = Buffer()
+        while (buffer.size <= max) {
+            if (source.read(buffer, 8192L) == -1L) break
+        }
+        if (buffer.size > max) {
+            throw IllegalStateException("Called .text on a text file with Content-Length > $max bytes, this throws an exception to prevent OOM. " +
+                    "If you know what you are doing, use .body/textLarge/documentLarge to download larger files")
+        }
+        return buffer.readString(charset)
+    }
+
     fun readLimited(body: ResponseBody, max: Long): String {
         return body.source().use { source ->
             try {
@@ -61,7 +82,10 @@ object OkioHelper {
                 val charset = source.readBomAsCharset(body.contentType()?.charset() ?: UTF_8)
                 if (sourceField == null) {
                     println("Exception in NiceHttp: Failed to get .source with reflection")
-                    return source.readString(charset)
+                    // (v2.11.4 F25) Bounded fallback: the old
+                    // readString() here silently dropped the
+                    // cap entirely when reflection failed.
+                    return readBoundedString(source, charset, max)
                 }
                 val size = source.buffer.writeMax(sourceField, max)
                 if (size >= max) {
@@ -73,7 +97,7 @@ object OkioHelper {
                 println("Exception in NiceHttp: Failed to get .source with reflection")
                 t.printStackTrace()
                 val charset = source.readBomAsCharset(body.contentType()?.charset() ?: UTF_8)
-                source.readString(charset)
+                readBoundedString(source, charset, max)
             }
         }.also {
             body.closeQuietly()
