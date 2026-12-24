@@ -70,6 +70,12 @@ const GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/
 const OTP_TTL_SECONDS = 600; // 10 minutes
 const OTP_MAX_REQUESTS_PER_HOUR = 5;
 const OTP_MAX_ATTEMPTS = 5;
+// (v2.11.4) Email-bombing brake: per-IP daily cap (generous for
+// shared CGNAT IPs) + a global daily cap below the ~500/day Gmail
+// sending quota, so a spray across many addresses can neither
+// bomb inboxes nor burn the quota and lock every user out.
+const OTP_MAX_PER_IP_PER_DAY = 60;
+const OTP_MAX_GLOBAL_PER_DAY = 450;
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_SNAPSHOT_BYTES = 1900 * 1024; // ~1.86 MB guard for the sync snapshot (profiles make it bigger; D1 row limit is ~2 MB, so stay under)
@@ -238,6 +244,14 @@ export function nowSeconds() {
 // ever one row per email — the "count rows in the last hour" rule is
 // implemented with the request_count / window_start counters on that row,
 // which enforces exactly the same observable limit (max 5 per email/hour).
+// Pure daily-cap decision (v2.11.4): a new UTC day resets the
+// bucket; within the day the cap is a hard ceiling.
+export function otpCapClaim(count, storedDay, today, cap) {
+  if (storedDay !== today) return { allowed: true, count: 1, day: today };
+  if (count >= cap) return { allowed: false, count, day: today };
+  return { allowed: true, count: count + 1, day: today };
+}
+
 export function otpRequestAllowed(requestCount, windowStart, now) {
   if (!windowStart || now - windowStart >= 3600) {
     return { allowed: true, requestCount: 1, windowStart: now };
@@ -727,6 +741,51 @@ async function requireAuth(request, env) {
 
 // ---------------------------------------------------------------------------
 // Handlers
+
+// (v2.11.4) OTP send caps table, lazy-created like admin_control.
+let otpCapsTableEnsured = false;
+async function ensureOtpCapsTable(env) {
+  if (otpCapsTableEnsured) return;
+  otpCapsTableEnsured = true;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS otp_send_caps (
+         bucket TEXT PRIMARY KEY,
+         day INTEGER NOT NULL DEFAULT 0,
+         count INTEGER NOT NULL DEFAULT 0
+       )`,
+    ).run();
+  } catch {
+    // Table already exists — nothing to do.
+  }
+}
+
+// Atomic daily-cap claim for one bucket: the WHERE guard is
+// evaluated with the write, so concurrent requests cannot all
+// pass. Returns true when a slot was claimed.
+async function claimOtpCap(env, bucket, today, cap) {
+  const row = await env.DB.prepare(
+    `INSERT INTO otp_send_caps (bucket, day, count) VALUES (?, ?, 1)
+     ON CONFLICT(bucket) DO UPDATE SET
+       count = CASE WHEN otp_send_caps.day <> excluded.day THEN 1
+                    ELSE otp_send_caps.count + 1 END,
+       day = excluded.day
+     WHERE otp_send_caps.day <> excluded.day OR otp_send_caps.count < ?
+     RETURNING count`,
+  ).bind(bucket, today, cap).first();
+  return !!row;
+}
+
+async function refundOtpCap(env, bucket, today) {
+  try {
+    await env.DB.prepare(
+      `UPDATE otp_send_caps
+       SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END
+       WHERE bucket = ? AND day = ?`,
+    ).bind(bucket, today).run();
+  } catch { /* refund is best-effort */ }
+}
+
 // ---------------------------------------------------------------------------
 
 // POST /auth/otp/request { email, purpose, ...signup profile fields }
@@ -880,6 +939,49 @@ async function handleOtpRequest(request, env) {
     );
   }
 
+  // (v2.11.4) Per-IP + global daily send caps, claimed after the
+  // per-email claim and before any mail leaves. The IP is stored
+  // only as its SHA-256 hash bucket. A cap refusal refunds the
+  // per-email claim (the user did nothing wrong) and answers an
+  // honest 429 with the retry moment (next UTC day).
+  await ensureOtpCapsTable(env);
+  const capDay = Math.floor(now / 86400);
+  const clientIp = (request.headers.get("CF-Connecting-IP") ||
+    (request.headers.get("X-Forwarded-For") || "").split(",")[0] || "").trim();
+  const ipBucket = clientIp ? "ip:" + (await sha256Hex(clientIp)) : null;
+  let ipClaimed = false;
+  let globalClaimed = false;
+  if (ipBucket) ipClaimed = await claimOtpCap(env, ipBucket, capDay, OTP_MAX_PER_IP_PER_DAY);
+  if (!ipBucket || ipClaimed) {
+    globalClaimed = await claimOtpCap(env, "global", capDay, OTP_MAX_GLOBAL_PER_DAY);
+  }
+  if ((ipBucket && !ipClaimed) || !globalClaimed) {
+    if (ipClaimed && ipBucket) await refundOtpCap(env, ipBucket, capDay);
+    try {
+      await env.DB.prepare(
+        `UPDATE otp_codes
+         SET request_count = CASE WHEN request_count > 0
+           THEN request_count - 1 ELSE 0 END
+         WHERE email = ? AND code_hash = ?`,
+      ).bind(email, codeHash).run();
+    } catch { /* refund is best-effort; the 429 below stands */ }
+    const retryAfter = Math.max(1, (capDay + 1) * 86400 - nowSeconds());
+    return new Response(
+      JSON.stringify({
+        error: "rate_limited",
+        message: "Too many code requests today. Please try again later.",
+        retry_after: retryAfter,
+      }),
+      {
+        status: 429,
+        headers: {
+          "Content-Type": "application/json",
+          "Retry-After": String(retryAfter),
+        },
+      },
+    );
+  }
+
   const mailResult = await sendOtpEmail(email, code, env);
   if (!mailResult.ok) {
     // (v2.9.0 F17) A code that never reached the inbox must not
@@ -895,6 +997,9 @@ async function handleOtpRequest(request, env) {
          WHERE email = ? AND code_hash = ?`,
       ).bind(email, codeHash).run();
     } catch { /* refund is best-effort; the error below stands */ }
+    // The daily caps refund too: no mail left, no slot burned.
+    if (ipClaimed && ipBucket) await refundOtpCap(env, ipBucket, capDay);
+    if (globalClaimed) await refundOtpCap(env, "global", capDay);
     // The code row stays usable for a retry; the client only learns the
     // email could not be sent — the code itself is never returned.
     if (mailResult.kind === "not_configured" || mailResult.kind === "invalid_grant") {
@@ -4572,7 +4677,7 @@ export default {
       const method = request.method.toUpperCase();
 
       if (method === "GET" && path === "/") {
-        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.11.3" });
+        return jsonResponse(200, { ok: true, service: "zayn-play-api", version: "2.11.4" });
       }
       // (v2.9.0) Public update-manifest mirror (no auth).
       if (method === "GET" && path === "/app/update.json") {
