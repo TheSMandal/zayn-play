@@ -3,10 +3,16 @@ package app.netlify.zaynplay.engine
 import android.content.Context
 import app.netlify.zaynplay.ThemePrefs
 import app.netlify.zaynplay.ui.home.HomeSettings
+import app.netlify.zaynplay.ui.home.PosterLoader
 import com.lagradost.cloudstream3.plugins.RepositoryManager
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.ThreadContextElement
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 
 /**
  * Phase B engine store: the bridge facade for engine state.
@@ -154,13 +160,38 @@ class EngineStore(context: Context) : HomeSettings {
             "providersLockedAt", "providerConfigAt",
         )
 
-        /** >0 while a snapshot import is applying synced state:
-         * imported values must not mark the snapshot dirty (that
-         * was the restore push-back loop). Explicit schedule calls
-         * (markCloudSyncDirty) still mark, so a real user change
-         * made during an import is not lost. */
-        private val syncDirtySuppression =
-            java.util.concurrent.atomic.AtomicInteger(0)
+        /** (v2.11.4 F7) Sync-dirty suppression is scoped to the
+         * import coroutine, never global: the old process-wide
+         * counter also suppressed a genuine user change made
+         * while an import ran (its dirty-marking was lost), and
+         * a leaked count suppressed forever. The depth lives in
+         * a ThreadLocal carried across suspensions by a
+         * ThreadContextElement, so only the importing
+         * coroutine's own writes are suppressed; explicit
+         * markCloudSyncDirty calls still mark. */
+        private val syncDirtySuppressionDepth = ThreadLocal<Int>()
+
+        private class SyncDirtySuppressedElement(
+            private val depth: Int,
+        ) : ThreadContextElement<Int>,
+            AbstractCoroutineContextElement(Key) {
+            companion object Key :
+                CoroutineContext.Key<SyncDirtySuppressedElement>
+
+            override fun updateThreadContext(context: CoroutineContext): Int {
+                val old = syncDirtySuppressionDepth.get() ?: 0
+                syncDirtySuppressionDepth.set(depth)
+                return old
+            }
+
+            override fun restoreThreadContext(
+                context: CoroutineContext,
+                oldState: Int,
+            ) {
+                if (oldState <= 0) syncDirtySuppressionDepth.remove()
+                else syncDirtySuppressionDepth.set(oldState)
+            }
+        }
 
         /** The 11 app languages (engine-design.md §4.5, strict rule). */
         val APP_LANGS_11 = listOf(
@@ -869,7 +900,14 @@ class EngineStore(context: Context) : HomeSettings {
         return sb.toString()
     }
 
-    private fun appendCanonical(sb: StringBuilder, value: Any?) {
+    private fun appendCanonical(sb: StringBuilder, value: Any?, depth: Int = 0) {
+        // (v2.11.4 F22) Depth cap: a deeply nested provider/backup
+        // structure must not overflow the stack here. Beyond the
+        // cap the subtree canonicalises as null (equality only).
+        if (depth > 64) {
+            sb.append("null")
+            return
+        }
         when (value) {
             null, JSONObject.NULL -> sb.append("null")
             is JSONObject -> {
@@ -883,7 +921,7 @@ class EngineStore(context: Context) : HomeSettings {
                     if (!first) sb.append(',')
                     first = false
                     sb.append(JSONObject.quote(k)).append(':')
-                    appendCanonical(sb, value.opt(k))
+                    appendCanonical(sb, value.opt(k), depth + 1)
                 }
                 sb.append('}')
             }
@@ -891,7 +929,7 @@ class EngineStore(context: Context) : HomeSettings {
                 sb.append('[')
                 for (i in 0 until value.length()) {
                     if (i > 0) sb.append(',')
-                    appendCanonical(sb, value.opt(i))
+                    appendCanonical(sb, value.opt(i), depth + 1)
                 }
                 sb.append(']')
             }
@@ -899,7 +937,7 @@ class EngineStore(context: Context) : HomeSettings {
                 sb.append('[')
                 for ((i, v) in value.withIndex()) {
                     if (i > 0) sb.append(',')
-                    appendCanonical(sb, v)
+                    appendCanonical(sb, v, depth + 1)
                 }
                 sb.append(']')
             }
@@ -911,7 +949,7 @@ class EngineStore(context: Context) : HomeSettings {
                     if (!first) sb.append(',')
                     first = false
                     sb.append(JSONObject.quote(k)).append(':')
-                    appendCanonical(sb, value[k])
+                    appendCanonical(sb, value[k], depth + 1)
                 }
                 sb.append('}')
             }
@@ -953,28 +991,32 @@ class EngineStore(context: Context) : HomeSettings {
         )
     }
 
-    /** Run [block] with sync-dirty marking suppressed (snapshot
-     * import applying already-synced state). */
+    /** Run [block] with sync-dirty marking suppressed for THIS
+     * thread/coroutine only (snapshot import applying
+     * already-synced state). */
     fun <T> suppressSyncDirty(block: () -> T): T {
-        syncDirtySuppression.incrementAndGet()
+        val old = syncDirtySuppressionDepth.get() ?: 0
+        syncDirtySuppressionDepth.set(old + 1)
         try {
             return block()
         } finally {
-            syncDirtySuppression.decrementAndGet()
+            if (old <= 0) syncDirtySuppressionDepth.remove()
+            else syncDirtySuppressionDepth.set(old)
         }
     }
 
     suspend fun <T> suppressSyncDirtySuspend(block: suspend () -> T): T {
-        syncDirtySuppression.incrementAndGet()
-        try {
-            return block()
-        } finally {
-            syncDirtySuppression.decrementAndGet()
+        val parentDepth =
+            currentCoroutineContext()[SyncDirtySuppressedElement.Key]?.let {
+                syncDirtySuppressionDepth.get() ?: 0
+            } ?: 0
+        return withContext(SyncDirtySuppressedElement(parentDepth + 1)) {
+            block()
         }
     }
 
     private fun syncDirtySuppressedNow(): Boolean =
-        syncDirtySuppression.get() > 0
+        (syncDirtySuppressionDepth.get() ?: 0) > 0
 
     /**
      * (v1.0.18 P16-04) Validate without writing, so backup import can
@@ -990,16 +1032,20 @@ class EngineStore(context: Context) : HomeSettings {
 
     /** (v2.9.0 F2) While >0, setSetting does not restamp the
      * per-setting change time: backup import applies the
-     * snapshot's own stamps explicitly after each write. */
-    @Volatile
-    private var suppressSettingsStamp = 0
+     * snapshot's own stamps explicitly after each write.
+     * (v2.11.4 F7) ThreadLocal, not a shared counter: the old
+     * non-atomic @Volatile count could leak/go negative and
+     * suppressed restamping for unrelated concurrent writes. */
+    private val suppressSettingsStampDepth = ThreadLocal<Int>()
 
     fun <T> withoutSettingsStamp(block: () -> T): T {
-        suppressSettingsStamp++
+        val old = suppressSettingsStampDepth.get() ?: 0
+        suppressSettingsStampDepth.set(old + 1)
         try {
             return block()
         } finally {
-            suppressSettingsStamp--
+            if (old <= 0) suppressSettingsStampDepth.remove()
+            else suppressSettingsStampDepth.set(old)
         }
     }
 
@@ -1071,7 +1117,7 @@ class EngineStore(context: Context) : HomeSettings {
         if (prefs.setWrappersBatch(entries) == 0) return "write_failed"
         // (v2.9.0 F2) Per-setting change stamp for merge gating
         // (import suppresses it and writes the snapshot's stamps).
-        if (suppressSettingsStamp == 0) stampSettingNow(key)
+        if ((suppressSettingsStampDepth.get() ?: 0) == 0) stampSettingNow(key)
         // The theme has ONE derived cache for the pre-onCreate splash
         // read (ThemePrefs, file `zaynplay`): mirror the source value
         // into it here, the single writer. The DataStore value is the
@@ -3276,6 +3322,9 @@ class EngineStore(context: Context) : HomeSettings {
             com.lagradost.cloudstream3.network.clearSharedHttpCache()
         } catch (e: Exception) {
         }
+        // (v2.11.4 N5) Poster cookies + memory bitmaps are
+        // account-scoped too — never cross to the next account.
+        try { PosterLoader.clearAccountState() } catch (e: Exception) {}
         EngineLogger.log("store", "account data wiped for account switch")
     }
 
