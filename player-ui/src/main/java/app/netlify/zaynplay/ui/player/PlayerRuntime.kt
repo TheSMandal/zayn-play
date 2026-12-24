@@ -2008,6 +2008,7 @@ internal class ZaynPlayerRuntime(
 
     fun popBack(): Boolean {
         return when {
+            playerControlsLocked -> { playerControlsLocked = false; true }
             showSpeedPanel -> { showSpeedPanel = false; true }
             showStreamInfo -> { showStreamInfo = false; true }
             showSubtitleModal -> { showSubtitleModal = false; true }
