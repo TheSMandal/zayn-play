@@ -542,33 +542,43 @@ private fun searchTitleRankNorm(
  * provider order, then the order the results arrived in (the
  * provider's own order inside its block). A blank / punctuation-
  * only query returns the list untouched (no ranking to apply).
+ * (Step1 S4) [selectedBoostOf] lifts the currently selected
+ * provider's copy first INSIDE the exact tier (rank 0) only —
+ * an exact title from the provider the user is on beats the
+ * same exact title from another provider, while every other
+ * tier keeps plain provider order.
  */
 fun <T> rankSearchResults(
     items: List<T>,
     query: String,
     titleOf: (T) -> String,
     providerOrderOf: (T) -> Int,
+    selectedBoostOf: (T) -> Boolean = { false },
 ): List<T> {
     val q = normSearchPhrase(query)
     if (q.isEmpty() || items.size < 2) return items
     val qSquashed = q.replace(" ", "")
-    // Decorate once: rank / provider order are computed per item,
-    // never inside the comparator.
+    // Decorate once: rank / boost / provider order are computed
+    // per item, never inside the comparator. Keys are
+    // [rank, exactTierBoost, providerOrder, arrivalIndex].
     val decorated = items.mapIndexed { index, item ->
-        Triple(
-            item,
-            searchTitleRankNorm(q, qSquashed, query, titleOf(item)),
-            providerOrderOf(item) to index,
+        val rank = searchTitleRankNorm(q, qSquashed, query, titleOf(item))
+        item to intArrayOf(
+            rank,
+            if (rank == 0 && selectedBoostOf(item)) 0 else 1,
+            providerOrderOf(item),
+            index,
         )
     }
     return decorated
-        .sortedWith(
-            compareBy(
-                { it.second },
-                { it.third.first },
-                { it.third.second },
-            ),
-        )
+        .sortedWith { a, b ->
+            var cmp = 0
+            for (i in a.second.indices) {
+                cmp = a.second[i].compareTo(b.second[i])
+                if (cmp != 0) break
+            }
+            cmp
+        }
         .map { it.first }
 }
 
