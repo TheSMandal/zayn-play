@@ -49,7 +49,7 @@ check('test all ON grouped concurrency3', pvm.includes('if (!row.on) continue') 
 
 // D Instant
 check('details prefetch revived', !bvm.includes('detailsPrefetchJob?.cancel(); return'));
-check('hero+first rail prefetch', hvm.includes('state.heroItems.take(3) + rails.take(6)'));
+check('hero details prefetch removed (v2.11.4 bound)', !hvm.includes('state.heroItems.take(3) + rails.take(6)'));
 check('freshness 15m', hvm.includes('FEED_FRESH_MS = 15L * 60L * 1000L'));
 check('preload join on tap', hvm.includes('prefetchTargetKey != key'));
 
