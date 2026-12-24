@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.11.2-00C2A8.svg" alt="Version 2.11.2" />
+  <img src="https://img.shields.io/badge/version-2.11.3-00C2A8.svg" alt="Version 2.11.3" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,18 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.11.3
+
+- Search results now always show the correct provider
+  name and icon, even when two providers share a name.
+- A provider you turned OFF now stays OFF.
+- Continue Watching and resume now point to the episode
+  you watched most recently.
+- Trending See All shows only the trending section.
+- Opening the server list can no longer crash when two
+  servers share the same address.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.11.2
 
 - Providers load more reliably: one misbehaving provider can
@@ -126,23 +138,5 @@ official website, and check the hash matches the release notes.
   one first — no fixed DNS priority.
 - Providers load more reliably when switching between
   Wi-Fi and mobile data.
-- Stability and bug fixes throughout.
-
-## What's new in v2.11.0
-
-- See All now opens the exact section you tapped,
-  with its content shown instantly and more loading
-  as you scroll.
-- Provider Donate, Telegram and Discord popups no
-  longer interrupt Home.
-- Portrait videos always open in Fit, centred on
-  screen, and swiping up or down from the middle
-  moves to the next or previous episode with a
-  smooth slide.
-- Smart DNS Automatic now finds a working DNS by
-  itself, and Smart Bypass tries another route when
-  a provider does not load on Wi-Fi.
-- Removed duplicate inner providers no longer
-  appear.
 - Stability and bug fixes throughout.
 
