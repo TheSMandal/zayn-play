@@ -527,7 +527,6 @@ class BrowseViewModel(
     // and the user's tap on the same card share ONE provider load
     // instead of racing two identical `details` calls.
     private val detailsInFlight = ConcurrentHashMap<String, Deferred<JSONObject>>()
-    private var detailsPrefetchJob: Job? = null
     private var feedRetryJob: Job? = null
 
     // (v2.4.7 buffering audit) Single-flight feed fetches, same
@@ -594,76 +593,6 @@ class BrowseViewModel(
             }
         }
         return deferred.await()
-    }
-
-    /** (v2.1.74) Background details prefetch for Home hero +
-     * first-rail cards (max 12, concurrency 3): parks while a
-     * foreground details/play is noted, skips fresh cache entries,
-     * and a new batch supersedes the old. Failures are silent —
-     * the tap path fetches for real and reports honestly. */
-    fun prefetchDetails(items: List<HomeItem>) {
-        // (v2.8.9) Revived bounded: hero + first-rail details
-        // prefetch (the v2.1.95 dead return made every Details
-        // tap pay the full fetch). One at a time, parks behind
-        // foreground feed/details/play, registered background
-        // job so any tap cancels it. No posters/enrichment.
-        val targets = items.filter { it.url.isNotBlank() }.distinctBy { it.id }.take(9)
-        if (targets.isEmpty()) return
-        detailsPrefetchJob?.cancel()
-        detailsPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            TitleEnricher.registerBackgroundJob(coroutineContext[kotlinx.coroutines.Job]!!)
-            val sem = Semaphore(1) // (v2.1.90) one at a time, never compete with foreground
-            coroutineScope {
-                targets.map { item ->
-                    async {
-                        sem.withPermit {
-                            try {
-                                val cached = cachedDetailsFor(item)
-                                val cachedAt = cached?.let {
-                                    detailsCacheAt[it.first]
-                                } ?: 0L
-                                if (cached != null &&
-                                    System.currentTimeMillis() - cachedAt < 10 * 60_000L
-                                ) {
-                                    return@withPermit
-                                }
-                                var parkedMs = 0L
-                                while (parkedMs < 60_000L &&
-                                    (TitleEnricher.foregroundBusyUntilMs >
-                                        System.currentTimeMillis() ||
-                                        TitleEnricher.isForegroundFeedActive() ||
-                                        TitleEnricher.playbackActive)
-                                ) {
-                                    delay(400L)
-                                    parkedMs += 400L
-                                }
-                                if (TitleEnricher.foregroundBusyUntilMs >
-                                    System.currentTimeMillis() ||
-                                    TitleEnricher.isForegroundFeedActive() ||
-                                    TitleEnricher.playbackActive
-                                ) return@withPermit // never fall through into foreground
-                                val data = fetchDetailsShared(item)
-                                val parsed = parseDetails(
-                                    applyHealed(item), data,
-                                )
-                                cacheDetails(item, parsed)
-                                // (v2.9.4) Prefetch-proven title
-                                // heals the originating card too.
-                                if (parsed.item.title.isNotBlank()) {
-                                    saveHealed(parsed.item, parsed.syn)
-                                    applyTitleToState(parsed.item)
-                                    TitleEnricher.publishHealed(parsed.item)
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                // Silent: tap path is the honest one.
-                            }
-                        }
-                    }
-                }.forEach { it.await() }
-            }
-        }
     }
 
     /** Insert into detailsCache under the tapped item's
@@ -1095,7 +1024,6 @@ class BrowseViewModel(
         psearchDebounceJob?.cancel()
         psearchJob?.cancel()
         psearchToken.incrementAndGet()
-        detailsPrefetchJob?.cancel()
         feedRetryJob?.cancel()
         cancelPendingWarm()
         _uiState.update {
@@ -2336,7 +2264,6 @@ class BrowseViewModel(
         detailsJob?.cancel()
         cancelPendingWarm()
         revealedDetailsId = null
-        detailsPrefetchJob?.cancel()
         feedRetryJob?.cancel()
         feedInFlight.values.forEach { it.cancel() }
         feedInFlight.clear()
@@ -2430,7 +2357,6 @@ class BrowseViewModel(
         searchInFlight.clear()
         sectionMetaCache.clear()
         topicPrefetchJob?.cancel()
-        detailsPrefetchJob?.cancel()
         feedRetryJob?.cancel()
         cancelPendingWarm()
         feedKeyGen.values.forEach { it.incrementAndGet() }
@@ -3802,7 +3728,6 @@ class BrowseViewModel(
         // Foreground Details supersedes the background details
         // prefetch batch (the tapped card's shared fetch, if
         // any, is a viewModelScope deferred and survives).
-        detailsPrefetchJob?.cancel()
         if (revealedDetailsId != item.id) revealedDetailsId = null
         // Foreground priority: title enrichment + background
         // prefetch park while this details fetch (or the play that
@@ -8227,7 +8152,6 @@ class BrowseViewModel(
         psearchDebounceJob?.cancel()
         detailsJob?.cancel()
         cancelPendingWarm()
-        detailsPrefetchJob?.cancel()
         feedRetryJob?.cancel()
         listJob?.cancel()
         libraryJob?.cancel()
