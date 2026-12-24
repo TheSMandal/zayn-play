@@ -537,11 +537,38 @@ class BrowseViewModel(
     private val feedInFlight = ConcurrentHashMap<String, Deferred<List<HomeSection>>>()
     private val feedInFlightGen = ConcurrentHashMap<String, Long>()
 
+    /** (Step1 S9) Details identity key: repoId+apiName+url
+     * (providerName when apiName is blank). The old item.id
+     * key let the same id/url from another repo serve the
+     * other provider's synopsis/episodes from cache, and
+     * share one in-flight fetch. Blank url (cannot fetch)
+     * falls back to the id form. */
+    private fun detailsKey(item: HomeItem): String =
+        if (item.url.isBlank()) {
+            "id\u0000" + item.repoId + "\u0000" + item.id
+        } else {
+            item.repoId + "\u0000" +
+                item.apiName.ifBlank { item.providerName } +
+                "\u0000" + item.url
+        }
+
+    /** Cached details for this exact item: identity-key hit,
+     * else a sameItem scan (id-form variants of the same
+     * title; sameItem is repo-guarded). Returns the cache
+     * key too, for the age lookup. */
+    private fun cachedDetailsFor(item: HomeItem): Pair<String, DetailsData>? {
+        val key = detailsKey(item)
+        detailsCache[key]?.let { return key to it }
+        return detailsCache.entries.firstOrNull { sameItem(it.value.item, item) }
+            ?.let { it.key to it.value }
+    }
+
     /** Shared details fetch (see detailsInFlight). Throws on
      * engine error/timeout exactly like the direct call did. */
     private suspend fun fetchDetailsShared(item: HomeItem): JSONObject {
+        val key = detailsKey(item)
         val deferred = synchronized(detailsInFlight) {
-            val existing = detailsInFlight[item.id]
+            val existing = detailsInFlight[key]
             if (existing != null && existing.isActive) {
                 existing
             } else {
@@ -561,8 +588,8 @@ class BrowseViewModel(
                         callData("details", params)
                     } ?: throw EngineError("details_timeout", "Details timed out")
                 }
-                detailsInFlight[item.id] = created
-                created.invokeOnCompletion { detailsInFlight.remove(item.id, created) }
+                detailsInFlight[key] = created
+                created.invokeOnCompletion { detailsInFlight.remove(key, created) }
                 created
             }
         }
@@ -591,8 +618,11 @@ class BrowseViewModel(
                     async {
                         sem.withPermit {
                             try {
-                                val cachedAt = detailsCacheAt[item.id] ?: 0L
-                                if (detailsCache.containsKey(item.id) &&
+                                val cached = cachedDetailsFor(item)
+                                val cachedAt = cached?.let {
+                                    detailsCacheAt[it.first]
+                                } ?: 0L
+                                if (cached != null &&
                                     System.currentTimeMillis() - cachedAt < 10 * 60_000L
                                 ) {
                                     return@withPermit
@@ -616,7 +646,7 @@ class BrowseViewModel(
                                 val parsed = parseDetails(
                                     applyHealed(item), data,
                                 )
-                                cacheDetails(item.id, parsed)
+                                cacheDetails(item, parsed)
                                 // (v2.9.4) Prefetch-proven title
                                 // heals the originating card too.
                                 if (parsed.item.title.isNotBlank()) {
@@ -636,10 +666,12 @@ class BrowseViewModel(
         }
     }
 
-    /** Insert into detailsCache with the 64-entry cap. */
-    private fun cacheDetails(id: String, parsed: DetailsData) {
-        detailsCache[id] = parsed
-        detailsCacheAt[id] = System.currentTimeMillis()
+    /** Insert into detailsCache under the tapped item's
+     * identity key (S9), with the 64-entry cap. */
+    private fun cacheDetails(item: HomeItem, parsed: DetailsData) {
+        val key = detailsKey(item)
+        detailsCache[key] = parsed
+        detailsCacheAt[key] = System.currentTimeMillis()
         while (detailsCache.size > 64) {
             val oldest = detailsCacheAt.entries.minByOrNull { it.value }?.key ?: break
             detailsCache.remove(oldest)
@@ -1531,13 +1563,30 @@ class BrowseViewModel(
     }
 
     /** (v2.1.75) Icon identity from the live ON-provider registry
-     * by provider/api/plugin name ("" pair when unknown). */
-    private fun registryIcon(providerName: String, apiName: String): Pair<String, String> {
-        val p = _uiState.value.providers.firstOrNull {
-            it.name == providerName || it.name == apiName ||
-                (it.pluginName.isNotBlank() &&
-                    (it.pluginName == providerName || it.pluginName == apiName))
-        } ?: return "" to ""
+     * ("" pair when unknown). (Step1 H1) Repo-scoped: the item's
+     * own provider row is the identity, and a same-named row in
+     * another repo must never supply its icon/plugin. Exact
+     * api-name row in the same repo first (collapsed plugin ->
+     * its inner), then the provider row itself, then a unique
+     * same-repo plugin match. Blank repo (legacy/synthetic):
+     * name-only only when unique. */
+    private fun registryIcon(provider: HomeProvider, apiName: String): Pair<String, String> {
+        val all = _uiState.value.providers
+        val pool = if (provider.repoId.isNotBlank()) {
+            all.filter { it.repoId == provider.repoId }
+        } else {
+            all
+        }
+        fun uniqueOrNull(rows: List<HomeProvider>): HomeProvider? =
+            if (provider.repoId.isNotBlank()) rows.firstOrNull()
+            else rows.singleOrNull()
+        val p = uniqueOrNull(pool.filter { it.name == apiName })
+            ?: uniqueOrNull(pool.filter { it.name == provider.name })
+            ?: pool.filter {
+                it.pluginName.isNotBlank() &&
+                    (it.pluginName == provider.name || it.pluginName == apiName)
+            }.singleOrNull()
+            ?: return "" to ""
         return p.iconUrl to p.pluginName
     }
 
@@ -1562,7 +1611,7 @@ class BrowseViewModel(
         val stampedPlugin = cleanNull(o.str("providerPluginName", ""))
             .ifBlank { provider.pluginName }
         val registry = if (stampedIcon.isBlank() || stampedPlugin.isBlank()) {
-            registryIcon(provider.name, apiName)
+            registryIcon(provider, apiName)
         } else {
             "" to ""
         }
@@ -1926,11 +1975,23 @@ class BrowseViewModel(
      * titles.
      */
     private fun sameItem(a: HomeItem, b: HomeItem): Boolean {
-        if (a.id.isNotBlank() && a.id == b.id) return true
-        if (a.url.isBlank() || a.url != b.url) return false
+        // (Step1 S9) Repo identity first: the same id/url/name
+        // in two repos is two titles (Blast "Netflix" vs CNC
+        // inner "Netflix"), never one heal/cache entry.
+        if (a.repoId.isNotBlank() && b.repoId.isNotBlank() &&
+            a.repoId != b.repoId
+        ) return false
         val aNames = listOf(a.providerName, a.apiName).filter { it.isNotBlank() }
         val bNames = listOf(b.providerName, b.apiName).filter { it.isNotBlank() }
-        return aNames.any { it in bNames }
+        val nameOverlap = aNames.any { it in bNames }
+        if (a.id.isNotBlank() && a.id == b.id) {
+            // Id alone is not identity (numeric/url ids collide
+            // across providers): names must overlap, or one
+            // side must carry no name to contradict it.
+            return nameOverlap || aNames.isEmpty() || bNames.isEmpty()
+        }
+        if (a.url.isBlank() || a.url != b.url) return false
+        return nameOverlap
     }
 
     /** Replace one item's title on every Browse surface that shows it. */
@@ -2205,10 +2266,11 @@ class BrowseViewModel(
             // A stale (>10 min) cached copy is not repainted
             // either (owner order): openDetailsData paints the
             // known card data instantly and fetches fresh.
-            val cached = detailsCache[now.item.id]?.takeIf {
+            val cachedEntry = cachedDetailsFor(now.item)
+            val cached = cachedEntry?.second?.takeIf {
                 now.item.url.isBlank() ||
                     System.currentTimeMillis() -
-                    (detailsCacheAt[now.item.id] ?: 0L) < 10 * 60_000L
+                    (detailsCacheAt[cachedEntry.first] ?: 0L) < 10 * 60_000L
             }
             if (cached != null) {
                 _uiState.update { s -> s.copy(details = cached) }
@@ -2530,14 +2592,58 @@ class BrowseViewModel(
      * decides, then the order results arrived in. Dedupe still
      * keeps the engine copy of a title over the local copy.
      */
-    private fun mergeSearchResults(local: List<HomeItem>, engine: List<HomeItem>, query: String, providerScope: Boolean): List<HomeItem> {
-        if (query.isBlank()) return (engine + local).distinctBy { it.id }
+    /** (Step1 S4) Search dedupe identity: repoId+provider+id.
+     * Engine ids are not repo-scoped (numeric/url ids collide
+     * across providers), so id-only dedupe silently dropped
+     * the same title from another provider. First copy wins
+     * (callers pass engine before local, so the engine copy is
+     * kept). Grid keys are item.id, so a surviving cross-
+     * provider id collision is uniquified to its dedupe key,
+     * exactly like the filter path. */
+    private fun dedupeSearchItems(items: List<HomeItem>): List<HomeItem> {
         val seen = mutableSetOf<String>()
+        val usedIds = mutableSetOf<String>()
         val out = mutableListOf<HomeItem>()
-        for (item in engine + local) {
-            if (seen.add(item.id)) out.add(item)
+        for (item in items) {
+            val provider = item.providerName.ifBlank { item.apiName }
+            val key = item.repoId + "\u0000" + provider + "\u0000" +
+                item.id.ifBlank { item.url }
+            if (!seen.add(key)) continue
+            if (usedIds.add(item.id)) {
+                out.add(item)
+            } else {
+                var uniqueId = key
+                var suffix = 2
+                while (!usedIds.add(uniqueId)) {
+                    uniqueId = key + "\u0000" + suffix++
+                }
+                out.add(item.copy(id = uniqueId))
+            }
         }
-        return rankSearchResults(out, query, { it.title }, searchProviderOrderOf())
+        return out
+    }
+
+    /** (Step1 S4) Exact-tier boost: the selected provider's
+     * own copy of an exact title ranks before other providers'
+     * copies of it. Identity is repo-scoped when both sides
+     * carry a repo; name forms (provider/api) both count. */
+    private fun selectedSearchBoostOf(): (HomeItem) -> Boolean {
+        val selected = selectedProvider() ?: return { false }
+        return { item ->
+            (item.repoId.isBlank() || selected.repoId.isBlank() ||
+                item.repoId == selected.repoId) &&
+                (item.providerName == selected.name ||
+                    item.apiName == selected.name)
+        }
+    }
+
+    private fun mergeSearchResults(local: List<HomeItem>, engine: List<HomeItem>, query: String, providerScope: Boolean): List<HomeItem> {
+        val deduped = dedupeSearchItems(engine + local)
+        if (query.isBlank()) return deduped
+        return rankSearchResults(
+            deduped, query, { it.title }, searchProviderOrderOf(),
+            selectedSearchBoostOf(),
+        )
     }
 
     /** Provider-order lookup for ranking: index into the current
@@ -2612,7 +2718,10 @@ class BrowseViewModel(
         providerScope: Boolean,
     ): List<HomeItem> {
         if (!providerScope && state.filter.isActive) return results
-        return rankSearchResults(results, state.query, { it.title }, searchProviderOrderOf())
+        return rankSearchResults(
+            results, state.query, { it.title }, searchProviderOrderOf(),
+            selectedSearchBoostOf(),
+        )
     }
 
     /** (v2.9.1 speed) Foreground search token wrapper: bottom
@@ -2666,7 +2775,7 @@ class BrowseViewModel(
             val hit = searchCache[searchCacheKey(provider, query, 1)] ?: continue
             if (now - hit.first < 600_000L) out.addAll(hit.second.items)
         }
-        return out.distinctBy { it.id }
+        return dedupeSearchItems(out)
     }
 
     private fun searchCacheKey(provider: HomeProvider, query: String, page: Int): String =
@@ -2726,7 +2835,7 @@ class BrowseViewModel(
                                 }
                             }
                             val result = ProviderSearchResult(
-                                items.distinctBy { it.id },
+                                dedupeSearchItems(items),
                                 data.optBoolean("hasNext", false),
                                 ok = true,
                             )
@@ -2877,8 +2986,9 @@ class BrowseViewModel(
         val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
         fun publish(finished: Boolean) {
             if (!stillCurrent()) return
-            val engineItems = providers.flatMap { byProvider[it.key] ?: emptyList() }
-                .distinctBy { it.id }
+            val engineItems = dedupeSearchItems(
+                providers.flatMap { byProvider[it.key] ?: emptyList() },
+            )
             val merged = mergeSearchResults(local, engineItems, query, false)
             val status = when {
                 !finished -> BrowseStrings.scanningProviders(
@@ -2997,9 +3107,16 @@ class BrowseViewModel(
                     val prov = if (providerScope) {
                         selectedProviderFor(o, provider)
                     } else {
-                        _uiState.value.providers.firstOrNull {
+                        // (Step1 H1) Legacy global: the result
+                        // carries no repoId, so a name-only
+                        // registry match counts only when it is
+                        // UNIQUE — a same-named provider in
+                        // another repo must never steal the
+                        // result. Ambiguous = the result's own
+                        // synthetic identity (honest, repo-less).
+                        _uiState.value.providers.filter {
                             it.name == o.str("apiName", "")
-                        } ?: providerFromSearchResult(o)
+                        }.singleOrNull() ?: providerFromSearchResult(o)
                     }
                     val item = parseItem(o, prov ?: continue) ?: continue
                     // (v2.1.26 Fix 6) NO name-membership drop here any
@@ -3024,7 +3141,7 @@ class BrowseViewModel(
             }
             // (v2.1.29 Bug 1) Duplicate ids from the fan-out would
             // crash the grid's Lazy keys.
-            val dedupedEngine = engineItems.distinctBy { it.id }
+            val dedupedEngine = dedupeSearchItems(engineItems)
             registerItems(dedupedEngine)
             val merged = mergeSearchResults(local, dedupedEngine, query, providerScope)
             val partial = data.optBoolean("partial", false)
@@ -3069,9 +3186,24 @@ class BrowseViewModel(
         }
     }
 
+    /** (Step1 H1) Attribution for a per-provider search
+     * result: the SEARCHED provider is the identity. A
+     * different registry row (the result's inner API row) is
+     * accepted only from the SAME repo — a same-named
+     * provider in another repo (Blast "Netflix" vs CNC inner
+     * "Netflix") must never re-attribute the card, its icon
+     * or its Details/play target. Repo-less fallback: name
+     * match only when unique. */
     private fun selectedProviderFor(o: JSONObject, fallback: HomeProvider?): HomeProvider? {
         val apiName = o.str("apiName", "")
-        return _uiState.value.providers.firstOrNull { it.name == apiName } ?: fallback
+        if (apiName.isBlank()) return fallback
+        val candidates = _uiState.value.providers.filter { it.name == apiName }
+        if (fallback == null) return candidates.singleOrNull()
+        if (fallback.repoId.isBlank()) {
+            return candidates.singleOrNull() ?: fallback
+        }
+        return candidates.firstOrNull { it.repoId == fallback.repoId }
+            ?: fallback
     }
 
     /**
@@ -3482,11 +3614,30 @@ class BrowseViewModel(
             // filtered inners into topic/type lists, and falling
             // back to the selected provider scanned the wrong
             // catalogue. No exact match = no list.
-            return _uiState.value.providers.firstOrNull {
-                (item.repoId.isBlank() || it.repoId == item.repoId) &&
-                    (it.name == item.apiName || it.name == item.providerName ||
-                        it.pluginName == item.providerName)
+            // (Step1 S13) Tiered exactness: repoId+apiName,
+            // then repoId+providerName, then a pluginName
+            // match ONLY when it names a unique inner (the old
+            // first-match scanned a sibling inner's catalogue
+            // for genre/cast taps). Blank repoId: name matches
+            // only when unique across repos.
+            val all = _uiState.value.providers
+            if (item.repoId.isNotBlank()) {
+                val pool = all.filter { it.repoId == item.repoId }
+                return pool.firstOrNull { it.name == item.apiName }
+                    ?: pool.firstOrNull { it.name == item.providerName }
+                    ?: pool.filter {
+                        it.pluginName.isNotBlank() &&
+                            (it.pluginName == item.providerName ||
+                                it.pluginName == item.apiName)
+                    }.singleOrNull()
             }
+            return all.filter { it.name == item.apiName }.singleOrNull()
+                ?: all.filter { it.name == item.providerName }.singleOrNull()
+                ?: all.filter {
+                    it.pluginName.isNotBlank() &&
+                        (it.pluginName == item.providerName ||
+                            it.pluginName == item.apiName)
+                }.singleOrNull()
         }
         return selectedProvider()
     }
@@ -3686,21 +3837,19 @@ class BrowseViewModel(
         // while the details fetch fresh. A blank-url item cannot
         // fetch, so its cached copy is the only data and paints
         // at any age.
-        val cachedRaw = detailsCache[item.id]
-            ?: detailsCache.values.firstOrNull { sameItem(it.item, item) }
+        val cachedEntry = cachedDetailsFor(item)
+        val cachedRaw = cachedEntry?.second
         val cachedAgeMs = System.currentTimeMillis() -
-            (cachedRaw?.let { detailsCacheAt[it.item.id] }
-                ?: detailsCacheAt[item.id] ?: 0L)
+            (cachedEntry?.let { detailsCacheAt[it.first] } ?: 0L)
         if (cachedRaw != null &&
             (cachedAgeMs < 10 * 60_000L || item.url.isBlank())
         ) {
             val cached = cachedRaw.withPreselectedSeason().let { c ->
                 if (c.item.id != item.id) c.copy(item = c.item.copy(id = item.id)) else c
             }
-            if (cachedRaw.item.id != item.id) {
-                detailsCache[item.id] = cached
-                detailsCacheAt[cachedRaw.item.id]?.let { detailsCacheAt[item.id] = it }
-            }
+            // No rekey copy: the entry stays under its identity
+            // key; the painted copy above already carries this
+            // destination's id for reveal/warm agreement.
             // (v2.9.4) Cached Details title must still heal
             // the originating card + duplicates; the old
             // early return never published it, so Back
@@ -3790,7 +3939,7 @@ class BrowseViewModel(
                 } else {
                     parsedRaw
                 }
-                cacheDetails(healedItem.id, parsed)
+                cacheDetails(healedItem, parsed)
                 // (v2.8.9) Heal from Details success: a real
                 // title/poster this open just proved is saved
                 // to the healed store + painted on every card
@@ -3841,8 +3990,18 @@ class BrowseViewModel(
     fun retryDetails() {
         val item = _uiState.value.details?.item ?: return
         titleEnricher.clearAttempts()
-        detailsCache.remove(item.id)
-        detailsCacheAt.remove(item.id)
+        val key = detailsKey(item)
+        detailsCache.remove(key)
+        detailsCacheAt.remove(key)
+        // Id-form variants of the same title go too, so the
+        // retry really refetches instead of repainting cache.
+        for (k in detailsCache.keys.toList()) {
+            val v = detailsCache[k] ?: continue
+            if (sameItem(v.item, item)) {
+                detailsCache.remove(k)
+                detailsCacheAt.remove(k)
+            }
+        }
         openDetailsData(item)
     }
 
@@ -4188,14 +4347,10 @@ class BrowseViewModel(
         var resumeSeason: Int? = null
         var resumeAt = -1L
         for (p in progressRows) {
-            if (p.str("url", "").isNotBlank() && item.url.isNotBlank() &&
-                p.str("url", "") != item.url
-            ) continue
-            // Blank-url rows only match by exact title + provider.
-            if (item.url.isBlank() && p.str("title", "") != item.title) continue
-            if (p.str("providerName", "").isNotBlank() &&
-                p.str("providerName", "") != item.providerName
-            ) continue
+            // (Step1 S1) Shared identity matcher: a blank-url
+            // row no longer matches any title from the same
+            // provider, and repo/api (when present) must agree.
+            if (!progressRowMatches(p, item)) continue
             val ep = p.str("ep", "")
             // (v2.1.43 season fix) "S<season>E<n>" is the key now;
             // legacy "E<n>" rows carry no season (season stays null
@@ -5107,8 +5262,14 @@ class BrowseViewModel(
                         callData("librarySet", JSONObject().put("id", entry.id).put("status", "remove"))
                         showToast(BrowseStrings.libraryRemoved(isBengali()))
                     } else {
-                        callData("librarySet", JSONObject().put("id", entry.id).put("status", "plantowatch"))
-                        showToast(BrowseStrings.libraryAdded(isBengali()))
+                        // (Step1 S10) Watching/Completed is never
+                        // demoted to Plan to Watch by this tap.
+                        showToast(
+                            ZaynI18n.t(
+                                "Already in your Library",
+                                "ইতিমধ্যে Library-তে আছে",
+                            ),
+                        )
                     }
                 } else {
                     val data = callData(
@@ -5216,8 +5377,19 @@ class BrowseViewModel(
             (sectionIndex < 0 || sec.index < 0 || sec.index == sectionIndex) &&
                 (sectionName.isBlank() || sec.name == sectionName)
         }
-        return candidates.firstOrNull { it.occurrence == occurrence }
-            ?: candidates.singleOrNull()
+        candidates.firstOrNull { it.occurrence == occurrence }
+            ?.let { return it }
+        // (Step1 S14) Single-candidate acceptance only when
+        // the raw index matches EXACTLY (or no index was
+        // carried, where the name is the identity): an
+        // unstamped/wrong-index lone section from a
+        // misbehaving reply is not the tapped rail.
+        val single = candidates.singleOrNull() ?: return null
+        return if (sectionIndex < 0 || single.index == sectionIndex) {
+            single
+        } else {
+            null
+        }
     }
 
     /** Feed-derived items for a list with no tapped items
@@ -5233,8 +5405,24 @@ class BrowseViewModel(
                 .filter { it.type == if (kind == "series") "series" else "movie" }
                 .distinctBy { it.id }
             "trending" -> {
+                // (Step1 S3) Carried section identity wins;
+                // the name scan is only the legacy/no-identity
+                // derivation. No section = the Featured
+                // fallback slice, page 1 only (paging stops
+                // honestly in fetchListPage instead of
+                // flattening every rail).
+                val exact = if (dest.sectionIndex >= 0 ||
+                    dest.sectionName.isNotBlank()
+                ) {
+                    selectExactSection(
+                        sections, dest.sectionIndex,
+                        dest.sectionName, dest.occurrence,
+                    )
+                } else {
+                    null
+                }
                 val named = sections.filter { it.name.isNotBlank() }
-                val trendSec = named.firstOrNull {
+                val trendSec = exact ?: named.firstOrNull {
                     TRENDING_NAMES.contains(it.name.trim().lowercase())
                 }
                 (trendSec?.items ?: sections.flatMap { it.items })
@@ -5696,7 +5884,7 @@ class BrowseViewModel(
             // (or prefetched) has proven genre/cast/year/rating —
             // seed from there instead of re-fetching details
             // during a cast/genre/filter scan.
-            ?: detailsCache[item.id]?.let { d ->
+            ?: cachedDetailsFor(item)?.second?.let { d ->
                 FilterMeta(
                     year = d.item.year, rating = d.item.rating,
                     tags = d.genres, cast = d.cast.map { it.name },
@@ -6535,6 +6723,38 @@ class BrowseViewModel(
                 hasNext = topHasNext ?: sections.any { it.hasNext },
                 usedWholeFallback = true, sectionFound = true,
             )
+            "trending" -> {
+                // (Step1 S3) Trending pages its OWN section
+                // (carried identity, else the trending-named
+                // section) — never all sections flattened,
+                // which appended unrelated rails from page 2.
+                // No such section (Featured fallback): honest
+                // end, no sibling content.
+                val selected = if (identity.sectionIndex >= 0 ||
+                    identity.sectionName.isNotBlank()
+                ) {
+                    selectExactSection(
+                        sections, identity.sectionIndex,
+                        identity.sectionName, identity.occurrence,
+                    )
+                } else {
+                    sections.firstOrNull {
+                        it.name.trim().lowercase() in TRENDING_NAMES
+                    }
+                }
+                if (selected == null) {
+                    SectionPageResult(
+                        emptyList(), hasNext = false,
+                        usedWholeFallback = true, sectionFound = false,
+                    )
+                } else {
+                    SectionPageResult(
+                        selected.items.distinctBy { it.id },
+                        hasNext = selected.hasNext && topHasNext != false,
+                        usedWholeFallback = true, sectionFound = true,
+                    )
+                }
+            }
             else -> SectionPageResult(
                 sections.flatMap { it.items }.distinctBy { it.id },
                 hasNext = topHasNext ?: sections.any { it.hasNext },
@@ -6698,10 +6918,111 @@ class BrowseViewModel(
                                 )
                             }
                         }
+                    } else if (identity.kind in setOf(
+                            "trending", "series", "movies",
+                        ) && dest.page <= 1 && dest.hasNext != false
+                    ) {
+                        // (Step1 S3) Fixed kinds merge a fresh
+                        // page-1 slice behind the tapped paint:
+                        // the tapped slice alone never showed
+                        // page-1 items beyond it, then page 2
+                        // appended on top. Fresh order first
+                        // (heal-merged with the tapped copy),
+                        // tapped-only extras kept after. A
+                        // failed/empty refresh keeps the tapped
+                        // paint silently — never an error over
+                        // real content.
+                        _uiState.update {
+                            if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                list = it.list?.copy(pageOneRefreshing = true),
+                            )
+                        }
+                        try {
+                            val result = fetchListPage(
+                                provider, identity, 1, fallbackWhole = true,
+                            )
+                            if (!stillCurrent()) return@launch
+                            if (!result.sectionFound || result.items.isEmpty()) {
+                                _uiState.update {
+                                    if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                        list = it.list?.copy(
+                                            loading = false,
+                                            pageOneRefreshing = false,
+                                            hasNext = if (result.sectionFound) {
+                                                it.list?.hasNext
+                                            } else {
+                                                false
+                                            },
+                                            exhausted = !result.sectionFound,
+                                            endReason = if (result.sectionFound) {
+                                                it.list?.endReason ?: ""
+                                            } else {
+                                                "done"
+                                            },
+                                            error = null, failedPage = null,
+                                        ),
+                                    )
+                                }
+                                return@launch
+                            }
+                            val tappedById = tapped.associateBy { it.id }
+                            val tappedByUrl = tapped
+                                .filter { it.url.isNotBlank() }
+                                .associateBy { it.url }
+                            val freshIds = result.items.map { it.id }.toSet()
+                            val freshUrls = result.items
+                                .map { it.url }.filter { it.isNotBlank() }.toSet()
+                            val merged = (
+                                result.items.map { fresh ->
+                                    val old = tappedById[fresh.id]
+                                        ?: tappedByUrl[fresh.url]
+                                    if (old == null) fresh else mergeHeal(fresh, old)
+                                } + tapped.filter {
+                                    it.id !in freshIds &&
+                                        (it.url.isBlank() || it.url !in freshUrls)
+                                }
+                                ).distinctBy { it.id }
+                            val newSeen =
+                                Collections.synchronizedSet(mutableSetOf<String>())
+                            merged.forEach { markSeen(newSeen, it) }
+                            listSeenSet = newSeen
+                            registerItems(merged.take(384))
+                            scheduleTitleEnrichment(merged.take(384))
+                            _uiState.update {
+                                if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                    list = it.list?.copy(
+                                        items = merged, page = 1, loading = false,
+                                        pageOneRefreshing = false,
+                                        hasNext = result.hasNext,
+                                        exhausted = !result.hasNext,
+                                        endReason = if (!result.hasNext) {
+                                            "done"
+                                        } else {
+                                            ""
+                                        },
+                                        error = null, failedPage = null,
+                                        sectionFallbackWhole = result.usedWholeFallback,
+                                    ),
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (!stillCurrent()) return@launch
+                            _uiState.update {
+                                if (!listIdentityMatches(it.list, identity)) it else it.copy(
+                                    list = it.list?.copy(
+                                        loading = false,
+                                        pageOneRefreshing = false,
+                                        error = null, failedPage = null,
+                                    ),
+                                )
+                            }
+                        }
                     } else {
-                        // Tapped page >1 / hasNext=false / fixed
-                        // kind: continue from the tapped page, no
-                        // page-1 refetch that would skip or repeat.
+                        // Tapped page >1 / hasNext=false: continue
+                        // from the tapped page, no page-1 refetch
+                        // that would skip or repeat.
                         _uiState.update {
                             if (!listIdentityMatches(it.list, identity)) it else it.copy(
                                 list = it.list?.copy(
@@ -7442,6 +7763,22 @@ class BrowseViewModel(
     fun addToLibraryAsPlanToWatch(item: HomeItem) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                // (Step1 S10) Stale-menu guard: already in the
+                // library under any status = no demotion to
+                // Plan to Watch.
+                val existing = _uiState.value.library.entries.firstOrNull {
+                    it.url == item.url && it.providerName == item.providerName
+                } ?: findLibraryEntry(item)
+                if (existing != null) {
+                    showToast(
+                        ZaynI18n.t(
+                            "Already in your Library",
+                            "ইতিমধ্যে Library-তে আছে",
+                        ),
+                    )
+                    loadLibrary()
+                    return@launch
+                }
                 val data = callData(
                     "librarySet",
                     JSONObject().put("url", item.url).put("providerName", item.providerName)
@@ -7681,92 +8018,172 @@ class BrowseViewModel(
             }
         }
 
-    /** Resume rules (v1.0.4 leak): resume OFF → 0; pos ≤ 10 → 0; pos ≥ dur−30 → 0;
-     * content-keyed (url + providerName + ep), never title-keyed. */
+    /** (Step1 S1) One progress row = this item? Progress rows
+     * carry url/providerName/title/ep (no repoId/apiName
+     * today; checked when present). Primary: exact url +
+     * provider (providerName or apiName form), so a healed/
+     * renamed title still resumes. Legacy: blank row url
+     * needs exact title + provider; a blank row provider
+     * needs exact url + title. Title alone never matches. */
+    private fun progressRowMatches(p: JSONObject, item: HomeItem): Boolean {
+        val rowRepo = p.str("repoId", "")
+        if (rowRepo.isNotBlank() && item.repoId.isNotBlank() &&
+            rowRepo != item.repoId
+        ) return false
+        val rowApi = p.str("apiName", "")
+        if (rowApi.isNotBlank() && item.apiName.isNotBlank() &&
+            rowApi != item.apiName && rowApi != item.providerName
+        ) return false
+        val rowUrl = p.str("url", "")
+        val rowProvider = p.str("providerName", "")
+        val providerOk = rowProvider.isNotBlank() &&
+            (rowProvider == item.providerName || rowProvider == item.apiName)
+        val titleOk = item.title.isNotBlank() &&
+            cleanNull(p.str("title", "")) == item.title
+        return when {
+            rowUrl.isNotBlank() && item.url.isNotBlank() ->
+                rowUrl == item.url && (providerOk ||
+                    (rowProvider.isBlank() && titleOk))
+            rowUrl.isBlank() -> titleOk && providerOk
+            else -> titleOk && providerOk
+        }
+    }
+
+    /** Resume rules: resume OFF -> 0; pos <= 10 -> 0;
+     * pos >= dur-30 -> 0. (Step1 S1) Identity via
+     * progressRowMatches (url+provider primary, never
+     * title-keyed); a blank epKey (movie / playItem) matches
+     * ONLY ep-blank rows, so an episode position never leaks
+     * into a movie/series-level play; newest row wins
+     * (furthest only as tiebreak), not max position. */
     fun resumeSecFor(item: HomeItem, epKey: String): Int {
         if (!_uiState.value.resumeEnabled) return 0
-        var best = 0
+        // (v2.1.43 season fix) Legacy "E<n>" progress is adopted
+        // only by season 1 (its overwhelmingly likely owner);
+        // later seasons must never inherit it.
+        val legacyKey = Regex("^S1E(\\d+)$").matchEntire(epKey)
+            ?.let { "E${it.groupValues[1]}" }
+        var bestPos = 0
+        var bestAt = -1L
         for (p in progressRows) {
-            if (p.str("title", "") != item.title) continue
-            if (p.str("url", "").isNotBlank() && item.url.isNotBlank() && p.str("url", "") != item.url) continue
-            if (p.str("providerName", "").isNotBlank() && p.str("providerName", "") != item.providerName) continue
-            // (v2.1.43 season fix) Legacy "E<n>" progress is adopted
-            // only by season 1 (its overwhelmingly likely owner);
-            // later seasons must never inherit it.
-            val legacyKey = Regex("^S1E(\\d+)$").matchEntire(epKey)
-                ?.let { "E${it.groupValues[1]}" }
-            if (epKey.isNotBlank() && p.str("ep", "") != epKey &&
-                p.str("ep", "") != legacyKey
-            ) continue
+            if (!progressRowMatches(p, item)) continue
+            val rowEp = p.str("ep", "")
+            if (epKey.isBlank()) {
+                if (rowEp.isNotBlank()) continue
+            } else if (rowEp != epKey && rowEp != legacyKey) {
+                continue
+            }
+            if (p.optBoolean("completed", false)) continue
             val pos = p.optInt("posSec", 0)
             val dur = p.optInt("durSec", 0)
             if (pos <= 10) continue
             if (dur > 0 && pos >= dur - 30) continue
-            best = maxOf(best, pos)
+            val at = p.optLong("updatedAt", 0)
+            if (at > bestAt || (at == bestAt && pos > bestPos)) {
+                bestAt = at
+                bestPos = pos
+            }
         }
-        return best
+        return bestPos
     }
 
     /** (v2.1.40 Style A) Real watch state for one episode row:
      * fraction watched (null = none/unknown) + finished flag, from
-     * the same progress rows resume uses. Nothing invented. */
+     * the same progress rows resume uses. Nothing invented.
+     * (Step1 S1) Shared identity matcher; the NEWEST matching
+     * row decides (a rewatch after finishing shows progress,
+     * not a stale finished tick). */
     fun episodeWatchState(item: HomeItem, ep: EpisodeRow): Pair<Float?, Boolean> {
         val epKey = ep.progressKey().ifBlank { return null to false }
         // Legacy season-less progress belongs to season 1 only.
         val legacyKey = if (ep.season == 1 && ep.episode != null) "E${ep.episode}" else null
-        var fraction: Float? = null
-        var watched = false
+        var newest: JSONObject? = null
+        var newestAt = -1L
+        var newestPos = -1
         for (p in progressRows) {
-            if (p.str("title", "") != item.title) continue
-            if (p.str("url", "").isNotBlank() && item.url.isNotBlank() && p.str("url", "") != item.url) continue
-            if (p.str("providerName", "").isNotBlank() && p.str("providerName", "") != item.providerName) continue
-            if (p.str("ep", "") != epKey && p.str("ep", "") != legacyKey) continue
+            if (!progressRowMatches(p, item)) continue
+            val rowEp = p.str("ep", "")
+            if (rowEp != epKey && rowEp != legacyKey) continue
             val pos = p.optInt("posSec", 0)
-            val dur = p.optInt("durSec", 0)
-            if (p.optBoolean("completed", false) || (dur > 0 && pos >= dur - 30 && pos > 10)) {
-                watched = true
-            } else if (pos > 10 && dur > 0) {
-                fraction = maxOf(fraction ?: 0f, (pos.toFloat() / dur).coerceIn(0f, 1f))
+            val at = p.optLong("updatedAt", 0)
+            if (at > newestAt || (at == newestAt && pos > newestPos)) {
+                newest = p
+                newestAt = at
+                newestPos = pos
             }
         }
-        return (if (watched) null else fraction) to watched
+        val p = newest ?: return null to false
+        val pos = p.optInt("posSec", 0)
+        val dur = p.optInt("durSec", 0)
+        val watched = p.optBoolean("completed", false) ||
+            (dur > 0 && pos >= dur - 30 && pos > 10)
+        val fraction = if (!watched && pos > 10 && dur > 0) {
+            (pos.toFloat() / dur).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+        return fraction to watched
     }
 
-    /** JS cwEntries (HTML :10664-10693): furthest episode wins, most-recent first, finished excluded. */
+    /** (Step1 S2) Group winner = newest updatedAt UNFINISHED
+     * row (furthest position only as tiebreak); History
+     * (includeFinished) falls back to the newest finished row
+     * only when no unfinished row exists. Most-recent first.
+     * The old furthest-episode rule showed S1E10's episode/
+     * position with S2E1's recency. */
     private fun buildCwEntries(rows: List<JSONObject>, includeFinished: Boolean): List<CwEntry> {
         data class Group(
             var title: String, var url: String, var providerName: String, var poster: String,
             var posSec: Int, var durSec: Int, var ep: String, var updatedAt: Long,
+            var finished: Boolean,
         )
         val groups = linkedMapOf<String, Group>()
         for (p in rows) {
-            val title = p.str("title", "")
+            val title = cleanNull(p.str("title", ""))
             if (title.isBlank()) continue
             val pos = p.optInt("posSec", 0)
             if (pos <= 0) continue
-            if (!includeFinished) {
-                if (p.optBoolean("completed", false)) continue
-                val dur = p.optInt("durSec", 0)
-                if (dur > 0 && pos >= dur - 30) continue
-            }
             val dur = p.optInt("durSec", 0)
+            val finished = p.optBoolean("completed", false) ||
+                (dur > 0 && pos >= dur - 30)
+            if (!includeFinished && finished) continue
             // (v2.1.29 Bug 29) Group by url+providerName: the same
             // url from two providers is two titles, never one card.
             val urlPart = p.str("url", "").ifBlank { title }
             val base = "$urlPart|${p.str("providerName", "")}"
-            val g = groups.getOrPut(base) {
-                Group(title, p.str("url", ""), p.str("providerName", ""), p.str("poster", ""), 0, 0, "", 0)
+            val at = p.optLong("updatedAt", 0)
+            val g = groups[base]
+            if (g == null) {
+                groups[base] = Group(
+                    title, p.str("url", ""), p.str("providerName", ""),
+                    p.str("poster", ""), pos, dur, p.str("ep", ""), at,
+                    finished,
+                )
+            } else {
+                // Unfinished beats finished; within the same
+                // class newest wins, furthest breaks ties.
+                val wins = when {
+                    g.finished && !finished -> true
+                    !g.finished && finished -> false
+                    at != g.updatedAt -> at > g.updatedAt
+                    else -> pos > g.posSec
+                }
+                if (wins) {
+                    g.title = title
+                    g.url = p.str("url", "")
+                    g.providerName = p.str("providerName", "")
+                    if (p.str("poster", "").isNotBlank()) {
+                        g.poster = p.str("poster", "")
+                    }
+                    g.posSec = pos
+                    g.durSec = dur
+                    g.ep = p.str("ep", "")
+                    g.updatedAt = at
+                    g.finished = finished
+                } else if (g.poster.isBlank()) {
+                    g.poster = p.str("poster", "")
+                }
             }
-            if (pos > g.posSec) {
-                g.posSec = pos
-                g.durSec = dur
-                g.ep = p.str("ep", "")
-                if (p.str("poster", "").isNotBlank()) g.poster = p.str("poster", "")
-            } else if (g.poster.isBlank()) {
-                g.poster = p.str("poster", "")
-            }
-            g.updatedAt = maxOf(g.updatedAt, p.optLong("updatedAt", 0))
-            if (g.title.isBlank()) g.title = title
         }
         return groups.entries.sortedByDescending { it.value.updatedAt }
             .map { (base, g) ->
