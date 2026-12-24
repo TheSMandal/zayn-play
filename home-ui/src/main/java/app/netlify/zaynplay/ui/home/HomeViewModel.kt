@@ -513,12 +513,6 @@ class HomeViewModel(
     private val feedRetryJobs = ConcurrentHashMap<String, Job>()
     private val lastDiskWriteAt = ConcurrentHashMap<String, Long>()
 
-    /** (v2.1.74) Fired when the selected provider's feed settles
-     * (cache paint or network complete) with hero + first-rail
-     * items (max 12) so MainActivity can hand them to Browse for
-     * background details prefetch. Null = no prefetch. */
-    var onFeedSettled: ((List<HomeItem>) -> Unit)? = null
-
     private fun feedGen(key: String): Long =
         feedKeyGen.getOrPut(key) { AtomicLong(0) }.get()
 
@@ -625,24 +619,14 @@ class HomeViewModel(
         }
     }
 
-    /** Feed settled for [key]: hand hero/first-rail to the details
-     * prefetcher and warm the next providers behind this one. */
+    /** Feed settled for [key]: warm the next providers behind
+     * this one. (v2.11.4 H3) No Details prefetch — background
+     * work stays inside the approved prev+next bound. */
     private fun onFeedSettledInternal(
         key: String,
         epoch: Long = selectionEpoch.get(),
     ) {
         if (!isCurrentSelection(key, epoch)) return
-        val state = _uiState.value
-        val rails = state.dynamicSections.take(2).flatMap { it.items }
-            .ifEmpty { state.trending }
-        // (v2.8.9) Hero + first rail (bounded 9): the rails
-        // list was computed then discarded, so first-rail
-        // Details taps never got the prefetch.
-        val items = (state.heroItems.take(3) + rails.take(6))
-            .distinctBy { it.id }.take(9)
-        if (items.isNotEmpty()) {
-            try { onFeedSettled?.invoke(items) } catch (e: Exception) { }
-        }
         scheduleProviderPrefetch(key, epoch)
     }
 
@@ -818,11 +802,14 @@ class HomeViewModel(
     private suspend fun prefetchNeighbourTitles(
         sections: List<HomeSection>,
     ) {
-        // (v2.9.5) ALL neighbour CNC titles, not first 24:
-        // switching provider must paint every name at once.
-        val targets = sections.flatMap { it.items }
+        // (v2.11.4 H3) First-screen bound only: heal at most
+        // the first 24 blank neighbour titles (the approved
+        // prev+next bound); the rest heal on selection.
+        val targets = sections.asSequence().flatMap { it.items.asSequence() }
             .filter { CncTitleResolver.isCheapTitleCard(it) }
             .distinctBy { it.id }
+            .take(24)
+            .toList()
         if (targets.isEmpty()) return
         CncTitleResolver.bulkTitles(targets, priority = false) { item, t ->
             val healedItem = item.copy(title = t)
