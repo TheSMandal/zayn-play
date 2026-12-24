@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.11.3-00C2A8.svg" alt="Version 2.11.3" />
+  <img src="https://img.shields.io/badge/version-2.11.4-00C2A8.svg" alt="Version 2.11.4" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,18 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.11.4
+
+- Downloads now always pick a downloadable server; protected
+  (DRM) servers stay in-app only.
+- Subtitles keep their headers on every path, and play starts
+  with your preferred audio language more reliably.
+- Error messages now follow your chosen language.
+- Profile PINs slow down repeated wrong guesses.
+- Background loading stays within its limit, and plugin,
+  feed and download sizes are safely bounded.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.11.3
 
 - Search results now always show the correct provider
@@ -129,14 +141,5 @@ official website, and check the hash matches the release notes.
   reliably, and a new tap supersedes a stuck server search.
 - Dead repositories no longer retry plugin updates every
   two minutes; backoff grows up to 30 minutes.
-- Stability and bug fixes throughout.
-
-## What's new in v2.11.1
-
-- Smart DNS Automatic now learns which DNS works best
-  for each provider, host and network, and tries that
-  one first — no fixed DNS priority.
-- Providers load more reliably when switching between
-  Wi-Fi and mobile data.
 - Stability and bug fixes throughout.
 
