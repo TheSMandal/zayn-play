@@ -943,11 +943,10 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                         color = hero.muted, fontSize = 13.sp,
                     )
                     Text(
-                        when {
-                            otp.resendCooldownSec > 0 && bn -> "আবার কোড পাঠান (${otp.resendCooldownSec}s)"
-                            otp.resendCooldownSec > 0 -> "Resend code (${otp.resendCooldownSec}s)"
-                            bn -> "আবার কোড পাঠান"
-                            else -> "Resend code"
+                        if (otp.resendCooldownSec > 0) {
+                            ZaynI18n.t("Resend code (\$arg0s)", "আবার কোড পাঠান (\$arg0s)", "arg0" to otp.resendCooldownSec)
+                        } else {
+                            ZaynI18n.t("Resend code", "আবার কোড পাঠান")
                         },
                         color = if (resendBlocked) hero.muted else hero.accent,
                         fontSize = 13.sp, fontWeight = FontWeight.Bold,
