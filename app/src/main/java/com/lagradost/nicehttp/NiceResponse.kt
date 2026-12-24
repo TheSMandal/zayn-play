@@ -2,7 +2,6 @@ package com.lagradost.nicehttp
 
 import okhttp3.Request
 import okhttp3.Response
-import okhttp3.internal.closeQuietly
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
@@ -18,6 +17,12 @@ class NiceResponse(
 ) {
     companion object {
         const val MAX_TEXT_SIZE: Long = 5_000_000 // 5 mb
+        // (v2.11.4 F25) textLarge/documentLarge hard cap:
+        // "large" was literally unbounded body.string() — a
+        // hostile/broken endpoint OOMed the process through
+        // a plugin's textLarge call. 32 MB is far above any
+        // real page/manifest a plugin parses as text.
+        const val MAX_TEXT_LARGE_SIZE: Long = 32_000_000 // 32 mb
     }
 
     private var consumedBody = false
@@ -78,7 +83,10 @@ class NiceResponse(
         }
     }
 
-    /** Same as .text, but without the MAX_TEXT_SIZE limit. Will return text if text is called before textLarge  */
+    /** Same as .text, but with the larger MAX_TEXT_LARGE_SIZE
+     * cap instead of MAX_TEXT_SIZE. Will return text if text
+     * is called before textLarge. Throws past the cap (the
+     * same IllegalStateException shape as .text). */
     val textLarge: String by lazy {
         // Prevent race conditions when calling text and textLarge
         synchronized(this) {
@@ -86,12 +94,13 @@ class NiceResponse(
                 println("Warning: Using textLarge after body is already consumed. Defaulting to text.")
                 text
             } else {
-                (body?.string() ?: "").also { body?.closeQuietly() }
+                val b = body
+                if (b == null) "" else OkioHelper.readLimited(b, MAX_TEXT_LARGE_SIZE)
             }
         }
     }
 
-    /** Same as .document, but without the MAX_TEXT_SIZE limit */
+    /** Same as .document, but with the MAX_TEXT_LARGE_SIZE cap */
     val documentLarge: Document by lazy { Jsoup.parse(textLarge) }
 
     /** Same as using parsed<T>, but without the MAX_TEXT_SIZE limit  */
