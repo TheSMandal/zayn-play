@@ -815,11 +815,8 @@ fun ProfileEditScreen(
     ) {
         AccountHeader(
             pal,
-            when {
-                existing == null -> ZaynI18n.t("New profile", "নতুন প্রোফাইল")
-                bn -> "প্রোফাইল সম্পাদনা"
-                else -> "Edit profile"
-            },
+            if (existing == null) ZaynI18n.t("New profile", "নতুন প্রোফাইল")
+            else ZaynI18n.t("Edit profile", "প্রোফাইল সম্পাদনা"),
         )
         Column(
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -1089,8 +1086,10 @@ fun ProfilePinScreen(
                 // update with the same values only succeeds with the
                 // right PIN for a non-active locked profile.
                 val p = profile ?: return
-                vm.rememberVerifiedPin(p.id, pin)
+                // (v2.11.4 A2) Remember only AFTER the engine
+                // verifies it — never store an unverified PIN.
                 vm.updateSubProfile(p.id, p.name, p.avatar, null, pin) {
+                    vm.rememberVerifiedPin(p.id, pin)
                     vm.replaceTop(AccountDestination.ProfileEdit(p.id))
                 }
             }
@@ -1126,11 +1125,10 @@ fun ProfilePinScreen(
         ZaynIconTile(ZaynGlyph.LOCK, ZaynTiles.profiles)
         Spacer(Modifier.height(8.dp))
         Text(
-            when {
-                action == "delete" && bn -> "PIN দিলে এই প্রোফাইল মুছে যাবে"
-                action == "delete" -> "Enter PIN to delete this profile"
-                bn -> "PIN দিন"
-                else -> "Enter PIN"
+            if (action == "delete") {
+                ZaynI18n.t("Enter PIN to delete this profile", "PIN দিলে এই প্রোফাইল মুছে যাবে")
+            } else {
+                ZaynI18n.t("Enter PIN", "PIN দিন")
             },
             color = if (action == "delete") pal.danger else pal.muted,
             fontSize = 15.sp,
