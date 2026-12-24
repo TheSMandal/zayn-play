@@ -1808,19 +1808,55 @@ internal class ZaynPlayerRuntime(
     /** (TEST-D2) Send the follow-finger slide offset to the
      *  engine surface. Bridge calls from this scope run in order
      *  on the main thread, and the engine coalesces to the latest
-     *  offset, so the video tracks the finger with no queue lag. */
+     *  offset, so the video tracks the finger with no queue lag.
+     *  (v2.11.4 F20) Coalescing now also happens HERE: one
+     *  coroutine + JSONObject per pointer move queued on the
+     *  Main scope during a drag. Only the latest offset is
+     *  kept; a single sender loop drains it, so a fast drag
+     *  costs one in-flight bridge call, not one per move.
+     *  The final offset (incl. the 0f reset) is always the
+     *  last value sent: the loop re-checks after every call,
+     *  and a value landing during teardown re-arms the sender. */
+    private val swipeOffsetLatest =
+        java.util.concurrent.atomic.AtomicReference<Float?>(null)
+    private val swipeSendActive =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun sendSwipeOffset(offsetPx: Float) {
+        swipeOffsetLatest.set(offsetPx)
+        if (!swipeSendActive.compareAndSet(false, true)) return
         scope.launch {
-            runCatching {
-                engine.call(
-                    "playerSwipeOffset",
-                    JSONObject().put("offsetPx", offsetPx.toDouble()),
-                )
+            try {
+                while (true) {
+                    val next = swipeOffsetLatest.getAndSet(null)
+                        ?: break
+                    runCatching {
+                        engine.call(
+                            "playerSwipeOffset",
+                            JSONObject().put("offsetPx", next.toDouble()),
+                        )
+                    }
+                }
+            } finally {
+                swipeSendActive.set(false)
+                // A move that landed while the loop was ending
+                // saw the sender active and did not launch;
+                // claim and send it now (never drop the last
+                // offset, incl. a 0f reset).
+                swipeOffsetLatest.getAndSet(null)?.let {
+                    sendSwipeOffset(it)
+                }
             }
         }
     }
 
     private fun animateSwipeOffset(targetPx: Float, durationMs: Long, springBack: Boolean) {
+        // (v2.11.4 F20) Commit/spring-back supersedes any
+        // not-yet-sent finger offset: a stale offset must
+        // never land after the animation starts. An offset
+        // already claimed by the sender loop was launched
+        // before this call and still runs first (Main order).
+        swipeOffsetLatest.set(null)
         scope.launch {
             runCatching {
                 engine.call(
