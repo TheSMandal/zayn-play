@@ -9597,25 +9597,32 @@ class ZaynEngine(
         java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
-     * (v2.9.4) Auto repo refresh on app open/resume:
-     * force-manifest reconcile (removed providers vanish,
-     * added appear) at most every 30 min, after a short
-     * delay and only while idle — never races the first
-     * feed/playback. Plugin downloads stay with the
-     * plugAutoUpd sweep. Silent; Home/Providers repaint
-     * via the pluginsUpdated event.
+     * (v2.9.4; v2.11.7 owner order) Auto repo refresh on
+     * EVERY app open/resume: force-manifest reconcile
+     * (removed providers vanish, added appear OFF) in the
+     * background. Only a 60 s floor stops resume-toggling
+     * from flooding manifests; the idle wait is bounded
+     * (60 s, playback still waited out) so a busy feed can
+     * no longer defer the check past app close. Plugin
+     * downloads stay with the plugAutoUpd sweep. Silent;
+     * Home/Providers repaint via pluginsUpdated.
      */
     fun scheduleAutoRepoRefresh(reason: String) {
         val now = System.currentTimeMillis()
-        if (now - lastRepoAutoRefreshAt < 30 * 60_000L) return
+        if (now - lastRepoAutoRefreshAt < 60_000L) return
         if (!repoAutoRefreshActive.compareAndSet(false, true)) return
         bridgeScope.launch {
             try {
-                delay(8_000L)
+                delay(3_000L)
+                var idleWaitedMs = 0L
                 while (TitleEnricher.playbackActive ||
-                    TitleEnricher.isForegroundBusy() ||
-                    TitleEnricher.isForegroundFeedActive()
-                ) delay(5_000L)
+                    ((TitleEnricher.isForegroundBusy() ||
+                        TitleEnricher.isForegroundFeedActive()) &&
+                        idleWaitedMs < 60_000L)
+                ) {
+                    delay(5_000L)
+                    idleWaitedMs += 5_000L
+                }
                 if (!cloudSignedIn() || cloudBannedRecord() != null) return@launch
                 lastRepoAutoRefreshAt = System.currentTimeMillis()
                 EngineLogger.log("repo", "auto repo refresh ($reason)")
@@ -9741,7 +9748,7 @@ class ZaynEngine(
                 if (pluginAutoNudgeActive.compareAndSet(false, true)) {
                     bridgeScope.launch {
                         try {
-                            delay(20_000L)
+                            delay(5_000L)
                             maybeAutoPluginUpdate(reason)
                         } catch (e: CancellationException) {
                             throw e
@@ -9758,9 +9765,10 @@ class ZaynEngine(
                 return
             }
             pluginAutoLoopJob = bridgeScope.launch {
-                // First check: delayed + idle so it never races
-                // boot / login / profile settle / first feed.
-                delay(25_000L)
+                // First check: short delay so it never races
+                // boot / login / profile settle / first feed,
+                // but still lands while the app is open.
+                delay(8_000L)
                 while (true) {
                     try {
                         maybeAutoPluginUpdate(reason)
@@ -9816,6 +9824,12 @@ class ZaynEngine(
         if (!forced) {
             if (now < state.optLong("nextRetryAt", 0L)) return
             if (now - state.optLong("lastSuccessAt", 0L) < PLUGIN_AUTO_THROTTLE_MS) return
+        } else if (now - state.optLong("lastAttemptAt", 0L) < 60_000L) {
+            // (v2.11.7) Every-open force, bounded: a check
+            // that started under a minute ago already saw
+            // the freshest manifest; resume-toggling must
+            // not flood repo hosts.
+            return
         }
         if (!isOnline()) {
             // Offline precheck: retry in ~30 min, no manifest
@@ -9825,20 +9839,24 @@ class ZaynEngine(
             store.savePluginAutoState(s)
             return
         }
-        // Suitable time ONLY: wait out playback / details-play
-        // taps / any feed fan-out, however long they take. The
-        // old bounded wait proceeded into the sweep after 5 min
-        // with a feed still active (poster regression); auto
-        // update must never compete with the screen. Setting /
-        // sign-in are rechecked while waiting.
+        // Suitable time first: wait out playback (always)
+        // and details-play taps / feed fan-out (bounded
+        // 90 s — v2.11.7 owner order: the check must land
+        // on this app open, not defer past close; manifest
+        // + small .cs3 downloads after the bound do not
+        // race the first feed). Setting / sign-in are
+        // rechecked while waiting.
+        var idleWaitedMs = 0L
         while (TitleEnricher.playbackActive ||
-            TitleEnricher.isForegroundBusy() ||
-            TitleEnricher.isForegroundFeedActive()
+            ((TitleEnricher.isForegroundBusy() ||
+                TitleEnricher.isForegroundFeedActive()) &&
+                idleWaitedMs < 90_000L)
         ) {
             if (!store.getSettingBoolean("plugAutoUpd", true) ||
                 !cloudSignedIn() || cloudBannedRecord() != null
             ) return
             delay(5_000L)
+            idleWaitedMs += 5_000L
         }
         EngineLogger.log("plugin-auto", "auto plugin update check ($reason)")
         pluginUpdateCheck(manual = false, forceFresh = forced)
@@ -10006,14 +10024,17 @@ class ZaynEngine(
             // Details/play starting mid-sweep pauses manifest
             // network until idle (manual tap proceeds).
             if (!manual) {
+                var idleWaitedMs = 0L
                 while (TitleEnricher.playbackActive ||
-                    TitleEnricher.isForegroundBusy() ||
-                    TitleEnricher.isForegroundFeedActive()
+                    ((TitleEnricher.isForegroundBusy() ||
+                        TitleEnricher.isForegroundFeedActive()) &&
+                        idleWaitedMs < 60_000L)
                 ) {
                     if (!store.getSettingBoolean("plugAutoUpd", true)) {
                         return result(false) { put("skippedAutoCheck", true) }
                     }
                     delay(5_000L)
+                    idleWaitedMs += 5_000L
                 }
             }
             // Force manifest: bypass repo cache AND HTTP cache
