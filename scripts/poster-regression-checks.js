@@ -44,8 +44,9 @@ check('stale retry epoch guard', te.includes('queueEpoch') &&
 check('home wires inner switch', hvm.includes('titleEnricher.onProviderSwitched(provider.name)'));
 
 // Auto-update idle/foreground-safe.
-check('auto update waits without bounded proceed',
-  !ze.includes('waited < 5 * 60_000L') && ze.includes('Suitable time ONLY'));
+check('auto update waits playback, bounded feed wait (v2.11.7 every-open)',
+  !ze.includes('waited < 5 * 60_000L') && ze.includes('idleWaitedMs < 90_000L') &&
+  ze.includes('while (TitleEnricher.playbackActive ||'));
 check('candidate yield covers any feed',
   ze.includes('never download/reload ANY') &&
   ze.includes('TitleEnricher.isForegroundFeedActive()\n            ) {\n                if (System.currentTimeMillis() > yieldDeadline)'));
@@ -61,7 +62,7 @@ check('silent refresh keeps selected tab', hvm.includes('silentApplySeq') &&
 // Poster paint path untouched by enrichment/update.
 check('home card poster from item.poster', hs.includes('PosterImage(') && hs.includes('item.poster'));
 check('version name production 2.10.2',
-  read('app/build.gradle.kts').includes('versionName = "2.11.6"'));
+  read('app/build.gradle.kts').includes('versionName = "2.11.7"'));
 
 console.log(`poster-regression checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
