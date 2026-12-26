@@ -910,7 +910,7 @@ class MainActivity : AppCompatActivity() {
             pushEngineEvent("pluginsChanged", readyEvent)
             // (plugin-auto round) App-open auto plugin check,
             // delayed/idle inside the scheduler.
-            zaynEngine.scheduleAutoPluginUpdate("open")
+            zaynEngine.scheduleAutoPluginUpdate("open", force = true)
             zaynEngine.scheduleAutoRepoRefresh("open")
             EngineLogger.logPerf("boot", "[boot] plugins ready ms=${SystemClock.elapsedRealtime() - bootPluginsT0} error=${pluginLoadError != null}")
             // (v1.0.20 P20-B7) C-11 is stale: the boot plugin check was
@@ -1632,12 +1632,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // (plugin-auto round) Silent automatic plugin update:
-        // eligibility (setting, signed-in, 6 h throttle, idle)
-        // is decided inside the engine scheduler; resume is
-        // only a nudge. No toast, no UI change.
+        // (plugin-auto round; v2.11.7 owner order) Silent
+        // automatic repo/plugin update on EVERY open/resume:
+        // force bypasses the 6 h periodic throttle (60 s
+        // attempt floor + dead-repo backoff still apply
+        // inside the engine). No toast, no UI change.
         if (::zaynEngine.isInitialized) {
-            zaynEngine.scheduleAutoPluginUpdate("resume")
+            zaynEngine.scheduleAutoPluginUpdate("resume", force = true)
             zaynEngine.scheduleAutoRepoRefresh("resume")
         }
         // (v2.9.7) Offline queue: a persisted dirty flag (repo
