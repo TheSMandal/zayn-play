@@ -785,13 +785,25 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                 color = if (isOn) Color.Unspecified else pal.muted,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
-                            val meta = (row.types.map { ProvidersStrings.categoryLabel(it) } +
-                                listOfNotNull(row.lang?.takeIf { it.isNotBlank() }))
-                                .joinToString(" · ")
-                            if (meta.isNotBlank()) {
+                            // (v2.11.7, approved preview
+                            // zayn-play-providers-preview-2)
+                            // Detail line: flag + language ·
+                            // vNN · NN KB, description below.
+                            // Real manifest fields only; a
+                            // provider with no description
+                            // (e.g. ZDKSerials, HDhub4u)
+                            // simply has no description line.
+                            val detail = row.detailLine()
+                            if (detail.isNotBlank()) {
                                 Text(
-                                    meta, color = pal.muted, fontSize = 12.sp,
+                                    detail, color = pal.muted, fontSize = 12.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            row.description?.trim()?.takeIf { it.isNotBlank() }?.let { desc ->
+                                Text(
+                                    desc, color = pal.muted, fontSize = 12.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
