@@ -140,6 +140,24 @@ data class ProviderRow(
         fileSize?.let { parts.add(formatSize(it)) }
         return parts.joinToString(" • ")
     }
+
+    /**
+     * (v2.11.7, approved preview zayn-play-providers-preview-2)
+     * Detail line exactly as preview: flag + language name ·
+     * vNN · NN KB, from real manifest fields only. A missing
+     * field is omitted, never invented; KB is
+     * round(fileSize / 1000) as in the preview/screenshot.
+     */
+    fun detailLine(): String {
+        val parts = mutableListOf<String>()
+        languageLabel(lang)?.let { parts.add(it) }
+        version?.trim()?.takeIf { it.isNotBlank() && it != "0" }
+            ?.let { parts.add(if (it.startsWith("v")) it else "v$it") }
+        fileSize?.takeIf { it > 0 }?.let {
+            parts.add("${kotlin.math.round(it / 1000.0).toLong()} KB")
+        }
+        return parts.joinToString(" · ")
+    }
 }
 
 fun formatSize(bytes: Long?): String {
@@ -214,4 +232,34 @@ fun canonicalMediaType(raw: String): String {
             "adult", "18+", "xxx" -> "NSFW"
             else -> raw.trim()
         }
+}
+
+
+/**
+ * Flag + language name for a manifest language code
+ * (preview zayn-play-providers-preview-2). Unknown codes
+ * show the code itself, never a guessed flag/name.
+ */
+fun languageLabel(code: String?): String? {
+    val raw = code?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+    val base = raw.substringBefore('-').substringBefore('_')
+    val region = raw.substringAfter('-', "").substringAfter('_', "")
+    val known = when (base) {
+        "ta" -> "🇮🇳 Tamil"
+        "hi" -> "🇮🇳 Hindi"
+        "bn" -> "🇧🇩 Bengali"
+        "en" -> "🇬🇧 English"
+        "te" -> "🇮🇳 Telugu"
+        "ml" -> "🇮🇳 Malayalam"
+        "kn" -> "🇮🇳 Kannada"
+        "mr" -> "🇮🇳 Marathi"
+        "gu" -> "🇮🇳 Gujarati"
+        "pa" -> "🇮🇳 Punjabi"
+        "or", "od" -> "🇮🇳 Odia"
+        "ur" -> "🇵🇰 Urdu"
+        "es" -> if (region == "mx") "🇲🇽 Spanish (Mexico)" else "🇪🇸 Spanish"
+        "uni" -> "🌐 Universal"
+        else -> null
+    }
+    return known ?: raw.uppercase()
 }
