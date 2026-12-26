@@ -19,8 +19,8 @@ const check = (name, ok) => { if (ok) pass++; else { fail++; console.log('FAIL',
 
 // ---- static: auto trigger exists and is silent ----
 check('scheduler exists', ze.includes('fun scheduleAutoPluginUpdate'));
-check('open trigger', ma.includes('scheduleAutoPluginUpdate("open")'));
-check('resume trigger', ma.includes('scheduleAutoPluginUpdate("resume")'));
+check('open trigger force', ma.includes('scheduleAutoPluginUpdate("open", force = true)'));
+check('resume trigger force', ma.includes('scheduleAutoPluginUpdate("resume", force = true)'));
 check('setting ON triggers', ze.includes('key == "plugAutoUpd" && value == true'));
 check('6h throttle + 30m retry', ze.includes('PLUGIN_AUTO_THROTTLE_MS = 6 * 60 * 60_000L') && ze.includes('PLUGIN_AUTO_RETRY_MS = 30 * 60_000L'));
 check('persisted auto state', store.includes('KEY_PLUGIN_AUTO') && store.includes('fun pluginAutoState'));
@@ -50,7 +50,7 @@ check('manual honest failed text', pvm.includes('pluginUpdateResult'));
 check('refresh strings honest counts', read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersStrings.kt').includes('repoRefreshDone'));
 check('no toast in auto path', !ze.includes('toast('));
 check('title promoteVisible', te.includes('fun promoteVisible'));
-check('version name', read('app/build.gradle.kts').includes('versionName = "2.11.6"'));
+check('version name', read('app/build.gradle.kts').includes('versionName = "2.11.7"'));
 
 // ---- behavioural model: sweep eligibility ----
 function eligible({ autoUpd, signedIn, banned, online, now, lastSuccess, nextRetry, forced }) {
