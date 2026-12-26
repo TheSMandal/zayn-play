@@ -24,4 +24,9 @@ function shouldCheck(now,lastAttempt,backoffUntil){return now-lastAttempt>=60000
 check('model open after 1h checks',shouldCheck(3600000,0,0));
 check('model resume-toggle 10s no flood',!shouldCheck(10000,0,0));
 check('model backoff respected',!shouldCheck(3600000,0,7200000));
+const models=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersModels.kt');
+const screens=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersScreens.kt');
+check('detail line flag lang version KB',models.includes('fun detailLine()')&&models.includes('round(it / 1000.0)')&&models.includes('"🇮🇳 Tamil"')&&models.includes('"🇧🇩 Bengali"'));
+check('row renders detail+description',screens.includes('row.detailLine()')&&screens.includes('row.description?.trim()'));
+check('no fake description',!screens.includes('ZDKSerials')||screens.includes('no description'));
 console.log(`v2117-open-update: ${pass} PASS / ${fail} FAIL`);process.exit(fail?1:0);
