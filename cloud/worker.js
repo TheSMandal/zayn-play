@@ -4666,9 +4666,44 @@ async function handleCncTitles(request, env) {
 // Router
 // ---------------------------------------------------------------------------
 
+// Hourly provider-repo sync trigger. GitHub's own schedule for
+// zayn-play-repo runs hours late, so this Worker dispatches the sync
+// workflow on time instead; the GitHub cron stays as backup. Needs the
+// GH_SYNC_TOKEN secret (fine-grained PAT: only zayn-play-repo, only
+// Actions write). Without the secret this is a safe no-op.
+async function dispatchProviderSync(env) {
+  if (!env.GH_SYNC_TOKEN) {
+    console.log("provider sync dispatch skipped: GH_SYNC_TOKEN not set");
+    return;
+  }
+  try {
+    const res = await fetch(
+      "https://api.github.com/repos/TheSMandal/zayn-play-repo/actions/workflows/sync-manifest.yml/dispatches",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.GH_SYNC_TOKEN}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "zayn-play-api",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ref: "main" }),
+      },
+    );
+    console.log(`provider sync dispatch status ${res.status}`);
+  } catch (err) {
+    console.log("provider sync dispatch failed");
+  }
+}
+
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(prewarmCncTitles(env));
+    if (event.cron === "7 * * * *") {
+      ctx.waitUntil(dispatchProviderSync(env));
+    } else {
+      ctx.waitUntil(prewarmCncTitles(env));
+    }
   },
   async fetch(request, env, ctx) {
     try {
