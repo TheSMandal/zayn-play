@@ -19,6 +19,8 @@ database_id = "84e25cea-6284-4312-9c42-f514a01a4a4f"
 #   npx wrangler secret put GMAIL_CLIENT_ID
 #   npx wrangler secret put GMAIL_CLIENT_SECRET
 #   npx wrangler secret put GMAIL_REFRESH_TOKEN
+#   GH_SYNC_TOKEN — fine-grained PAT (only zayn-play-repo, only Actions
+#   write) for the hourly provider sync dispatch; set via dashboard.
 # A long random value, e.g. `openssl rand -hex 32`, for SESSION_SECRET.
 # The three GMAIL_* secrets are the OAuth credentials for OTP email via
 # the Gmail API (see README-deploy.md step 3b): the Web-application
