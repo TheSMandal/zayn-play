@@ -28,4 +28,6 @@ database_id = "84e25cea-6284-4312-9c42-f514a01a4a4f"
 # (v2.9.4) CNC title cache prewarm, free-plan bounded
 # (<=40 title fetches/run, see worker.js).
 [triggers]
-crons = ["*/5 * * * *"]
+# */5 = CNC title prewarm. "7 * * * *" = hourly provider-repo sync
+# dispatch (GitHub schedule runs hours late; needs GH_SYNC_TOKEN secret).
+crons = ["*/5 * * * *", "7 * * * *"]
